@@ -347,7 +347,11 @@ if (-not (Test-DepInstalled 'libint2' $libintUrl 'libint2*')) {
 
     $tarball = Join-Path $libintExtract (Split-Path $libintUrl -Leaf)
     Get-DownloadAndVerify $cppManifest 'Libint' $tarball
-    tar xzf $tarball -C $libintExtract
+    # The tarball is .tar.xz, which older Windows tar.exe builds cannot read; cmake -E tar can.
+    Push-Location $libintExtract
+    try     { cmake -E tar xf $tarball }
+    finally { Pop-Location }
+    if ($LASTEXITCODE -ne 0) { throw "Extracting $tarball failed ($LASTEXITCODE)" }
     Remove-Item $tarball
 
     # Locate the cmake project root (CMakeLists.txt may be at the top of the

@@ -291,7 +291,7 @@ Libecpint :cite:`Shaw2017,Shaw2021`
 Integral Evaluation
 ^^^^^^^^^^^^^^^^^^^
 
-Libint :cite:`Libint2_290`
+Libint :cite:`Libint2`
    Provides efficient evaluation of molecular integrals over Gaussian-type orbitals, including one- and two-electron repulsion integrals essential for all electronic structure methods. QDK/Chemistry's native :term:`SCF` solver, orbital localization, and post-:term:`SCF` modules rely on Libint for integral computation. If you publish results obtained with any of the native quantum chemistry modules within QDK/Chemistry, please cite Libint. The `Libint repository <https://github.com/evaleev/libint>`_ includes additional guidance on citing Libint.
 
 GauXC :cite:`Petrone2018,williams20on,williams2021achieving,williams2023distributed,kovtun2024relativistic`
