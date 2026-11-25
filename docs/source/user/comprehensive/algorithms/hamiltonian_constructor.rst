@@ -187,16 +187,19 @@ Four-center integrals are lazily computed from the three-center integrals on dem
      - Description
    * - ``cholesky_tolerance``
      - float
-     - Tolerance for Cholesky decomposition accuracy. Smaller values give higher accuracy but more Cholesky vectors. Values below the round-off level of the largest ERI diagonal (``sqrt(max_rank) * eps * D_max``) are raised to it with a warning. Default: 1e-8
+     - Tolerance for Cholesky decomposition accuracy. Smaller values give higher accuracy but more Cholesky vectors. Values below the round-off level :math:`\sqrt{N(N+1)/2}\,\varepsilon\,\max(1, D_\mathrm{max})`, where :math:`N` is the number of atomic orbitals and :math:`D_\mathrm{max}` the largest ERI diagonal, are raised to it with a warning. Default: 1e-8
    * - ``cholesky_span_factor``
      - float
-     - Each batch of the decomposition only takes pivots of at least this fraction of the largest remaining ERI diagonal; smaller ones are deferred to later batches. This keeps the decomposition numerically stable, especially for basis sets with steep functions (e.g. heavy elements) at tight tolerances. 0 disables the restriction. Default: 1e-2
+     - Only ERI diagonals of at least this fraction of the largest remaining diagonal are used as pivots; smaller ones are deferred until the largest has decreased. This bounds round-off amplification when many pivots are processed together. 0 disables the restriction. Default: 1e-2
    * - ``eri_threshold``
      - float
      - ERI screening threshold for skipping negligible shell quartets during Cholesky decomposition. Default: 1e-12
    * - ``store_ao_cholesky_vectors``
      - bool
      - Whether to store the AO three-center integrals in a ``CholeskyHamiltonianContainer`` in addition to the MO three-center integrals, which are always saved. Default: false
+   * - ``cholesky_gemm_batch_cols``
+     - int
+     - Target number of ERI columns that are computed and orthogonalized together in one batch of the decomposition. Larger batches use larger matrix multiplications and more memory. Default: 20
    * - ``relativity``
      - string
      - Relativistic treatment (``""``, ``"sf-x2c"``, or ``"sf-x2c-contracted"``). Default: ``""`` (nonrelativistic)

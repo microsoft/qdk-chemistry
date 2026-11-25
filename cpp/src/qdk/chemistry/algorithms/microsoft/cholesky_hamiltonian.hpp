@@ -55,12 +55,14 @@ class CholeskyHamiltonianSettings : public HamiltonianSettings {
   CholeskyHamiltonianSettings() {
     set_default("cholesky_tolerance", 1e-8,
                 "Cholesky decomposition threshold; values below the round-off "
-                "level of the largest ERI diagonal are raised to it");
+                "level sqrt(N(N+1)/2) * eps * max(1, largest ERI diagonal), "
+                "with N atomic orbitals, are raised to it");
     set_default("cholesky_span_factor", 1e-2,
-                "Pivots of a Cholesky batch must be at least this fraction of "
-                "the largest remaining ERI diagonal; smaller ones are deferred "
-                "to later batches. 0 disables the restriction, which can be "
-                "numerically unstable",
+                "Only ERI diagonals of at least this fraction of the largest "
+                "remaining diagonal are used as pivots; smaller ones are "
+                "deferred until the largest has decreased. This bounds "
+                "round-off amplification when many pivots are processed "
+                "together. 0 disables the restriction",
                 qdk::chemistry::data::BoundConstraint<double>{0.0, 1.0});
     set_default("eri_threshold", 1e-12,
                 "ERI screening threshold for skipping negligible shell "

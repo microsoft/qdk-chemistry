@@ -3383,6 +3383,7 @@ TEST_F(CholeskyTest, SingleBatchNeedsSpanFactor) {
     }
     auto ham_chol = ham_chol_factory->run(orbitals);
     const auto& aaaa_chol = std::get<0>(ham_chol->get_two_body_integrals());
+    EXPECT_TRUE(aaaa_chol.allFinite());
     return (aaaa_incore - aaaa_chol).cwiseAbs().maxCoeff();
   };
 
@@ -3392,42 +3393,85 @@ TEST_F(CholeskyTest, SingleBatchNeedsSpanFactor) {
   EXPECT_GT(max_eri_error(0.0), 1e-7);
 }
 
-TEST_F(CholeskyTest, NoiseFloorScalesWithLargestDiagonal) {
-  // Tolerances below sqrt(max_rank) * eps * (largest ERI diagonal) are raised
-  // to that floor. For water/cc-pVTZ (max_rank 1711, largest diagonal 4.87)
-  // the floor is 4.5e-14; without the diagonal factor it would be 9.2e-15.
-  auto scf_factory = ScfSolverFactory::create("qdk");
-  scf_factory->settings().set("method", "hf");
-  auto [energy, wavefunction] =
-      scf_factory->run(testing::create_water_structure(), 0, 1, "cc-pvtz");
-  auto orbitals = wavefunction->get_orbitals();
+// Restricted orbitals equal to the atomic orbitals, so that the MO integrals
+// are the AO integrals and no SCF is needed.
+static std::shared_ptr<Orbitals> make_ao_orbitals(
+    std::shared_ptr<BasisSet> basis_set) {
+  const auto num_aos = basis_set->get_num_atomic_orbitals();
+  return std::make_shared<Orbitals>(Eigen::MatrixXd::Identity(num_aos, num_aos),
+                                    std::nullopt, std::nullopt, basis_set);
+}
 
-  auto run_cholesky = [&](double tolerance) {
+// Largest deviation of the Cholesky two-electron integrals from the incore
+// ones; an unset span factor keeps its default.
+static double max_cholesky_eri_error(std::shared_ptr<Orbitals> orbitals,
+                                     double cholesky_tolerance,
+                                     std::optional<double> span_factor) {
+  auto ham_incore_factory = HamiltonianConstructorFactory::create("qdk");
+  ham_incore_factory->settings().set("eri_method", "incore");
+  auto ham_incore = ham_incore_factory->run(orbitals);
+
+  auto ham_chol_factory = HamiltonianConstructorFactory::create("qdk_cholesky");
+  ham_chol_factory->settings().set("cholesky_tolerance", cholesky_tolerance);
+  if (span_factor) {
+    ham_chol_factory->settings().set("cholesky_span_factor", *span_factor);
+  }
+  auto ham_chol = ham_chol_factory->run(orbitals);
+
+  const auto& aaaa_incore = std::get<0>(ham_incore->get_two_body_integrals());
+  const auto& aaaa_chol = std::get<0>(ham_chol->get_two_body_integrals());
+  EXPECT_TRUE(aaaa_chol.allFinite());
+  return (aaaa_incore - aaaa_chol).cwiseAbs().maxCoeff();
+}
+
+TEST_F(CholeskyTest, NoiseFloorScalesWithLargestDiagonal) {
+  // Steep uncontracted O shells give a largest ERI diagonal of 1.1e4, like the
+  // core functions of heavy elements. Tolerances below the round-off level
+  // sqrt(N(N+1)/2) * eps * max(1, largest diagonal), with N = 53 atomic
+  // orbitals, are raised to it: 9.5e-11 here, 8.4e-15 without the diagonal
+  // factor.
+  auto structure = testing::create_water_structure();
+  auto shells = BasisSet::from_basis_name("cc-pvdz", structure)->get_shells();
+  const std::vector<std::pair<OrbitalType, std::vector<double>>> steep_shells =
+      {{OrbitalType::S,
+        {1e8, 2.5e7, 6.25e6, 1.5625e6, 3.90625e5, 9.765625e4, 2.44140625e4}},
+       {OrbitalType::P, {1e6, 2.5e5, 6.25e4, 1.5625e4}},
+       {OrbitalType::D, {1e4, 2.5e3}}};
+  for (const auto& [orbital_type, exponents] : steep_shells) {
+    for (const double exponent : exponents) {
+      shells.emplace_back(0, orbital_type, std::vector<double>{exponent},
+                          std::vector<double>{1.0});
+    }
+  }
+  auto orbitals = make_ao_orbitals(
+      std::make_shared<BasisSet>("cc-pvdz+steep", shells, structure));
+
+  auto num_cholesky_vectors = [&](double tolerance) {
     auto ham_chol_factory =
         HamiltonianConstructorFactory::create("qdk_cholesky");
     ham_chol_factory->settings().set("cholesky_tolerance", tolerance);
-    return ham_chol_factory->run(orbitals);
-  };
-  auto num_cholesky_vectors = [](const Hamiltonian& hamiltonian) {
-    return hamiltonian.get_container<CholeskyHamiltonianContainer>()
+    return ham_chol_factory->run(orbitals)
+        ->get_container<CholeskyHamiltonianContainer>()
         .get_three_center_integrals()
         .first.cols();
   };
 
   // A tolerance between the unscaled and the scaled floor is raised to the
   // same floor as a tolerance of zero.
-  auto ham_zero = run_cholesky(0.0);
-  auto ham_between = run_cholesky(2e-14);
-  EXPECT_EQ(num_cholesky_vectors(*ham_zero),
-            num_cholesky_vectors(*ham_between));
+  EXPECT_EQ(num_cholesky_vectors(0.0), num_cholesky_vectors(1e-12));
+  // The raised tolerance gives finite, accurate integrals.
+  EXPECT_LT(max_cholesky_eri_error(orbitals, 0.0, std::nullopt), 1e-9);
+}
 
-  // The raised tolerance still gives accurate integrals.
-  auto ham_incore_factory = HamiltonianConstructorFactory::create("qdk");
-  ham_incore_factory->settings().set("eri_method", "incore");
-  auto ham_incore = ham_incore_factory->run(orbitals);
-  const auto& aaaa_incore = std::get<0>(ham_incore->get_two_body_integrals());
-  const auto& aaaa_zero = std::get<0>(ham_zero->get_two_body_integrals());
-  EXPECT_LT((aaaa_incore - aaaa_zero).cwiseAbs().maxCoeff(), 1e-9);
+TEST_F(CholeskyTest, SpanFactorOneTerminates) {
+  // With a span factor of 1, only the largest remaining diagonal is a pivot.
+  // It must be one the pivot loop visits (same-shell pairs: lower triangle
+  // only); its upper-triangle twin can be larger by round-off, and pivoting on
+  // it made the decomposition loop forever.
+  auto orbitals = make_ao_orbitals(
+      BasisSet::from_basis_name("cc-pvdz", testing::create_water_structure()));
+  EXPECT_LT(max_cholesky_eri_error(orbitals, testing::integral_tolerance, 1.0),
+            1e-9);
 }
 
 TEST_F(HamiltonianTest, DataTypeName) {

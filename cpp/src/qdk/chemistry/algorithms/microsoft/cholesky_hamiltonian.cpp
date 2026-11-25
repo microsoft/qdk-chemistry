@@ -217,8 +217,8 @@ std::tuple<std::vector<double>, size_t> compute_cholesky_vectors(
                                std::max(1.0, D_max_initial);
   if (threshold < min_threshold) {
     QDK_LOGGER().warn(
-        "Cholesky threshold {:.2e} set to {:.2e} (= sqrt({}) * eps * largest "
-        "diagonal {:.2e}) to prevent noise.",
+        "Cholesky threshold {:.2e} set to {:.2e} (= sqrt({}) * eps * max(1, "
+        "largest diagonal {:.2e})) to prevent noise.",
         threshold, min_threshold, max_rank, D_max_initial);
     threshold = min_threshold;
   }
@@ -233,6 +233,26 @@ std::tuple<std::vector<double>, size_t> compute_cholesky_vectors(
         "cholesky_gemm_batch_cols!");
   }
   const size_t TARGET_GEMM_COLS = target_gemm_cols;
+
+  // Largest diagonal a shell pair can still pivot on. Pivots of a same-shell
+  // pair come from its lower triangle only; an upper-triangle twin that is
+  // larger by round-off must not count, or a batch may find no pivot and the
+  // decomposition never ends.
+  auto max_pivot_diag = [&](size_t sp_index) {
+    const auto [s1, s2] = sp_index_to_shells[sp_index];
+    const auto& diag = D_shell_pair[sp_index];
+    if (s1 != s2) {
+      return *std::max_element(diag.begin(), diag.end());
+    }
+    const size_t n = obs[s1].size();
+    double max_diag = diag[0];
+    for (size_t i = 1; i < n; ++i) {
+      for (size_t j = 0; j <= i; ++j) {
+        max_diag = std::max(max_diag, diag[i * n + j]);
+      }
+    }
+    return max_diag;
+  };
 
   QDK_LOGGER().debug("Cholesky Rank | Max Diagonal Element");
   double D_max = 0.0;
@@ -251,9 +271,7 @@ std::tuple<std::vector<double>, size_t> compute_cholesky_vectors(
     sp_list.reserve(active_shell_pairs.size());
     for (const auto sp_index : active_shell_pairs) {
       const auto [s1, s2] = sp_index_to_shells[sp_index];
-      const auto& diag = D_shell_pair[sp_index];
-      const double block_max = *std::max_element(diag.begin(), diag.end());
-      sp_list.push_back({sp_index, s1, s2, block_max});
+      sp_list.push_back({sp_index, s1, s2, max_pivot_diag(sp_index)});
     }
     // Sort all active shell pairs by max diagonal (descending)
     std::sort(sp_list.begin(), sp_list.end(),
@@ -443,9 +461,7 @@ std::tuple<std::vector<double>, size_t> compute_cholesky_vectors(
                     L_col[global_idx] * L_col[global_idx];
               }
             }
-            const auto& diag = D_shell_pair[sp_index];
-            const double max_diag = *std::max_element(diag.begin(), diag.end());
-            if (max_diag < threshold) {
+            if (max_pivot_diag(sp_index) < threshold) {
               shell_pairs_to_remove.push_back(sp_index);
             }
           }
