@@ -268,13 +268,6 @@ if(_aliased AND NOT _imported)
   list(APPEND QDK_DEP_EXPORTS ${_aliased})
 endif()
 
-if(TARGET libint2_Eigen)
-  get_target_property(_imported libint2_Eigen IMPORTED)
-  if(NOT _imported)
-    list(APPEND QDK_DEP_EXPORTS libint2_Eigen)
-  endif()
-endif()
-
 
 # Install targets
 install(TARGETS chemistry ${QDK_DEP_EXPORTS}

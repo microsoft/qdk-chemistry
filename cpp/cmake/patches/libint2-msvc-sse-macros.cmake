@@ -65,6 +65,8 @@ message(STATUS "libint2 MSVC SSE macro patching complete.")
 # constructor required by MSVC Debug CRT (_ITERATOR_DEBUG_LEVEL=2).
 # The vector destructor rebinds allocator<T,N> to allocator<_ContainerProxy,N>,
 # which requires a converting constructor that the class lacks (C2440 error).
+# The constructed allocator has no stack storage; libint2's allocate() and
+# deallocate() then use the heap.
 set(_alloc_file "${_base}/include/libint2/util/array_adaptor.h")
 if(NOT EXISTS "${_alloc_file}")
     message(WARNING "libint2-msvc-sse-macros: ${_alloc_file} not found, skipping")
@@ -84,23 +86,6 @@ string(REPLACE
 
   template <class _Up>
   struct rebind {"
-    _alloc_content "${_alloc_content}")
-
-# Also fix allocate() and pointer_on_stack() to gracefully handle stack_==nullptr
-# (which happens when the allocator was constructed via the rebind constructor above).
-string(REPLACE
-    "  T* allocate(std::size_t n) {
-    assert(stack_ != nullptr && \"array_view_allocator not initialized\");
-    if (stack_ + N - free_ >="
-    "  T* allocate(std::size_t n) {
-    if (stack_ != nullptr && stack_ + N - free_ >="
-    _alloc_content "${_alloc_content}")
-
-string(REPLACE
-    "  bool pointer_on_stack(T* ptr) const {
-    return stack_ <= ptr && ptr < stack_ + N;"
-    "  bool pointer_on_stack(T* ptr) const {
-    return stack_ != nullptr && stack_ <= ptr && ptr < stack_ + N;"
     _alloc_content "${_alloc_content}")
 
 if(NOT "${_alloc_content}" STREQUAL "${_alloc_original}")
