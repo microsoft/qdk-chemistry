@@ -678,6 +678,9 @@ TEST(MPSConventionTest, NormAndOverlapOfSignedReference) {
   EXPECT_NEAR(std::abs(std::get<Complex>(reference.overlap(expansion)) -
                        Complex(-0.25, -0.25)),
               0.0, testing::wf_tolerance);
+  EXPECT_NEAR(std::abs(std::get<Complex>(expansion.overlap(reference)) -
+                       Complex(-0.25, 0.25)),
+              0.0, testing::wf_tolerance);
 
   // A different site order would need fermionic swaps.
   const MPSContainer identity(product_sites("u02", 1.0), orbitals);
@@ -765,6 +768,13 @@ TEST_F(MPSContainerTest, CoefficientsContractBlockedSitesInBasisOrder) {
   EXPECT_NE(amplitude, 0.0);
   EXPECT_NEAR(std::get<double>(product.overlap(container)), amplitude,
               testing::wf_tolerance);
+  // A real determinant expansion gives the same real overlap in both orders.
+  const StateVectorContainer determinant(
+      Configuration::from_spin_half_string("ud"), orbitals);
+  EXPECT_NEAR(std::get<double>(product.overlap(determinant)), 1.0,
+              testing::wf_tolerance);
+  EXPECT_NEAR(std::get<double>(determinant.overlap(product)), 1.0,
+              testing::wf_tolerance);
 }
 
 TEST_F(MPSContainerTest, SpinlessCoefficientsCarryPermutationSign) {
@@ -792,7 +802,7 @@ TEST_F(MPSContainerTest, SpinlessCoefficientsCarryPermutationSign) {
 TEST_F(MPSContainerTest, CoefficientRejectsMismatchedConfigurations) {
   const auto container = make_container();
   EXPECT_THROW(container->get_coefficient(Configuration::from_bitstring("10")),
-               std::invalid_argument);
+               std::runtime_error);
   // A mode outside the active sites lies outside the represented space.
   EXPECT_EQ(std::get<double>(container->get_coefficient(
                 Configuration::from_spin_half_string("u0u"))),

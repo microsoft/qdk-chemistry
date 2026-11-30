@@ -5,8 +5,10 @@
 #include <Eigen/Dense>
 #include <algorithm>
 #include <cmath>
+#include <complex>
 #include <memory>
 #include <qdk/chemistry/data/symmetry/spin_channel_indices.hpp>
+#include <qdk/chemistry/data/wavefunction_containers/mps_wavefunction.hpp>
 #include <qdk/chemistry/data/wavefunction_containers/state_vector.hpp>
 #include <qdk/chemistry/utils/logger.hpp>
 #include <stdexcept>
@@ -348,10 +350,17 @@ ScalarVariant StateVectorContainer::overlap(
     const WavefunctionContainer& other) const {
   QDK_LOG_TRACE_ENTERING();
 
+  if (dynamic_cast<const MPSContainer*>(&other)) {
+    // <this|mps> is the complex conjugate of <mps|this>.
+    auto value = other.overlap(*this);
+    if (auto* z = std::get_if<std::complex<double>>(&value)) *z = std::conj(*z);
+    return value;
+  }
   const auto* other_sv = dynamic_cast<const StateVectorContainer*>(&other);
   if (!other_sv) {
     throw std::runtime_error(
-        "Overlap only implemented between two StateVectorContainer");
+        "Overlap of a StateVectorContainer is only implemented with another "
+        "StateVectorContainer or an MPSContainer");
   }
   if (this->size() != other_sv->size()) {
     throw std::runtime_error(

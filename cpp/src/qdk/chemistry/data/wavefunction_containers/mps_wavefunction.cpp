@@ -12,6 +12,7 @@
 #include <qdk/chemistry/data/configuration_set.hpp>
 #include <qdk/chemistry/data/symmetry/spin_channel_indices.hpp>
 #include <qdk/chemistry/data/wavefunction_containers/mps_wavefunction.hpp>
+#include <qdk/chemistry/data/wavefunction_containers/state_vector.hpp>
 #include <stdexcept>
 #include <type_traits>
 #include <unordered_map>
@@ -591,6 +592,13 @@ MPSContainer::active_num_particles() const {
 
 MPSContainer::ScalarVariant MPSContainer::overlap(
     const WavefunctionContainer& other) const {
+  if (!dynamic_cast<const MPSContainer*>(&other) &&
+      !dynamic_cast<const StateVectorContainer*>(&other)) {
+    throw std::runtime_error(
+        "Overlap of an MPSContainer is only implemented with another "
+        "MPSContainer or a StateVectorContainer, not '" +
+        other.get_container_type() + "'.");
+  }
   if (get_orbitals() != other.get_orbitals()) {
     throw std::runtime_error(
         "Overlap only implemented for wavefunctions with same orbitals");
@@ -620,7 +628,7 @@ MPSContainer::ScalarVariant MPSContainer::overlap(
     return contract_overlap<double, double>(_sites, mps->_sites);
   }
   // Determinant expansion: sum the conjugated MPS amplitude of each
-  // determinant times its coefficient. Containers without one throw here.
+  // determinant times its coefficient.
   const auto& determinants = other.get_active_determinants();
   std::complex<double> sum = 0.0;
   const bool complex_result = std::visit(
@@ -645,7 +653,7 @@ MPSContainer::ScalarVariant MPSContainer::overlap(
 MPSContainer::ScalarVariant MPSContainer::get_coefficient(
     const Configuration& det) const {
   if (det.capacity() < num_sites()) {
-    throw std::invalid_argument(
+    throw std::runtime_error(
         "Configuration has fewer modes than the MPS has sites.");
   }
   const auto bits = det.bits_per_mode();
@@ -657,7 +665,7 @@ MPSContainer::ScalarVariant MPSContainer::get_coefficient(
   for (std::size_t s = 0; s < num_sites(); ++s) {
     const auto& basis = _sites[s]->physical_basis();
     if (basis.front().bits_per_mode() != bits) {
-      throw std::invalid_argument(
+      throw std::runtime_error(
           "Configuration encoding differs from the MPS physical basis.");
     }
     const auto orbital = _site_to_orbital_order[s];
