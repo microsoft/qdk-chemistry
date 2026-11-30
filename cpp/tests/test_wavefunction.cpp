@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 
 #include <Eigen/Dense>
+#include <cmath>
 #include <complex>
 #include <cstdio>
 #include <memory>
@@ -425,9 +426,10 @@ TEST_F(WavefunctionCoreTest, TwoOrbitalEntropiesSurviveSerialization) {
   // entropies needed to convert them to mutual information.
   auto test_orbitals = testing::create_test_orbitals();
   Wavefunction::DeterminantVector dets = {
-      Configuration::from_spin_half_string("20")};
-  Eigen::VectorXd coeffs(1);
-  coeffs << 1.0;
+      Configuration::from_spin_half_string("20"),
+      Configuration::from_spin_half_string("02")};
+  Eigen::VectorXd coeffs(2);
+  coeffs << 1.0 / std::sqrt(2.0), 1.0 / std::sqrt(2.0);
   Eigen::MatrixXd s2(2, 2);
   s2 << 0.0, 0.8, 0.8, 0.0;
   OrbitalEntropies entropies;
@@ -435,6 +437,7 @@ TEST_F(WavefunctionCoreTest, TwoOrbitalEntropiesSurviveSerialization) {
   Wavefunction wf(std::make_unique<StateVectorContainer>(
       coeffs, dets, test_orbitals, std::nullopt, std::nullopt,
       Wavefunction::DEFAULT_SECTOR, entropies));
+  ASSERT_FALSE(wf.has_single_orbital_entropies());
   const std::string filename =
       "test_wavefunction_two_orbital_entropies.wavefunction.h5";
   wf.to_hdf5_file(filename);

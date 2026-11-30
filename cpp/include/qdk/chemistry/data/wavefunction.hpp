@@ -877,7 +877,8 @@ class WavefunctionContainer {
   void _deserialize_rdms_from_hdf5(H5::Group& group);
 
   /**
-   * @brief Serialize single-orbital entropies and mutual information to JSON
+   * @brief Serialize single-orbital entropies, two-orbital entropies, and
+   * mutual information to JSON
    * @param j JSON object to add entropy data to
    */
   void _serialize_entropies_to_json(nlohmann::json& j) const;
