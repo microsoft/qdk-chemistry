@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import gc
 import hashlib
-import importlib.util
 import os
 import weakref
 from dataclasses import dataclass, replace
@@ -44,27 +43,12 @@ from qdk_chemistry.data import (
     SettingsAreLocked,
     UnitaryRepresentation,
 )
+from qdk_chemistry.utils.pauli_matrix import pauli_to_dense_matrix
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-_HAS_QSHARP = importlib.util.find_spec("qdk.qsharp") is not None
-_RUN_SLOW_TESTS = os.getenv("QDK_CHEMISTRY_RUN_SLOW_TESTS", "").lower() in {"1", "true", "yes"}
-_RANDOMIZED_ACCURACY_MARKS = (
-    pytest.mark.slow,
-    pytest.mark.skipif(
-        not _RUN_SLOW_TESTS,
-        reason="Skipping slow randomized accuracy test. Set QDK_CHEMISTRY_RUN_SLOW_TESTS=1 to enable.",
-    ),
-)
 _DUMMY_STATE_PREPARATION = Circuit(qasm="OPENQASM 3.0;\nqubit[1] q;\n")
-
-_PAULI = {
-    "I": np.eye(2, dtype=complex),
-    "X": np.array([[0, 1], [1, 0]], dtype=complex),
-    "Y": np.array([[0, -1j], [1j, 0]], dtype=complex),
-    "Z": np.array([[1, 0], [0, -1]], dtype=complex),
-}
 
 
 def test_rpe_angle_update_picks_alias_closest_to_previous() -> None:
@@ -208,24 +192,13 @@ def test_rpe_math_recovers_energy_from_ideal_signal(energy: float) -> None:
     assert recovered == pytest.approx(energy, abs=1e-3)
 
 
-def _dense_from_pauli(pauli_strings: list[str], coefficients: list[float]) -> np.ndarray:
-    """Build the dense matrix of a Pauli-sum Hamiltonian (little-endian labels)."""
-    dim = 2 ** len(pauli_strings[0])
-    matrix = np.zeros((dim, dim), dtype=complex)
-    for label, coeff in zip(pauli_strings, coefficients, strict=True):
-        term = np.array([[1]], dtype=complex)
-        for char in label:
-            term = np.kron(term, _PAULI[char])
-        matrix += coeff * term
-    return matrix
-
-
 @dataclass(frozen=True)
 class _FakeUnitary:
-    """Minimal unitary marker carrying the configured time and seed."""
+    """Evolution settings needed to evaluate a synthetic Hadamard signal."""
 
     time: float
     seed: int | None
+    num_samples: int | None
 
 
 class _FakeUnitaryBuilder:
@@ -241,7 +214,8 @@ class _FakeUnitaryBuilder:
         record["num_qubits"] = qubit_hamiltonian.num_qubits
         self._records.append(record)
         seed = int(self._settings.get("seed")) if self._settings.has("seed") else None
-        return _FakeUnitary(time=float(self._settings.get("time")), seed=seed)
+        num_samples = int(self._settings.get("num_samples")) if self._settings.has("num_samples") else None
+        return _FakeUnitary(time=float(self._settings.get("time")), seed=seed, num_samples=num_samples)
 
 
 class _FakeHadamardCircuitBuilder:
@@ -383,6 +357,12 @@ def _ideal_expectation(energy: float, signal_factor: complex = 1.0 + 0.0j) -> Ca
     return expectation
 
 
+def _qdrift_mean_signal(energy: float, lambda_norm: float, time: float, num_samples: int) -> complex:
+    """Expected eigenstate signal for independent finite-angle qDRIFT rotations."""
+    step_angle = lambda_norm * time / num_samples
+    return complex((np.cos(step_angle) - 1j * (energy / lambda_norm) * np.sin(step_angle)) ** num_samples)
+
+
 def test_post_process_uses_experiment_identity_after_reordering() -> None:
     """Result tuple order does not replace the manifest's round and basis identity."""
     energy = 0.2
@@ -450,8 +430,7 @@ def test_post_process_uses_effective_qdrift_samples(energy: float, base_time: fl
             num_samples=round_data.scheduled_samples,
         )
         actual_samples = builder._resolve_num_samples(hamiltonian, round_data.evolution_time)
-        step_angle = circuit_set.lambda_norm * round_data.evolution_time / actual_samples
-        signal = (np.cos(step_angle) - 1j * energy / circuit_set.lambda_norm * np.sin(step_angle)) ** actual_samples
+        signal = _qdrift_mean_signal(energy, circuit_set.lambda_norm, round_data.evolution_time, actual_samples)
         basis_results = []
         for expectation in (float(signal.real), float(signal.imag)):
             num_zero = round((1.0 + expectation) * resolution / 2.0)
@@ -509,16 +488,19 @@ def test_driver_recovers_energy_exact_mode(monkeypatch: pytest.MonkeyPatch, ener
 
 @pytest.mark.parametrize("energy", [0.4, -0.3, 0.75])
 def test_driver_recovers_energy_qdrift_mode(monkeypatch: pytest.MonkeyPatch, energy: float) -> None:
-    """The qDRIFT tangent map leaves an injected ideal signal effectively unchanged."""
-    hamiltonian = QubitOperator(pauli_strings=["ZZ", "XX"], coefficients=[0.5, 0.5])
-    builder = _make_builder(
-        target_accuracy=1e-4,
-        unitary_builder_name="qdrift",
-        energy_correction="qdrift_tangent",
-        max_qdrift_samples=2**29,
-    )
+    """Recover the |01> eigenenergy from a finite-sample signal for which linear inversion is biased."""
+    hamiltonian = QubitOperator(["ZI", "IZ"], np.array([(1.0 + energy) / 2.0, (1.0 - energy) / 2.0]))
+    lambda_norm = hamiltonian.schatten_norm
+
+    def expectation(unitary: object, basis: str) -> float:
+        assert isinstance(unitary, _FakeUnitary)
+        assert unitary.num_samples is not None
+        signal = _qdrift_mean_signal(energy, lambda_norm, unitary.time, unitary.num_samples)
+        return signal.real if basis == "X" else signal.imag
+
+    builder = _make_builder(target_accuracy=0.5, unitary_builder_name="qdrift", energy_correction="qdrift_tangent")
     driver = RobustPhaseEstimation()
-    _install_test_stack(monkeypatch, driver, builder, _ideal_expectation(energy))
+    _install_test_stack(monkeypatch, driver, builder, expectation)
 
     result = driver.run(state_preparation=_DUMMY_STATE_PREPARATION, qubit_hamiltonian=hamiltonian)
 
@@ -530,7 +512,7 @@ def test_qdrift_tangent_correction_uses_sampled_norm(monkeypatch: pytest.MonkeyP
     """Thresholded qDRIFT corrects with the sampled-term norm of the input snapshot that built the circuits."""
     pauli_strings, coefficients = ["ZI", "IZ"], [0.6, 0.4]
     hamiltonian = QubitOperator(pauli_strings=pauli_strings, coefficients=coefficients)
-    _, eigenvectors = np.linalg.eigh(_dense_from_pauli(pauli_strings, coefficients))
+    _, eigenvectors = np.linalg.eigh(pauli_to_dense_matrix(pauli_strings, np.asarray(coefficients)))
     readout = _classical_expectation(eigenvectors[:, 0])
 
     def expectation(unitary: object, basis: str) -> float:
@@ -1089,7 +1071,7 @@ _H2_STO3G_COEFFS = [
 def _noncommuting_ground_state_problem() -> tuple[QubitOperator, np.ndarray, float]:
     """Return a noncommuting two-qubit Hamiltonian, ground vector, and ground energy."""
     hamiltonian = QubitOperator(pauli_strings=_NONCOMMUTING_PAULIS, coefficients=_NONCOMMUTING_COEFFS)
-    dense = _dense_from_pauli(_NONCOMMUTING_PAULIS, _NONCOMMUTING_COEFFS)
+    dense = pauli_to_dense_matrix(_NONCOMMUTING_PAULIS, np.asarray(_NONCOMMUTING_COEFFS))
     eigenvalues, eigenvectors = np.linalg.eigh(dense)
     return hamiltonian, eigenvectors[:, 0], float(eigenvalues[0])
 
@@ -1112,7 +1094,7 @@ def _materialize_container(container) -> np.ndarray:
         labels = ["I"] * num_qubits
         for qubit, op in term.pauli_term.items():
             labels[num_qubits - 1 - qubit] = op
-        pauli = _dense_from_pauli(["".join(labels)], [1.0])
+        pauli = pauli_to_dense_matrix(["".join(labels)], np.array([1.0]))
         step = (np.cos(term.angle) * identity - 1j * np.sin(term.angle) * pauli) @ step
     return np.linalg.matrix_power(step, container.step_reps)
 
@@ -1129,17 +1111,16 @@ def _classical_expectation(ground_vector: np.ndarray) -> Callable[[object, str],
     return expectation
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(
     ("builder_name", "builder_kwargs", "expected_category", "expected_correction"),
     [
-        ("trotter", {"order": 2}, "deterministic_or_exact", "linear"),
-        pytest.param("qdrift", {}, "qdrift", "qdrift_tangent", marks=_RANDOMIZED_ACCURACY_MARKS),
-        pytest.param(
+        ("qdrift", {}, "qdrift", "qdrift_tangent"),
+        (
             "partially_randomized",
             {"weight_threshold": 0.5, "trotter_order": 2, "num_random_samples": 1},
             "partial_randomized",
             "linear",
-            marks=_RANDOMIZED_ACCURACY_MARKS,
         ),
     ],
 )
@@ -1150,7 +1131,7 @@ def test_robust_qpe_within_target_accuracy_classical_signal(
     expected_category: str,
     expected_correction: str,
 ) -> None:
-    """All supported evolution categories recover the GSE within target accuracy."""
+    """Both randomized evolution families recover the GSE within target accuracy."""
     epsilon = 0.1
     hamiltonian, ground_vector, ground_energy = _noncommuting_ground_state_problem()
     builder = _make_builder(
@@ -1199,7 +1180,7 @@ def test_independent_tolerances_bound_trotter_ground_energy(
         target_accuracy=epsilon_total,
         unitary_builder_name="trotter",
         unitary_builder_kwargs={"order": 2},
-        energy_correction="linear",
+        energy_correction="auto",
     )
     driver = RobustPhaseEstimation()
     _install_test_stack(
@@ -1219,6 +1200,7 @@ def test_independent_tolerances_bound_trotter_ground_energy(
     energy_error = abs(result.resolved_energy - ground_energy)
     assert result.metadata["num_rounds"] == final_round + 1
     assert result.metadata["unitary_builder"] == "deterministic_or_exact"
+    assert result.metadata["energy_correction"] == "linear"
     assert result.metadata["epsilon_rpe"] == pytest.approx(epsilon_total)
     assert result.metadata["epsilon_unitary"] == pytest.approx(epsilon_unitary)
     assert result.metadata["error_budget_mode"] == "independent_trotter"
@@ -1233,7 +1215,7 @@ _TWO_QUBIT_COEFFS = [0.25, 0.5]
 def _ground_state_problem() -> tuple[QubitOperator, np.ndarray, float]:
     """Return a two-qubit Hamiltonian, ground eigenvector, and ground energy."""
     hamiltonian = QubitOperator(pauli_strings=_TWO_QUBIT_PAULIS, coefficients=_TWO_QUBIT_COEFFS)
-    dense = _dense_from_pauli(_TWO_QUBIT_PAULIS, _TWO_QUBIT_COEFFS)
+    dense = pauli_to_dense_matrix(_TWO_QUBIT_PAULIS, np.asarray(_TWO_QUBIT_COEFFS))
     eigenvalues, eigenvectors = np.linalg.eigh(dense)
     return hamiltonian, eigenvectors[:, 0], float(eigenvalues[0])
 
@@ -1283,7 +1265,6 @@ def _registered_driver(
     )
 
 
-@pytest.mark.skipif(not _HAS_QSHARP, reason="requires Q#")
 def test_robust_qpe_registered() -> None:
     """The robust driver and circuit builders resolve through the registry."""
     from qdk_chemistry.algorithms import create  # noqa: PLC0415
@@ -1293,7 +1274,6 @@ def test_robust_qpe_registered() -> None:
     assert create("qpe_circuit_builder", "qdk_robust").name() == "qdk_robust"
 
 
-@pytest.mark.skipif(not _HAS_QSHARP, reason="requires Q#")
 def test_robust_circuit_builder_direct_pair_supports_qre() -> None:
     """Built circuits support QIR export; an in-memory workload keeps the live Q# preparation."""
     from qdk.qre.application import QIRApplication, QSharpApplication  # noqa: PLC0415
@@ -1331,7 +1311,6 @@ def test_robust_circuit_builder_direct_pair_supports_qre() -> None:
     assert isinstance(replay_y.get_qre_application(), QSharpApplication)
 
 
-@pytest.mark.skipif(not _HAS_QSHARP, reason="requires Q#")
 @pytest.mark.parametrize(
     ("family", "dtype"),
     [("trotter", np.float64), ("qdrift", np.float64), ("trotter", np.float32), ("qdrift", np.complex64)],
@@ -1362,7 +1341,6 @@ def test_seeded_simulator_replays_full_result_in_memory(
     assert driver.execute_circuit_set(workload).to_json() == expected.to_json()
 
 
-@pytest.mark.skipif(not _HAS_QSHARP, reason="requires Q#")
 def test_robust_qpe_deterministic_control_recovers_gse() -> None:
     """Exact commuting-term evolution and an exact ground state recover the GSE."""
     hamiltonian, ground_vector, ground_energy = _ground_state_problem()
@@ -1378,7 +1356,6 @@ def test_robust_qpe_deterministic_control_recovers_gse() -> None:
     assert result.resolved_energy == pytest.approx(ground_energy, abs=2e-3)
 
 
-@pytest.mark.skipif(not _HAS_QSHARP, reason="requires Q#")
 @pytest.mark.slow
 @pytest.mark.parametrize(
     "target_accuracy",

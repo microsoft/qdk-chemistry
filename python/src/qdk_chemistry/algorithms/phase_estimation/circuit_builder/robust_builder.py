@@ -44,12 +44,6 @@ _RPE_BUILDER_CATEGORIES = {
 }
 
 
-def _round_sample_floor(round_index: int, base_time_ratio: float) -> int:
-    """Round the scaled qDRIFT ladder up without converting its potentially large integer counts to floats."""
-    numerator, denominator = max(1.0, base_time_ratio**2).as_integer_ratio()
-    return (2 ** (2 * round_index + 1) * numerator + denominator - 1) // denominator
-
-
 def _validate_unit_power(settings: Settings) -> None:
     """Require the RPE schedule to be the sole source of evolution powers."""
     if not settings.has("power"):
@@ -547,8 +541,10 @@ class RobustPhaseEstimationCircuitBuilder(QpeCircuitBuilder):
         round_samples: list[int] | None = None
         if category == "qdrift":
             base_time_ratio = base_time / automatic_base_time if lambda_norm > 0.0 else 1.0
+            scale_numerator, scale_denominator = max(1.0, base_time_ratio**2).as_integer_ratio()
             round_samples = [
-                _round_sample_floor(round_index, base_time_ratio) for round_index in range(total_round + 1)
+                (2 * 4**round_index * scale_numerator + scale_denominator - 1) // scale_denominator
+                for round_index in range(total_round + 1)
             ]
             if unitary_settings.has("target_accuracy") and unitary_settings.get("target_accuracy") > 0.0:
                 sample_resolver = getattr(unitary_builder, "_resolve_num_samples_from_lambda", None)

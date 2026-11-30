@@ -434,7 +434,8 @@ class PartiallyRandomized(QDrift):
                     )
                 )
             if self._settings.get("merge_duplicate_terms"):
-                all_terms = self._fuse_commuting_terms(all_terms, self._settings.get("commutation_type"))
+                slots = self._fused_term_slots(all_terms, self._settings.get("commutation_type"))
+                all_terms = [term for term in slots if term is not None]
             all_terms, layer_offsets = self._schedule_disjoint_layers(all_terms)
 
         return PauliProductFormulaContainer(
@@ -503,13 +504,6 @@ class PartiallyRandomized(QDrift):
             if len(terms) != offsets[-1]:
                 offsets.append(len(terms))
         return terms, tuple(offsets)
-
-    @classmethod
-    def _fuse_commuting_terms(
-        cls, terms: list[ExponentiatedPauliTerm], commutation_type: str
-    ) -> list[ExponentiatedPauliTerm]:
-        """Group identical rotations whenever all intervening factors commute with them."""
-        return [term for term in cls._fused_term_slots(terms, commutation_type) if term is not None]
 
     @staticmethod
     def _fused_term_slots(

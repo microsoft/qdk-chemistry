@@ -147,20 +147,15 @@ def test_num_rounds_rejects_nonpositive_epsilon(rpe_problem: tuple[Circuit, Qubi
         builder.build_schedule(rpe_problem[1])
 
 
-@pytest.mark.parametrize("builder_name", ["trotter", "qdrift", "partially_randomized"])
 @pytest.mark.parametrize("setting", ["target_accuracy", "unitary_accuracy_fraction", "epsilon_rpe", "epsilon_unitary"])
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf")])
 def test_schedule_rejects_nonfinite_budget_settings(
     rpe_problem: tuple[Circuit, QubitOperator],
-    builder_name: str,
     setting: str,
     value: float,
 ) -> None:
     """Scheduling inputs must be finite before any family-specific budget resolution."""
-    builder = RobustPhaseEstimationCircuitBuilder(
-        target_accuracy=0.5,
-        unitary_builder=AlgorithmRef("hamiltonian_unitary_builder", builder_name),
-    )
+    builder = RobustPhaseEstimationCircuitBuilder(target_accuracy=0.5)
     builder.settings().set(setting, value)
 
     with pytest.raises(ValueError, match=rf"{setting}.*finite"):

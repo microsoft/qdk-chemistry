@@ -318,7 +318,9 @@ class TestPartiallyRandomizedConstruction:
             ExponentiatedPauliTerm({0: "X"}, -0.3),
             ExponentiatedPauliTerm({0: "X", 1: "X"}, last_angle),
         ]
-        fused = PartiallyRandomized._fuse_commuting_terms(terms, commutation_type)
+        slots = PartiallyRandomized._fused_term_slots(terms, commutation_type)
+        assert len(slots) == len(terms)
+        fused = [term for term in slots if term is not None]
         expected_count = (2 if last_angle == -0.1 else 3) if commutation_type == "general" else 4
         assert len(fused) == expected_count
         original = PauliProductFormulaContainer(terms, 1, 2)
