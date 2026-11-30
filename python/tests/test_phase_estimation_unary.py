@@ -5,6 +5,8 @@
 # Licensed under the MIT License. See LICENSE.txt in the project root for license information.
 # --------------------------------------------------------------------------------------------
 
+from collections import Counter
+
 import numpy as np
 import pytest
 from qdk.test_utils import ArithmeticOpTester, dump_operation_on_state
@@ -36,6 +38,7 @@ from qdk_chemistry.data.unitary_representation.base import UnitaryRepresentation
 from qdk_chemistry.data.unitary_representation.containers.block_encoding import LCUContainer
 from qdk_chemistry.data.unitary_representation.containers.quantum_walk import LCUWalkContainer
 from qdk_chemistry.utils.qsharp import QSHARP_UTILS, get_qsharp_context
+from tests.helpers import unary_qpe_window_distance
 from tests.reference_tolerances import float_comparison_absolute_tolerance, float_comparison_relative_tolerance
 
 try:
@@ -443,10 +446,12 @@ class TestUnaryQpeEndToEnd:
 
     @staticmethod
     def _measure(test_utils, num_queries: int, k: int, system_angle: float) -> int:
-        """Run the synthetic-walk QPE circuit from ``Ry(system_angle)|0>`` and decode the phase register."""
+        """Run the synthetic-walk QPE with a uniform window from ``Ry(system_angle)|0>`` and decode the register."""
         num_states = num_queries + 1
+        assert num_states & (num_states - 1) == 0, "a uniform window reads an exact bin only on a full register"
         theta = -np.pi * k / num_states
-        results = test_utils.UnaryPhaseEstimationTests.TestRunSyntheticWalkQpe(num_queries, theta, system_angle)
+        window = [num_states**-0.5] * num_states
+        results = test_utils.UnaryPhaseEstimationTests.TestRunSyntheticWalkQpe(num_queries, theta, system_angle, window)
         return int("".join("1" if str(bit) == "One" else "0" for bit in reversed(results)), 2)
 
     @pytest.mark.parametrize(
@@ -492,11 +497,29 @@ class TestUnaryQpeEndToEnd:
             result = _decode(counts, num_bits, resolve_positive_branch=resolve_positive_branch)
             assert result.canonical_phase_fraction == pytest.approx(expected_phase)
 
+    @pytest.mark.parametrize(
+        ("num_queries", "doubled_phase"), [(5, 0.3), (7, 0.3), (8, 0.07), (20, 9 / 16), (31, 0.37)]
+    )
+    def test_cosine_window_sets_the_bin_distribution(
+        self, qsharp_test_context, qsharp_test_utils, num_queries, doubled_phase
+    ):
+        """A cosine window indexed by schedule slot reads out its predicted bins on padded and full registers."""
+        rows = qsharp_test_context.run(
+            qsharp_test_utils.UnaryPhaseEstimationTests.TestRunSyntheticWalkQpe,
+            2000,
+            num_queries,
+            -np.pi * doubled_phase,
+            0.0,
+            cosine_window_state(num_queries),
+            seed=11,
+        )
+        counts = Counter("".join("1" if str(bit) == "One" else "0" for bit in reversed(row)) for row in rows)
+        assert unary_qpe_window_distance(dict(counts), num_queries, doubled_phase) < 0.05
+
     @pytest.mark.parametrize("num_queries", [6, 8, 11, 23, 63])
     def test_builder_defaults_recover_the_ground_state_energy(self, num_queries):
-        r"""The shipped builder defaults recover :math:`H = (X + Z)/2` with the cosine window's peak weight."""
+        r"""The shipped builder defaults recover :math:`H = (X + Z)/2` with the cosine window's bin distribution."""
         num_bits = num_queries.bit_length()
-        shots = 1000
         assert (num_queries + 1 < 1 << num_bits) == (num_queries != 63), "sweep must mix padded and exact registers"
 
         hamiltonian = QubitOperator(pauli_strings=["X", "Z"], coefficients=np.array([0.5, 0.5]))
@@ -515,7 +538,7 @@ class TestUnaryQpeEndToEnd:
             qsharp_op=QSHARP_UTILS.StatePreparation.MakeStatePreparationOp(state_prep_params),
         )
 
-        qpe = UnaryPhaseEstimation(shots=shots)
+        qpe = UnaryPhaseEstimation(shots=1000)
         qpe.settings().set(
             "qpe_circuit_builder", AlgorithmRef("qpe_circuit_builder", "qdk_unary", num_queries=num_queries)
         )
@@ -523,13 +546,9 @@ class TestUnaryQpeEndToEnd:
         result = qpe.run(qubit_hamiltonian=hamiltonian, state_preparation=state_preparation)
 
         assert result.raw_energy == pytest.approx(float(energies[0]), abs=1e-9)
-
-        # A window misaligned with the schedule slots drains the exact bin even when the mode survives.
-        peak = int(result.bitstring_msb_first, 2)
-        peak_bins = {peak, (-peak) % (1 << num_bits)}
-        peak_shots = sum(count for bits, count in result.bitstring_counts.items() if int(bits, 2) in peak_bins)
-        window_peak = abs(sum(cosine_window_state(num_queries))) ** 2 / (1 << num_bits)
-        assert peak_shots / shots >= window_peak - 4 * np.sqrt(window_peak * (1 - window_peak) / shots)
+        # Lambda is 1, so the ground state's doubled walk phase is arccos(E) / pi.
+        doubled_phase = float(np.arccos(energies[0]) / np.pi)
+        assert unary_qpe_window_distance(result.bitstring_counts, num_queries, doubled_phase) < 0.06
 
     @pytest.mark.parametrize(
         "prepare",

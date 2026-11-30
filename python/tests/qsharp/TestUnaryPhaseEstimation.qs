@@ -11,15 +11,13 @@
 /// `internal` `ApplySignedPowerSchedule` reachable from here.
 namespace QDKChemistry.TestUtils.UnaryPhaseEstimationTests {
 
-    import Std.Canon.ApplyToEach;
     import Std.Canon.ApplyXorInPlace;
-    import Std.Diagnostics.Fact;
     import Std.Math.AbsI;
+    import Std.StatePreparation.PreparePureStateD;
     import QDKChemistry.Utils.UnaryIteration.AddressQubits;
     import QDKChemistry.Utils.UnaryPhaseEstimation.ApplySignedPowerSchedule;
     import QDKChemistry.Utils.UnaryPhaseEstimation.ApplySignedPowerScheduleDirect;
     import QDKChemistry.Utils.UnaryPhaseEstimation.MakeUnaryQPECircuit;
-    import QDKChemistry.Utils.UnaryPhaseEstimation.PhaseRegisterSize;
 
     /// Checks the generic schedule against the explicit walk power.
     function TestMakeSignedPowerScheduleAgainstWalkOp(
@@ -74,12 +72,9 @@ namespace QDKChemistry.TestUtils.UnaryPhaseEstimationTests {
     }
 
     /// Runs `MakeUnaryQPECircuit` on a synthetic one-qubit walk with an exact eigenphase.
-    operation TestRunSyntheticWalkQpe(numQueries : Int, theta : Double, systemAngle : Double) : Result[] {
-        Fact(
-            2^PhaseRegisterSize(numQueries) == numQueries + 1,
-            "numQueries must be one less than a power of two",
-        );
-
+    ///
+    /// `window` holds the phase-register amplitudes, indexed big-endian by schedule slot.
+    operation TestRunSyntheticWalkQpe(numQueries : Int, theta : Double, systemAngle : Double, window : Double[]) : Result[] {
         return MakeUnaryQPECircuit(
             (systems) => Ry(systemAngle, systems[0]),
             (qubits) => {
@@ -88,7 +83,7 @@ namespace QDKChemistry.TestUtils.UnaryPhaseEstimationTests {
                 Rz(theta, qubits[0]);
             },
             (qubits) => X(qubits[0]),
-            ApplyToEach(H, _),
+            PreparePureStateD(window, _),
             QDKChemistry.Utils.PrepSelPrep.NoOpPrepare,
             numQueries,
             1,

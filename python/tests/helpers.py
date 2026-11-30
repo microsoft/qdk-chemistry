@@ -11,6 +11,7 @@ from typing import Any
 
 import numpy as np
 
+from qdk_chemistry.algorithms.phase_estimation.circuit_builder.unary_phase_estimation_builder import cosine_window_state
 from qdk_chemistry.algorithms.qubit_mapper.sum_of_squares import SumOfSquaresQubitMapper
 from qdk_chemistry.data import (
     Ansatz,
@@ -486,6 +487,21 @@ def random_state(num_qubits: int, seed: int, support: int | None = None) -> np.n
     indices = rng.choice(len(state), size=support, replace=False) if support else slice(None)
     state[indices] = rng.normal(size=state[indices].shape)
     return state / np.linalg.norm(state)
+
+
+def unary_qpe_window_distance(counts: dict[str, int], num_queries: int, doubled_phase: float) -> float:
+    """Return the total variation distance of folded unary-QPE counts from the cosine window's prediction."""
+    num_bins = 1 << num_queries.bit_length()
+    window = np.array(cosine_window_state(num_queries))[: num_queries + 1]
+    offsets = np.arange(num_bins) / num_bins - doubled_phase
+    probabilities = np.abs(np.exp(2j * np.pi * np.outer(offsets, np.arange(num_queries + 1))) @ window) ** 2
+    measured = np.zeros(num_bins)
+    for bits, count in counts.items():
+        measured[int(bits, 2)] += count
+    folded = np.minimum(np.arange(num_bins), num_bins - np.arange(num_bins))
+    expected = np.bincount(folded, weights=probabilities / num_bins)
+    observed = np.bincount(folded, weights=measured / measured.sum())
+    return 0.5 * float(np.abs(observed - expected).sum())
 
 
 def controlled_product_formula_state(container: PauliProductFormulaContainer, state: np.ndarray) -> np.ndarray:
