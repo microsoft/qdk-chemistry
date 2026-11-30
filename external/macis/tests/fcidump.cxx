@@ -66,10 +66,12 @@ TEST_CASE("FCIDUMP") {
     SECTION("Integer Integrals") {
       // Two-site Hubbard models (U = 4, E_core = 2) with integer-valued
       // integrals: hopping 1 in the standard column order, where every line
-      // holds non-negative integers, and hopping -1 with the indices first
+      // holds non-negative integers, and hopping -1 with the indices first,
+      // also with explicit plus signs
       const std::vector<std::pair<std::string, double>> cases = {
           {hubbard_2site_fcidump, 1.0},
-          {hubbard_2site_indices_first_fcidump, -1.0}};
+          {hubbard_2site_indices_first_fcidump, -1.0},
+          {hubbard_2site_plus_indices_fcidump, -1.0}};
       for (const auto& [fname, t] : cases) {
         const std::vector<double> T_ref = {0.0, t, t, 0.0};
         std::vector<double> V_ref(16, 0.0);

@@ -17,18 +17,7 @@
 #include <regex>
 #include <sstream>
 #include <string>
-
-std::vector<std::string> split(const std::string str,
-                               const std::string regex_str) {
-  std::regex regexz(regex_str);
-  std::vector<std::string> list(
-      std::sregex_token_iterator(str.begin(), str.end(), regexz, -1),
-      std::sregex_token_iterator());
-  std::vector<std::string> clean_list;
-  std::copy_if(list.begin(), list.end(), std::back_inserter(clean_list),
-               [](auto& s) { return s.size() > 0; });
-  return clean_list;
-}
+#include <string_view>
 
 bool is_float(const std::string& str) {
   return std::any_of(str.begin(), str.end(),
@@ -66,7 +55,11 @@ auto fcidump_line(const std::vector<std::string>& tokens) {
 
 enum FCIDumpFormat { IntegralFirst, IndicesFirst, Invalid };
 
-bool is_fcidump_index(const std::string& token) {
+// A non-negative integer, optionally with a plus sign
+bool is_fcidump_index(std::string_view token) {
+  if (!token.empty() && token.front() == '+') {
+    token.remove_prefix(1);
+  }
   return !token.empty() &&
          std::all_of(token.begin(), token.end(),
                      [](unsigned char c) { return std::isdigit(c); });
@@ -75,16 +68,28 @@ bool is_fcidump_index(const std::string& token) {
 // The column order of a line: the one whose four index columns hold
 // non-negative integers. Invalid if both orders do (e.g. "4 1 1 1 1") or
 // neither does.
-FCIDumpFormat detect_fcidump_format(const std::string& line) {
-  auto tokens = split(line, "\\s+");
-  if (tokens.size() != 5) {
+FCIDumpFormat detect_fcidump_format(std::string_view line) {
+  constexpr std::string_view whitespace = " \t\n\v\f\r";
+  std::string_view tokens[5];
+  size_t n = 0;
+  for (size_t pos = line.find_first_not_of(whitespace);
+       pos != std::string_view::npos;
+       pos = line.find_first_not_of(whitespace, pos)) {
+    if (n == 5) {
+      return FCIDumpFormat::Invalid;
+    }
+    const size_t stop =
+        std::min(line.find_first_of(whitespace, pos), line.size());
+    tokens[n++] = line.substr(pos, stop - pos);
+    pos = stop;
+  }
+  if (n != 5) {
     return FCIDumpFormat::Invalid;
   }
 
   const bool integral_first =
-      std::all_of(tokens.begin() + 1, tokens.end(), is_fcidump_index);
-  const bool indices_first =
-      std::all_of(tokens.begin(), tokens.end() - 1, is_fcidump_index);
+      std::all_of(tokens + 1, tokens + 5, is_fcidump_index);
+  const bool indices_first = std::all_of(tokens, tokens + 4, is_fcidump_index);
   if (integral_first == indices_first) {
     return FCIDumpFormat::Invalid;
   }
