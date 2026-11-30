@@ -4,7 +4,8 @@
 /// MPS state preparation one site at a time, with dense site isometries (`MPSSequential`),
 /// block-sparse ones exploiting symmetry (`MPSSparse`) or Householder ones (`MPSHouseholder`)
 /// (Berry et al., PRX Quantum 6, 020327; Rupprecht & Wölk, arXiv:2605.28489), and charge- and
-/// spin-adapted MPS from reduced tensors (`MPSSpinAdapted`, Hennefarth et al., arXiv:2611.19728).
+/// spin-adapted MPS from reduced tensors with Householder (`MPSSpinAdapted`) or block-sparse
+/// (`MPSSpinAdaptedSparse`) site isometries (Hennefarth et al., arXiv:2611.19728).
 namespace QDKChemistry.Utils.MPSStatePrep {
 
     import Std.Arithmetic.ApplyIfGreaterOrEqualL;
@@ -13,6 +14,9 @@ namespace QDKChemistry.Utils.MPSStatePrep {
     import Std.Arrays.All;
     import Std.Arrays.Enumerated;
     import Std.Arrays.MappedOverRange;
+    import Std.TableLookup.Select;
+    import Std.Convert.IntAsBoolArray;
+    import Std.Arrays.Mapped;
     import Std.Arrays.Partitioned;
     import Std.Arrays.Sorted;
     import Std.Arrays.Subarray;
@@ -581,5 +585,87 @@ namespace QDKChemistry.Utils.MPSStatePrep {
     operation MakeMPSSpinAdaptedCircuit(params : MPSSpinAdaptedParams) : Unit {
         use state = Qubit[2 * params.numSites];
         MakeMPSSpinAdaptedOp(params)(state);
+    }
+
+    // Spin-adapted sites synthesized directly (App. C of Hennefarth et al.), with block-sparse reduced isometries.
+
+    /// Parameters of the spin-adapted MPS preparation with block-sparse reduced isometries.
+    struct MPSSpinAdaptedSparseParams {
+        numSites : Int,
+        siteToOrbitalOrder : Int[],
+        rotationBitPrecision : Int,
+        maxSwapBits : Int,
+        /// Widths of the dense multiplet index of the bond, of the 2S table and of the 2m register.
+        registerWidths : Int[],
+        /// Target (2S, 2M_S) of the right boundary bond, whose only multiplet has index 0.
+        target : Int[],
+        /// 2S of each multiplet index of the left bond of every site.
+        leftTwoSpins : Int[][],
+        /// Reduced isometry R of each site on the bond index with the two site qubits added.
+        siteDecompositions : SparseIsometrySynthesis[],
+    }
+
+    /// Applies one site of Def. C.2 on a dense multiplet index b of the bond: R maps |b_R⟩|00⟩ to the
+    /// reduced column on |b_L⟩|Γ⟩ (Eqs. C.3 and C.5), where b_L names the left sector and so absorbs the
+    /// fusion update F, and `ApplyClebschGordanStage` applies M·G with 2S_L looked up from b_L.
+    operation ApplySpinAdaptedSparseSite(
+        synthesis : SparseIsometrySynthesis,
+        leftTwoSpins : Int[],
+        spinBits : Int,
+        maxSwapBits : Int,
+        bond : Qubit[],
+        projectionRegister : Qubit[],
+        physical : Qubit[],
+        phaseGradient : Qubit[],
+        angleReg : Qubit[]
+    ) : Unit is Adj {
+        ApplySparseIsometry(synthesis, bond, physical, phaseGradient, angleReg);
+        use spinRegister = Qubit[spinBits];
+        // `Select` erases its load by measurement in the adjoint.
+        within {
+            Select(Mapped(IntAsBoolArray(_, spinBits), leftTwoSpins), bond, spinRegister);
+        } apply {
+            ApplyClebschGordanStage(maxSwapBits, spinRegister, projectionRegister, physical, phaseGradient, angleReg);
+        }
+    }
+
+    /// Prepares the spin-adapted MPS like `MPSSpinAdapted`, starting from |b = 0, 2M_S⟩ and with the sites of
+    /// Cor. C.5, without a reflection ancilla.
+    operation MPSSpinAdaptedSparse(params : MPSSpinAdaptedSparseParams, state : Qubit[], ancilla : Qubit[], phaseGradient : Qubit[]) : Unit is Adj {
+        Fact(Length(params.siteDecompositions) == params.numSites, "Spin-adapted MPS preparation needs one site per orbital.");
+        Fact(Length(state) == 2 * params.numSites, "The state register must hold two qubits per MPS site.");
+        let (bondBits, spinBits, projectionBits) = (params.registerWidths[0], params.registerWidths[1], params.registerWidths[2]);
+        let bond = ancilla[...bondBits - 1];
+        let projectionRegister = ancilla[bondBits...];
+        ApplyXorInPlace((params.target[1] + (1 <<< projectionBits)) % (1 <<< projectionBits), projectionRegister);
+        {
+            use angleReg = Qubit[params.rotationBitPrecision];
+            for siteIdx in params.numSites - 1..-1..0 {
+                let physical = MPSSiteQubits(state, params.numSites, params.siteToOrbitalOrder[siteIdx]);
+                ApplySpinAdaptedSparseSite(params.siteDecompositions[siteIdx], params.leftTwoSpins[siteIdx], spinBits, params.maxSwapBits, bond, projectionRegister, physical, phaseGradient, angleReg);
+            }
+        }
+        ApplyMPSFermionicOrderSigns(params.siteToOrbitalOrder, state);
+    }
+
+    /// Number of bond-register qubits of `MPSSpinAdaptedSparse`: the multiplet index and 2m.
+    function SpinAdaptedSparseBondQubits(registerWidths : Int[]) : Int {
+        registerWidths[0] + registerWidths[2]
+    }
+
+    /// Returns `MPSSpinAdaptedSparse` on the state register, with its own phase gradient; see `PrepareMPSOnState`.
+    function MakeMPSSpinAdaptedSparseOp(params : MPSSpinAdaptedSparseParams) : Qubit[] => Unit is Adj {
+        PrepareMPSOnState(2 * params.numSites, SpinAdaptedSparseBondQubits(params.registerWidths), params.rotationBitPrecision, MPSSpinAdaptedSparse(params, _, _, _), _)
+    }
+
+    /// Returns `MPSSpinAdaptedSparse` on `[state | phaseGradient]`; see `PrepareMPSOnRegister`.
+    function MakeMPSSpinAdaptedSparseOpWithPhaseGradient(params : MPSSpinAdaptedSparseParams) : Qubit[] => Unit is Adj {
+        PrepareMPSOnRegister(2 * params.numSites, SpinAdaptedSparseBondQubits(params.registerWidths), params.rotationBitPrecision, MPSSpinAdaptedSparse(params, _, _, _), _)
+    }
+
+    /// Circuit entry point for `MPSSpinAdaptedSparse`, leaving the state on the allocated qubits.
+    operation MakeMPSSpinAdaptedSparseCircuit(params : MPSSpinAdaptedSparseParams) : Unit {
+        use state = Qubit[2 * params.numSites];
+        MakeMPSSpinAdaptedSparseOp(params)(state);
     }
 }

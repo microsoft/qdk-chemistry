@@ -122,7 +122,7 @@ sites = [
 # Left-canonical, with the orthogonality center on the last site
 mps = MPSContainer(sites, ModelOrbitals(2), None, 1)
 
-# Spin-adapted MPS are loaded with Householder site synthesis
+# Spin-adapted MPS are loaded with Householder or block-sparse site synthesis
 spin_adapted_prep = create(
     "state_prep",
     "matrix_product_state",

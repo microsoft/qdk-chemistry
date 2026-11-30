@@ -15,7 +15,7 @@ import pytest
 from scipy import sparse
 
 from qdk_chemistry.algorithms import create
-from qdk_chemistry.data import AlgorithmRef, Configuration, MPSContainer, MPSSite, QubitOperator, Wavefunction
+from qdk_chemistry.data import Configuration, MPSContainer, MPSSite, QubitOperator, Wavefunction
 from qdk_chemistry.data import symmetry as sym
 from qdk_chemistry.utils.qsharp import QSHARP_UTILS
 
@@ -24,7 +24,8 @@ from .test_state_preparation_mps import _FIXTURES, _fixture_site_tensors, _targe
 
 _PRECISION = 10
 _TOLERANCE = 1e-3
-_HOUSEHOLDER = AlgorithmRef("circuit_mapper", "unitary_synthesis_householder")
+# Householder reflections (main text of arXiv:2611.19728) and block-sparse reduced isometries (its App. C).
+_MAPPERS = pytest.mark.parametrize("mapper", ["householder", "block_sparse"])
 # (n_P, 2m_P) -> physical index in the ('0', 'u', 'd', '2') basis.
 _LOCAL = {(0, 0): 0, (1, 1): 1, (1, -1): 2, (2, 0): 3}
 # Left sector offset (Δn, Δ2S) and physical sector of each fusion channel.
@@ -207,12 +208,12 @@ def _spin(chain: np.ndarray, num_sites: int) -> tuple[float, float]:
     return float(state @ ((s_plus @ s_plus.T + s_z @ s_z - s_z) @ state)), float(state @ (s_z @ state))
 
 
-def _prepare(container: MPSContainer, **settings) -> np.ndarray:
-    """Return the state the spin-adapted circuit prepares on its qubits."""
+def _prepare(container: MPSContainer, mapper: str, **settings) -> np.ndarray:
+    """Return the state the spin-adapted circuit with the given site mapper prepares on its qubits."""
     circuit = create(
         "state_prep",
         "matrix_product_state",
-        unitary_synthesis=_HOUSEHOLDER,
+        unitary_synthesis=synthesis_ref(mapper),
         rotation_bit_precision=_PRECISION,
         **settings,
     ).run(Wavefunction(container))
@@ -236,18 +237,20 @@ def test_unfolded_reference_is_spin_eigenstate(name, two_projection):
 @pytest.mark.parametrize(
     ("name", "counts"), [("singlet", None), ("doublet", (2, 3)), ("triplet", (2, 2)), ("triplet", None)]
 )
-def test_prepares_unfolded_state(name, counts):
+@_MAPPERS
+def test_prepares_unfolded_state(name, counts, mapper):
     """The circuit prepares the unfolded determinant state of the requested M_S on the blocked Jordan-Wigner qubits."""
     num_sites, _, two_spin, _, _ = _RANDOM[name]
     sites = _random_sites(*_RANDOM[name])
     two_projection = two_spin if counts is None else counts[0] - counts[1]
     target = _target_state(make_mps(_right_canonical_tensors(_unfold(sites, two_projection), num_sites)))
-    state = _prepare(_container(sites, counts=counts))
+    state = _prepare(_container(sites, counts=counts), mapper)
     assert np.linalg.norm(state) == pytest.approx(1.0, abs=_TOLERANCE)
     assert np.abs(np.vdot(target, state)) ** 2 > 1 - _TOLERANCE
 
 
-def test_folded_h2_singlet_has_ground_state_energy():
+@_MAPPERS
+def test_folded_h2_singlet_has_ground_state_energy(mapper):
     """The mps_h2 ground state folded into SU(2) form prepares the H2 ground state and its energy."""
     sites, chain = _h2_sites()
     np.testing.assert_allclose(_unfold(sites, 0), chain, atol=1e-12)
@@ -257,7 +260,7 @@ def test_folded_h2_singlet_has_ground_state_energy():
         .get_container()
         .to_matrix()
     )
-    state = _prepare(_container(sites))
+    state = _prepare(_container(sites), mapper)
     assert (
         np.abs(np.vdot(_target_state(make_mps(_fixture_site_tensors("mps_h2", (0, 1)))), state)) ** 2 > 1 - _TOLERANCE
     )
@@ -266,7 +269,8 @@ def test_folded_h2_singlet_has_ground_state_energy():
     assert np.real(np.vdot(state, hamiltonian @ state)) == pytest.approx(fixture["reference_eigenvalue"], abs=5e-3)
 
 
-def test_matches_dense_matrix_product_state():
+@_MAPPERS
+def test_matches_dense_matrix_product_state(mapper):
     """The spin-adapted circuit and the dense circuit on the determinant form prepare the same state."""
     sites = _random_sites(*_RANDOM["doublet"])
     determinant = make_mps(_right_canonical_tensors(_unfold(sites, 1), _RANDOM["doublet"][0]))
@@ -277,17 +281,18 @@ def test_matches_dense_matrix_product_state():
         unitary_synthesis=synthesis_ref("dense"),
     ).run(Wavefunction(determinant))
     dense = apply_operation(circuit._qsharp_op, np.eye(1, 1 << circuit.num_qubits).ravel())
-    assert np.abs(np.vdot(dense, _prepare(_container(sites)))) ** 2 > 1 - 2 * _TOLERANCE
+    assert np.abs(np.vdot(dense, _prepare(_container(sites), mapper))) ** 2 > 1 - 2 * _TOLERANCE
 
 
-def test_shared_phase_gradient_prepares_target():
+@_MAPPERS
+def test_shared_phase_gradient_prepares_target(mapper):
     """Without its own gradient the circuit acts on [state | gradient], prepares the MPS and restores the gradient."""
     sites = _random_sites(*_RANDOM["singlet"])
     target = _target_state(make_mps(_right_canonical_tensors(_unfold(sites, 0), 4)))
     circuit = create(
         "state_prep",
         "matrix_product_state",
-        unitary_synthesis=_HOUSEHOLDER,
+        unitary_synthesis=synthesis_ref(mapper),
         rotation_bit_precision=8,
         allocate_phase_gradient=False,
     ).run(Wavefunction(_container(sites)))
@@ -303,7 +308,7 @@ def test_shared_phase_gradient_prepares_target():
 @pytest.mark.parametrize(
     ("settings", "container_options", "error", "match"),
     [
-        ({"unitary_synthesis": synthesis_ref("dense")}, {}, TypeError, "unitary_synthesis_householder"),
+        ({"unitary_synthesis": synthesis_ref("dense")}, {}, TypeError, "householder or unitary_synthesis_block_sparse"),
         ({}, {"orthogonality_center": 0}, ValueError, "left-canonical"),
         ({}, {"counts": (3, 0)}, ValueError, "cannot prepare 2M_S = 3"),
         ({}, {"singly_occupied": "d"}, ValueError, "reduced physical basis"),
@@ -312,15 +317,17 @@ def test_shared_phase_gradient_prepares_target():
 def test_input_validation(settings, container_options, error, match):
     """The mapper, canonical form, spin projection and reduced basis of a spin-adapted MPS are validated."""
     container = _container(_random_sites(*_RANDOM["doublet"]), **container_options)
-    preparer = create("state_prep", "matrix_product_state", **{"unitary_synthesis": _HOUSEHOLDER, **settings})
+    settings = {"unitary_synthesis": synthesis_ref("householder"), **settings}
+    preparer = create("state_prep", "matrix_product_state", **settings)
     with pytest.raises(error, match=match):
         preparer.run(Wavefunction(container))
 
 
-def test_resource_estimate_regression():
-    """Pin the logical resource counts of the random doublet circuit against a silent regression."""
+@pytest.mark.parametrize(("mapper", "expected"), [("householder", (47, 9768, 0)), ("block_sparse", (69, 1830, 0))])
+def test_resource_estimate_regression(mapper, expected):
+    """Pin the logical resource counts of the random doublet circuits against a silent regression."""
     circuit = create(
-        "state_prep", "matrix_product_state", unitary_synthesis=_HOUSEHOLDER, rotation_bit_precision=6
+        "state_prep", "matrix_product_state", unitary_synthesis=synthesis_ref(mapper), rotation_bit_precision=6
     ).run(Wavefunction(_container(_random_sites(*_RANDOM["doublet"]))))
     counts = circuit.estimate().logical_counts
-    assert (counts["numQubits"], counts["cczCount"], counts["ccixCount"]) == (47, 9768, 0)
+    assert (counts["numQubits"], counts["cczCount"], counts["ccixCount"]) == expected
