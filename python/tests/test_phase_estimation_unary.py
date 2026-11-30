@@ -494,8 +494,9 @@ class TestUnaryQpeEndToEnd:
 
     @pytest.mark.parametrize("num_queries", [6, 8, 11, 23, 63])
     def test_builder_defaults_recover_the_ground_state_energy(self, num_queries):
-        r"""The shipped builder defaults must recover :math:`H = (X + Z)/2` end to end."""
+        r"""The shipped builder defaults recover :math:`H = (X + Z)/2` with the cosine window's peak weight."""
         num_bits = num_queries.bit_length()
+        shots = 1000
         assert (num_queries + 1 < 1 << num_bits) == (num_queries != 63), "sweep must mix padded and exact registers"
 
         hamiltonian = QubitOperator(pauli_strings=["X", "Z"], coefficients=np.array([0.5, 0.5]))
@@ -514,7 +515,7 @@ class TestUnaryQpeEndToEnd:
             qsharp_op=QSHARP_UTILS.StatePreparation.MakeStatePreparationOp(state_prep_params),
         )
 
-        qpe = UnaryPhaseEstimation(shots=1000)
+        qpe = UnaryPhaseEstimation(shots=shots)
         qpe.settings().set(
             "qpe_circuit_builder", AlgorithmRef("qpe_circuit_builder", "qdk_unary", num_queries=num_queries)
         )
@@ -522,6 +523,13 @@ class TestUnaryQpeEndToEnd:
         result = qpe.run(qubit_hamiltonian=hamiltonian, state_preparation=state_preparation)
 
         assert result.raw_energy == pytest.approx(float(energies[0]), abs=1e-9)
+
+        # A window misaligned with the schedule slots drains the exact bin even when the mode survives.
+        peak = int(result.bitstring_msb_first, 2)
+        peak_bins = {peak, (-peak) % (1 << num_bits)}
+        peak_shots = sum(count for bits, count in result.bitstring_counts.items() if int(bits, 2) in peak_bins)
+        window_peak = abs(sum(cosine_window_state(num_queries))) ** 2 / (1 << num_bits)
+        assert peak_shots / shots >= window_peak - 4 * np.sqrt(window_peak * (1 - window_peak) / shots)
 
     @pytest.mark.parametrize(
         "prepare",
