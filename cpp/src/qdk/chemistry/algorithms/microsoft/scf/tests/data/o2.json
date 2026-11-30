@@ -9,8 +9,6 @@
     "functional": "HF",
     "method": "UHF",
     "dfj": true,
-    "og_threshold": 1e-8,
-    "density_threshold": 1e-6,
     "energy": -149.489993170463,
     "gradient": [
       0.0,
