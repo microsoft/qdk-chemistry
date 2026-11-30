@@ -208,7 +208,7 @@ QDK DSRG-PT2
 
 .. rubric:: Factory name: ``"qdk_dsrg_pt2"``
 
-Constructs the fixed-reference, second-order effective Hamiltonian of the driven similarity renormalization group (DSRG-PT2) :cite:`Evangelista2014,Li2015,Li2017` for a single-determinant reference state.
+The :class:`~qdk_chemistry.algorithms.QdkDsrgPT2Constructor` constructs the fixed-reference, second-order effective Hamiltonian of the driven similarity renormalization group (DSRG-PT2) :cite:`Evangelista2014,Li2015,Li2017` for a single-determinant reference state.
 The result is an ordinary Hamiltonian over :math:`P`.
 
 DSRG applies a continuous unitary transformation :math:`\bar H(s) = e^{-\hat A(s)} H_W e^{\hat A(s)}` with anti-Hermitian generator :math:`\hat A = \hat T - \hat T^\dagger` to suppress couplings between :math:`P` and :math:`Q` as a function of the flow parameter :math:`s`.
@@ -233,7 +233,7 @@ The orbital energies :math:`\varepsilon_{p\sigma}` are the diagonal elements of 
 
 in the semicanonical basis, which diagonalizes each :math:`F^\sigma` separately within the core, active, and virtual blocks.
 Here :math:`\gamma^\sigma` is the reference 1-RDM of spin :math:`\sigma` over :math:`W`.
-Blocks whose off-diagonal elements are all below :math:`10^{-6}/\max(1, 2s)` :math:`E_h`, as for converged canonical Hartree-Fock orbitals, are left unrotated, which changes :math:`H_{\mathrm{eff}}^{P}` by at most about :math:`10^{-6}` times the squared couplings.
+Blocks whose off-diagonal elements are all below :math:`10^{-6}/\max(1, 2s)` in the Hamiltonian's energy units (:math:`E_h` for molecules), as for converged canonical Hartree-Fock orbitals, are left unrotated, which changes :math:`H_{\mathrm{eff}}^{P}` by at most about :math:`10^{-6}` times the squared couplings.
 
 The first-order cluster operator :math:`\hat T` excites from core and active orbitals into active and virtual orbitals, excluding purely active excitations.
 With the antisymmetrized integrals :math:`v^{ij}_{ab} = \langle ab \Vert ij \rangle` and the gaps :math:`\Delta^{ij}_{ab} = \varepsilon_i + \varepsilon_j - \varepsilon_a - \varepsilon_b` in the semicanonical basis, its doubles amplitudes and the renormalized couplings are
@@ -262,7 +262,7 @@ The input Hamiltonian must be Hermitian, and both spins must use the same spatia
 Its two-body integrals are read as stored, so they must have the Hermitian symmetries: :math:`(pq|rs) = (rs|pq) = (qp|sr)` for the restricted and same-spin blocks, and :math:`(pq|rs)^{\alpha\beta} = (qp|sr)^{\alpha\beta}` for an unrestricted ``aabb`` block.
 Its inactive orbitals must be exactly the reference core outside :math:`W`, which its scalar and integrals already include.
 
-The output orbitals preserve the reference orbital basis, and ``ModelOrbitals`` references give ``ModelOrbitals`` output.
+The output orbitals preserve the reference orbital basis, and :class:`~qdk_chemistry.data.ModelOrbitals` references give :class:`~qdk_chemistry.data.ModelOrbitals` output.
 The output keeps the spin restriction of the input.
 The restricted and same-spin (``aaaa``, ``bbbb``) two-body blocks are 4-fold rather than 8-fold symmetric, :math:`(pq|rs) = (qp|sr) = (rs|pq)`: the commutator is not an electron-repulsion operator, so the bra swap :math:`(pq|rs) = (qp|rs)` does not hold.
 For an unrestricted output, the mixed-spin ``aabb`` block satisfies 2-fold Hermiticity, :math:`(pq|rs)^{\alpha\beta} = (qp|sr)^{\alpha\beta}`.

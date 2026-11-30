@@ -1,4 +1,4 @@
-"""Tests for the EffectiveHamiltonianConstructor bindings and registry."""
+"""Tests for the DSRG-PT2 effective Hamiltonian constructor."""
 
 # --------------------------------------------------------------------------------------------
 # Copyright (c) Microsoft Corporation. All rights reserved.
@@ -80,8 +80,8 @@ def water_window():
     )
 
 
-class TestEffectiveHamiltonianConstructor:
-    """Registry, factory, and settings coverage for the downfolding bindings."""
+class TestDsrgPT2Constructor:
+    """Coverage of the qdk_dsrg_pt2 effective Hamiltonian constructor."""
 
     def test_direct_construction(self):
         """The concrete class constructs directly."""
