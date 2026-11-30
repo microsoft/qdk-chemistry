@@ -1765,3 +1765,71 @@ TEST_F(ScfTest, C4H_ROHF_LinearlyDependentAO) {
   // PySCF ROHF reference with the same 1e-6 overlap cutoff.
   EXPECT_NEAR(energy, -151.81510534420579, testing::scf_energy_tolerance);
 }
+
+TEST_F(ScfTest, ReturnedEnergyMatchesOrbitalsAcrossMethodsAndSpins) {
+  auto water = testing::create_water_structure();
+  auto oh = testing::create_oh_structure();
+  auto hamiltonian_constructor = HamiltonianConstructorFactory::create("qdk");
+
+  struct Case {
+    const char* label;
+    std::shared_ptr<Structure> structure;
+    int multiplicity;
+    const char* scf_type;
+    bool enable_gdm;
+    int gdm_max_diis_iteration;
+  };
+
+  const std::vector<Case> cases = {
+      {"rhf_diis", water, 1, "restricted", false, 50},
+      {"rhf_diis_gdm", water, 1, "restricted", true, 50},
+      {"rhf_gdm_engaged", water, 1, "restricted", true, 2},
+      {"rohf_diis", oh, 2, "restricted", false, 50},
+      {"rohf_diis_gdm", oh, 2, "restricted", true, 2},
+      {"uhf_diis", oh, 2, "unrestricted", false, 50},
+      {"uhf_diis_gdm", oh, 2, "unrestricted", true, 2},
+  };
+
+  for (const auto& test_case : cases) {
+    SCOPED_TRACE(test_case.label);
+    auto solver = ScfSolverFactory::create("qdk");
+    solver->settings().set("method", "hf");
+    solver->settings().set("scf_type", std::string(test_case.scf_type));
+    solver->settings().set("convergence_threshold", 1e-3);
+    solver->settings().set("enable_gdm", test_case.enable_gdm);
+    solver->settings().set("gdm_max_diis_iteration",
+                           test_case.gdm_max_diis_iteration);
+    auto [energy, wavefunction] =
+        solver->run(test_case.structure, 0, test_case.multiplicity, "cc-pvdz");
+
+    auto hamiltonian =
+        hamiltonian_constructor->run(wavefunction->get_orbitals());
+    Ansatz mean_field_ansatz(hamiltonian, wavefunction);
+    EXPECT_NEAR(mean_field_ansatz.calculate_energy(), energy, 1e-9);
+  }
+}
+
+TEST_F(ScfTest, StepZeroConvergencePopulatesOrbitalsAndMatchesEnergy) {
+  auto water = testing::create_water_structure();
+  auto initial_solver = ScfSolverFactory::create("qdk");
+  initial_solver->settings().set("method", "hf");
+  auto [converged_energy, converged_wfn] =
+      initial_solver->run(water, 0, 1, "cc-pvdz");
+
+  // With a loose threshold on an already-converged guess, step 0 converges
+  // before any DIIS iteration runs; orbitals and eigenvalues must still be
+  // populated and consistent with the returned energy.
+  auto restart_solver = ScfSolverFactory::create("qdk");
+  restart_solver->settings().set("method", "hf");
+  restart_solver->settings().set("enable_gdm", false);
+  restart_solver->settings().set("convergence_threshold", 0.5);
+  restart_solver->settings().set("max_iterations", 1);
+  auto [restart_energy, restart_wfn] =
+      restart_solver->run(water, 0, 1, converged_wfn->get_orbitals());
+
+  auto hamiltonian = HamiltonianConstructorFactory::create("qdk")->run(
+      restart_wfn->get_orbitals());
+  Ansatz mean_field_ansatz(hamiltonian, restart_wfn);
+  EXPECT_NEAR(restart_energy, converged_energy, 1e-9);
+  EXPECT_NEAR(mean_field_ansatz.calculate_energy(), restart_energy, 1e-9);
+}
