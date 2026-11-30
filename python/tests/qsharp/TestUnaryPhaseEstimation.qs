@@ -72,8 +72,6 @@ namespace QDKChemistry.TestUtils.UnaryPhaseEstimationTests {
     }
 
     /// Runs `MakeUnaryQPECircuit` on a synthetic one-qubit walk with an exact eigenphase.
-    ///
-    /// `window` holds the phase-register amplitudes, indexed big-endian by schedule slot.
     operation TestRunSyntheticWalkQpe(numQueries : Int, theta : Double, systemAngle : Double, window : Double[]) : Result[] {
         return MakeUnaryQPECircuit(
             (systems) => Ry(systemAngle, systems[0]),

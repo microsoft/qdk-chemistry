@@ -463,7 +463,6 @@ def _run_sossa_unary_qpe(num_queries, mapper_kwargs=None, shots=100, seed=202508
         f"exact {exact_doubled_phase:.6f} (num_bins={num_bins})."
     )
     distance = unary_qpe_window_distance(result.bitstring_counts, num_queries, exact_doubled_phase)
-    # Shot noise in the folded total variation of these few-bin readouts stays below 2.5 / sqrt(shots).
     assert distance < 2.5 / math.sqrt(shots), f"Measured bins are {distance:.3f} in total variation from the window."
     return result, gs_energy, physical_energy, container
 

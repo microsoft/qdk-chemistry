@@ -546,7 +546,6 @@ class TestUnaryQpeEndToEnd:
         result = qpe.run(qubit_hamiltonian=hamiltonian, state_preparation=state_preparation)
 
         assert result.raw_energy == pytest.approx(float(energies[0]), abs=1e-9)
-        # Lambda is 1, so the ground state's doubled walk phase is arccos(E) / pi.
         doubled_phase = float(np.arccos(energies[0]) / np.pi)
         assert unary_qpe_window_distance(result.bitstring_counts, num_queries, doubled_phase) < 0.06
 
