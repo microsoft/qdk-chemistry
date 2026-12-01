@@ -76,17 +76,23 @@ endif()
 file(READ "${_alloc_file}" _alloc_content)
 set(_alloc_original "${_alloc_content}")
 
-string(REPLACE
-    "  template <class _Up>
+# Insert the constructor only once: the replacement keeps the text it replaces,
+# so a second run on the same sources would add it again.
+string(FIND "${_alloc_content}"
+    "ext_stack_allocator(const ext_stack_allocator<U, N>&)" _rebind_ctor_pos)
+if(_rebind_ctor_pos EQUAL -1)
+    string(REPLACE
+        "  template <class _Up>
   struct rebind {"
-    "  // MSVC Debug CRT rebinds allocator<T> to allocator<_ContainerProxy> for iterator tracking.
+        "  // MSVC Debug CRT rebinds allocator<T> to allocator<_ContainerProxy> for iterator tracking.
   template <typename U>
   ext_stack_allocator(const ext_stack_allocator<U, N>&) noexcept
       : stack_(nullptr), free_(nullptr) {}
 
   template <class _Up>
   struct rebind {"
-    _alloc_content "${_alloc_content}")
+        _alloc_content "${_alloc_content}")
+endif()
 
 if(NOT "${_alloc_content}" STREQUAL "${_alloc_original}")
     file(WRITE "${_alloc_file}" "${_alloc_content}")
