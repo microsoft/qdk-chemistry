@@ -175,6 +175,35 @@ def test_schedule_rejects_nan_explicit_budget(rpe_problem: tuple[Circuit, QubitO
         builder.build_schedule(rpe_problem[1])
 
 
+@pytest.mark.parametrize("accuracy", [float("nan"), float("inf"), -float("inf")])
+def test_qdrift_rejects_nonfinite_nested_accuracy(rpe_problem: tuple[Circuit, QubitOperator], accuracy: float) -> None:
+    """Invalid nested accuracy fails by name, before any seeds are allocated."""
+    builder = RobustPhaseEstimationCircuitBuilder(
+        unitary_builder=AlgorithmRef("hamiltonian_unitary_builder", "qdrift", target_accuracy=accuracy)
+    )
+    with (
+        patch.object(np.random, "SeedSequence", side_effect=AssertionError("Unexpected seed allocation")),
+        pytest.raises(ValueError, match=r"unitary_builder\.target_accuracy must be finite"),
+    ):
+        builder.build_schedule(rpe_problem[1])
+
+
+@pytest.mark.parametrize("fraction", [0.25, -0.25, 1.0])
+def test_qdrift_rejects_nonzero_fraction(rpe_problem: tuple[Circuit, QubitOperator], fraction: float) -> None:
+    """The pure qDRIFT policy cannot honor a fractional unitary budget."""
+    builder = RobustPhaseEstimationCircuitBuilder(target_accuracy=0.5, unitary_accuracy_fraction=fraction)
+    with pytest.raises(ValueError, match="unitary_accuracy_fraction.*pure qDRIFT"):
+        builder.build_schedule(rpe_problem[1])
+
+
+def test_qdrift_zero_fraction_matches_omission(rpe_problem: tuple[Circuit, QubitOperator]) -> None:
+    """Explicit zero preserves the entire seeded schedule, including its energy budget."""
+    automatic = RobustPhaseEstimationCircuitBuilder(target_accuracy=0.5, seed=7).build_schedule(rpe_problem[1])
+    explicit = RobustPhaseEstimationCircuitBuilder(target_accuracy=0.5, seed=7, unitary_accuracy_fraction=0.0)
+    assert explicit.build_schedule(rpe_problem[1]) == automatic
+    assert (automatic.epsilon_rpe, automatic.epsilon_unitary) == (0.5, 0.0)
+
+
 def test_qdrift_schedule_formula_and_monotonicity() -> None:
     """Check the full ground-state stress-test ladder without constructing circuits."""
     total_rounds = 7
@@ -237,11 +266,25 @@ def test_qdrift_replay_uses_recorded_sample_counts(
     assert unitary_records[0]["seed"] == spec.draw_seed
 
 
-@pytest.mark.parametrize("nested_accuracy", [0.0, 0.25, 10.0])
+@pytest.mark.parametrize(
+    ("num_samples", "nested_accuracy", "expected_counts"),
+    [
+        (None, 0.0, (2, 8)),
+        (None, 0.25, (20, 79)),
+        (None, 10.0, (2, 8)),
+        (1, 0.0, (2, 8)),
+        (100, 0.0, (100, 100)),
+        (1000, 0.0, (1000, 1000)),
+        (30, 0.25, (30, 79)),
+    ],
+)
 def test_qdrift_schedule_records_effective_samples(
-    rpe_problem: tuple[Circuit, QubitOperator], nested_accuracy: float
+    rpe_problem: tuple[Circuit, QubitOperator],
+    num_samples: int | None,
+    nested_accuracy: float,
+    expected_counts: tuple[int, int],
 ) -> None:
-    """Scheduled samples include nested accuracy sizing and match the constructed draw."""
+    """Each draw uses the largest of the ladder, explicit sample floor, and nested accuracy bound."""
     state_preparation, hamiltonian = rpe_problem
     builder = RobustPhaseEstimationCircuitBuilder(
         target_accuracy=0.5,
@@ -251,11 +294,13 @@ def test_qdrift_schedule_records_effective_samples(
             "qdrift",
             target_accuracy=nested_accuracy,
             merge_duplicate_terms=False,
+            **({} if num_samples is None else {"num_samples": num_samples}),
         ),
     )
 
     circuit_set = builder.build_schedule(hamiltonian)
 
+    assert tuple(round_data.scheduled_samples for round_data in circuit_set.rounds) == expected_counts
     for round_data in circuit_set.rounds:
         configuration = circuit_set.unitary_builder_configuration
         unitary_builder = create(
@@ -327,17 +372,18 @@ def test_qdrift_schedule_rejects_samples_above_limit(rpe_problem: tuple[Circuit,
 
 
 @pytest.mark.parametrize("sparse_reference", [False, True])
+@pytest.mark.parametrize(("setting", "value", "required"), [("target_accuracy", 0.25, 79), ("num_samples", 100, 100)])
 def test_qdrift_schedule_limit_uses_effective_samples(
-    rpe_problem: tuple[Circuit, QubitOperator], sparse_reference: bool
+    rpe_problem: tuple[Circuit, QubitOperator], sparse_reference: bool, setting: str, value: float | int, required: int
 ) -> None:
-    """Nested accuracy sizing uses the builder's resolved defaults and fails before drawing any seed."""
-    unitary_builder = AlgorithmRef("hamiltonian_unitary_builder", "qdrift", target_accuracy=0.25)
+    """Either a nested accuracy bound or an explicit floor can exceed the cap before drawing any seed."""
+    unitary_builder = AlgorithmRef("hamiltonian_unitary_builder", "qdrift", **{setting: value})
     if sparse_reference:
-        override = {"target_accuracy": json.loads(unitary_builder.settings.to_json())["target_accuracy"]}
+        override = {setting: json.loads(unitary_builder.settings.to_json())[setting]}
         unitary_builder = AlgorithmRef(
             "hamiltonian_unitary_builder", "qdrift", settings=Settings.from_json(json.dumps(override))
         )
-        assert not unitary_builder.settings.has("num_samples")
+        assert not unitary_builder.settings.has("weight_threshold")
     builder = RobustPhaseEstimationCircuitBuilder(
         target_accuracy=0.5, seed=7, max_qdrift_samples=50, unitary_builder=unitary_builder
     )
@@ -345,7 +391,7 @@ def test_qdrift_schedule_limit_uses_effective_samples(
     with (
         patch.object(QubitOperator, "to_json", side_effect=AssertionError("Rejected workloads need no snapshot")),
         patch.object(np.random, "SeedSequence", wraps=np.random.SeedSequence) as seed_sequence,
-        pytest.raises(ValueError, match=r"79.*max_qdrift_samples=50"),
+        pytest.raises(ValueError, match=rf"{required} samples.*max_qdrift_samples=50"),
     ):
         builder.build_schedule(rpe_problem[1])
     assert seed_sequence.call_count == 0

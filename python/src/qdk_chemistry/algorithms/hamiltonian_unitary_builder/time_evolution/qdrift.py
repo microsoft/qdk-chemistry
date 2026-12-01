@@ -16,6 +16,8 @@ References:
 # Licensed under the MIT License. See LICENSE.txt in the project root for license information.
 # --------------------------------------------------------------------------------------------
 
+from typing import ClassVar
+
 import numpy as np
 
 from qdk_chemistry.algorithms.hamiltonian_unitary_builder.base import (
@@ -40,6 +42,9 @@ from qdk_chemistry.utils.pauli_commutation import (
 
 __all__: list[str] = ["QDrift", "QDriftSettings"]
 
+_AUTO_NUM_SAMPLES = -1
+_DEFAULT_NUM_SAMPLES = 100
+
 
 class QDriftSettings(TimeEvolutionSettings):
     """Settings for qDRIFT randomized decomposition builder.
@@ -49,6 +54,8 @@ class QDriftSettings(TimeEvolutionSettings):
     1-norm of the Hamiltonian coefficients, t is evolution time, and N is the
     number of samples.
     """
+
+    _reference_defaults: ClassVar[dict[str, int]] = {"num_samples": _AUTO_NUM_SAMPLES}
 
     def __init__(self):
         """Initialize QDriftSettings with default values.
@@ -68,8 +75,8 @@ class QDriftSettings(TimeEvolutionSettings):
         self._set_default(
             "num_samples",
             "int",
-            100,
-            "Number of random samples N (acts as a manual floor when target_accuracy is set). "
+            _DEFAULT_NUM_SAMPLES,
+            "Sample floor. In an AlgorithmRef, -1 selects the enclosing algorithm's floor (100 standalone). "
             "Error scales as O(λ²t²/N).",
         )
         self._set_default(
@@ -159,7 +166,7 @@ class QDrift(TimeEvolutionBuilder):
         self,
         *,
         time: float = 0.0,
-        num_samples: int = 100,
+        num_samples: int = _DEFAULT_NUM_SAMPLES,
         target_accuracy: float = 0.0,
         error_bound: str = "campbell",
         weight_threshold: float = 1e-12,
@@ -302,6 +309,8 @@ class QDrift(TimeEvolutionBuilder):
     ) -> int:
         """Size samples from a precomputed sampled-term norm, optionally replacing the configured floor."""
         num_samples = self._settings.get("num_samples") if minimum_samples is None else minimum_samples
+        if num_samples == _AUTO_NUM_SAMPLES:
+            num_samples = _DEFAULT_NUM_SAMPLES
         if num_samples <= 0:
             raise ValueError(f"num_samples must be a positive integer, got {num_samples}.")
 

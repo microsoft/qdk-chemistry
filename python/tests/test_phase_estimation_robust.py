@@ -408,16 +408,29 @@ def test_post_process_validates_streamed_rounds(round_indices: tuple[int, ...], 
 
 
 @pytest.mark.parametrize("energy", [-0.2, 0.2])
-@pytest.mark.parametrize(("base_time", "nested_accuracy"), [(0.0, 0.25), (3.0, 0.0), (np.pi - 1e-3, 0.0), (3.0, 0.25)])
-def test_post_process_uses_effective_qdrift_samples(energy: float, base_time: float, nested_accuracy: float) -> None:
+@pytest.mark.parametrize(
+    ("base_time", "unitary_settings"),
+    [
+        (0.0, {"target_accuracy": 0.25}),
+        (3.0, {}),
+        (np.pi - 1e-3, {}),
+        (3.0, {"target_accuracy": 0.25}),
+        (0.0, {"num_samples": 1000}),
+    ],
+)
+def test_post_process_uses_effective_qdrift_samples(
+    energy: float, base_time: float, unitary_settings: dict[str, object]
+) -> None:
     """Noiseless qDRIFT signals track the correct branch through the final tangent inversion."""
     hamiltonian = QubitOperator(pauli_strings=["ZI", "IZ"], coefficients=[0.6, 0.4])
     circuit_set = _make_builder(
         target_accuracy=0.1,
         base_time=base_time,
         unitary_builder_name="qdrift",
-        unitary_builder_kwargs={"target_accuracy": nested_accuracy},
+        unitary_builder_kwargs=unitary_settings,
     ).build_schedule(hamiltonian)
+    if "num_samples" in unitary_settings:
+        assert circuit_set.final_samples == unitary_settings["num_samples"]
     execution_results: list[_RpeExecutionResult] = []
     resolution = 1_000_000_000
     for round_data in circuit_set.rounds:

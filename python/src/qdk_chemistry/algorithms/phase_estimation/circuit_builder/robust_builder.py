@@ -17,6 +17,7 @@ import numpy as np
 import qdk_chemistry.data
 from qdk_chemistry.algorithms.base import create_from_ref
 from qdk_chemistry.algorithms.hamiltonian_unitary_builder.base import TimeEvolutionBuilder
+from qdk_chemistry.algorithms.hamiltonian_unitary_builder.time_evolution.qdrift import _AUTO_NUM_SAMPLES
 from qdk_chemistry.algorithms.hamiltonian_unitary_builder.time_evolution.qdrift_error import _qdrift_lambda
 from qdk_chemistry.data import AlgorithmRef, Circuit, QubitOperator, Settings
 
@@ -359,8 +360,8 @@ class RobustPhaseEstimationCircuitBuilderSettings(Settings):
             "unitary_accuracy_fraction",
             "double",
             _UNSET_BUDGET_VALUE,
-            "Optional legacy fraction of target_accuracy assigned to a non-Trotter unitary builder; "
-            "omitted partially randomized builders use an independent unitary tolerance. Must be below 1.",
+            "Optional legacy accuracy fraction below 1. Pure qDRIFT accepts only zero or omission; "
+            "Trotter does not accept a fraction. Partially randomized evolution uses it only when set.",
         )
         self._set_default(
             "epsilon_rpe",
@@ -422,7 +423,7 @@ class RobustPhaseEstimationCircuitBuilder(QpeCircuitBuilder):
         Args:
             target_accuracy: Requested absolute accuracy of the final energy estimate.
             base_time: Base evolution time; zero selects the coefficient-norm default.
-            unitary_accuracy_fraction: Optional legacy fractional error allocation for non-Trotter evolution.
+            unitary_accuracy_fraction: Optional legacy fraction for supported builders; omit or use zero for qDRIFT.
             energy_correction: Phase-to-energy mapping, or ``"auto"`` to select it from the evolution family.
             seed: Unitary-draw root seed; a negative value requests entropy once per randomized workload.
             epsilon_rpe: Optional explicit energy tolerance, paired with ``epsilon_unitary`` for supported families.
@@ -518,6 +519,14 @@ class RobustPhaseEstimationCircuitBuilder(QpeCircuitBuilder):
             is_trotter=builder_name == "trotter",
         )
 
+        qdrift_accuracy = 0.0
+        if category == "qdrift" and unitary_settings.has("target_accuracy"):
+            qdrift_accuracy = unitary_settings.get("target_accuracy")
+            if not np.isfinite(qdrift_accuracy):
+                raise ValueError(
+                    f"unitary_builder.target_accuracy must be finite for qDRIFT, received {qdrift_accuracy}."
+                )
+
         coefficients, lambda_norm = _canonical_coefficients(qubit_hamiltonian)
         automatic_base_time = float((np.pi / 2.0) / lambda_norm) if lambda_norm > 0.0 else 1.0
         if base_time == 0.0:
@@ -540,13 +549,21 @@ class RobustPhaseEstimationCircuitBuilder(QpeCircuitBuilder):
         )
         round_samples: list[int] | None = None
         if category == "qdrift":
+            ref_settings = unitary_ref.settings
+            sample_floor = (
+                ref_settings.get("num_samples")
+                if ref_settings is not None and ref_settings.has("num_samples")
+                else _AUTO_NUM_SAMPLES
+            )
+            if sample_floor != _AUTO_NUM_SAMPLES and sample_floor < 1:
+                raise ValueError(f"unitary_builder.num_samples must be positive or automatic, received {sample_floor}.")
             base_time_ratio = base_time / automatic_base_time if lambda_norm > 0.0 else 1.0
             scale_numerator, scale_denominator = max(1.0, base_time_ratio**2).as_integer_ratio()
             round_samples = [
-                (2 * 4**round_index * scale_numerator + scale_denominator - 1) // scale_denominator
+                max(sample_floor, (2 * 4**round_index * scale_numerator + scale_denominator - 1) // scale_denominator)
                 for round_index in range(total_round + 1)
             ]
-            if unitary_settings.has("target_accuracy") and unitary_settings.get("target_accuracy") > 0.0:
+            if qdrift_accuracy > 0.0:
                 sample_resolver = getattr(unitary_builder, "_resolve_num_samples_from_lambda", None)
                 if not callable(sample_resolver):
                     raise TypeError("qDRIFT builders with target_accuracy must support sample-count resolution.")
@@ -669,15 +686,19 @@ class RobustPhaseEstimationCircuitBuilder(QpeCircuitBuilder):
                 raise ValueError("epsilon_unitary must be smaller than sin(pi/3) for branch-safe RPE.")
             return 0.0, epsilon_total, epsilon_unitary, "independent_partial_randomized"
 
+        has_explicit_budget = explicit_rpe != _UNSET_BUDGET_VALUE or explicit_unitary != _UNSET_BUDGET_VALUE
+        if category == "qdrift":
+            if configured_fraction not in (_UNSET_BUDGET_VALUE, 0.0):
+                raise ValueError(
+                    "Nonzero unitary_accuracy_fraction is not supported for pure qDRIFT; omit it or use 0."
+                )
+            if has_explicit_budget:
+                raise ValueError("Explicit epsilon_rpe/epsilon_unitary budgets are not supported for pure qDRIFT.")
+            return 0.0, epsilon_total, 0.0, "fraction"
+
         if configured_fraction != _UNSET_BUDGET_VALUE and configured_fraction >= 1.0:
             raise ValueError("unitary_accuracy_fraction must be smaller than 1 so RPE keeps a positive energy budget.")
         fraction = 0.5 if configured_fraction == _UNSET_BUDGET_VALUE else max(configured_fraction, 0.0)
-        has_explicit_budget = explicit_rpe != _UNSET_BUDGET_VALUE or explicit_unitary != _UNSET_BUDGET_VALUE
-
-        if category == "qdrift":
-            if has_explicit_budget:
-                raise ValueError("Explicit epsilon_rpe/epsilon_unitary budgets are not supported for pure qDRIFT.")
-            fraction = 0.0
 
         if has_explicit_budget:
             if explicit_rpe <= 0.0 or explicit_unitary <= 0.0:

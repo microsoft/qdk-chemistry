@@ -236,7 +236,7 @@ Set these options directly on the robust circuit builder or its :class:`~qdk_che
      - Round-zero evolution time. ``0.0`` selects :math:`\pi/(2\lambda)`. An explicit positive value must satisfy :math:`\mathtt{base\_time}\,\lambda < \pi`.
    * - ``unitary_accuracy_fraction``
      - float
-     - Legacy fraction used by non-Trotter builders. Partially randomized evolution uses it only when explicitly set. Trotter does not support it. Values must be below ``1``.
+    - Legacy accuracy fraction below ``1``. Pure qDRIFT accepts omission (the ``-1`` unset sentinel) or ``0.0``; Trotter does not accept a fraction. Partially randomized evolution uses it only when explicitly set.
    * - ``epsilon_rpe``
      - float
      - Optional explicit RPE energy tolerance for non-Trotter builders. Set it together with ``epsilon_unitary``.
@@ -259,7 +259,10 @@ Other names, including renamed subclasses, are rejected until an explicit RPE po
 
 Accuracy settings must be finite, and the Hamiltonian must be Hermitian.
 ``base_time`` must be finite and nonnegative, with only ``0.0`` selecting automatic time.
-For qDRIFT, a tighter nested ``target_accuracy`` can increase the sample count above the RPE ladder's minimum.
+For pure qDRIFT, each new round uses the largest of the RPE minimum, an explicitly configured nested ``num_samples``, and the count required by a positive nested ``target_accuracy``.
+Omitting ``num_samples`` in the :class:`~qdk_chemistry.data.AlgorithmRef` leaves the RPE minimum in effect; explicitly setting it to ``100`` imposes that floor even though ``100`` is also the standalone default.
+A reference restored from older settings containing ``num_samples=100`` also imposes that floor. Set ``num_samples=-1`` in the reference to restore automatic sizing.
+Nested ``target_accuracy`` must be finite; ``0.0`` disables accuracy-based sample sizing.
 The resolved count is recorded in the schedule and used by circuit construction and tangent energy correction.
 The sample ceiling applies to this resolved count and never clamps it or relaxes the requested accuracy.
 Every round's count is checked before any draw seed is generated.
@@ -276,6 +279,7 @@ The minimum number of sampled rotations per circuit is
 Automatic or shorter base times retain the original :math:`2,8,32,\ldots` ladder.
 Longer base times need more sampled rotations to keep the *early* round phases on the correct branch; a final tangent correction alone cannot undo a wrong branch choice.
 Replay uses the counts in the schedule without resizing the workload.
+Manually lowering a recorded count below :math:`N_k` removes the branch guarantee below, even when execution and tangent correction agree on the new count.
 
 To see why the floor suffices in the noiseless model, assume an input eigenstate, no discarded Hamiltonian terms, :math:`\lambda>0`, and :math:`u=E/\lambda`.
 For :math:`N\ge N_k` independent rotations with step angle :math:`x=\lambda t_k/N`, the averaged signal is :math:`(\cos x-iu\sin x)^N`.

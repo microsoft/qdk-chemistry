@@ -13,7 +13,7 @@ from scipy.linalg import expm
 
 from qdk_chemistry.algorithms import create
 from qdk_chemistry.algorithms.hamiltonian_unitary_builder.time_evolution.qdrift import QDrift, QDriftSettings
-from qdk_chemistry.data import QubitOperator, UnitaryRepresentation
+from qdk_chemistry.data import AlgorithmRef, QubitOperator, UnitaryRepresentation
 from qdk_chemistry.data.unitary_representation.containers.pauli_product_formula import (
     ExponentiatedPauliTerm,
     PauliProductFormulaContainer,
@@ -106,6 +106,13 @@ class TestQDriftConstruction:
         unitary = builder.run(hamiltonian)
 
         assert len(unitary.get_container().step_terms) == num_samples
+
+    def test_automatic_reference_uses_standalone_default(self) -> None:
+        """Without an enclosing sample policy, an ordinary reference still draws 100 rotations."""
+        ref = AlgorithmRef("hamiltonian_unitary_builder", "qdrift", time=0.1, seed=42, merge_duplicate_terms=False)
+        builder = create(ref.algorithm_type, ref.algorithm_name, **ref.settings.to_dict())
+        unitary = builder.run(QubitOperator(["X", "Z"], [1.0, 0.5]))
+        assert len(unitary.get_container().step_terms) == 100
 
     def test_reproducible_with_seed(self):
         """Test that results are reproducible when using a seed."""
