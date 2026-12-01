@@ -10,6 +10,7 @@ Version 2.4.0
 See :ref:`release-v2.4.0` for full details.
 
 - DUCC effective Hamiltonian construction (``effective_hamiltonian_constructor`` / ``qdk_ducc``) with restricted and unrestricted singles/doubles amplitudes and commutator levels 0 through 2
+- DSRG-PT2 effective Hamiltonian construction (``effective_hamiltonian_constructor`` / ``qdk_dsrg_pt2``) for single-determinant references, with flow-controlled regularization
 - Matrix product state data structures ``MPSSite`` and ``MPSContainer``, including real/complex tensors, optional particle counts and RDMs, and JSON/HDF5 serialization
 - Independent auxiliary bases and role-tagged ``AuxiliaryBasisCollection`` values, with ``JFit``, ``JKFit``, ``RIFit``, and ``CABS`` roles
 - Four-fold-symmetric two-electron integrals supported by first-party correlation algorithms and qubit-mapping workflows, including downfolded Hamiltonians

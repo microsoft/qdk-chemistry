@@ -4,9 +4,9 @@
 What's New in Version 2.4
 ==========================
 
-Version 2.4 adds DUCC downfolding, matrix product state data structures,
-auxiliary-basis data, more general two-electron integrals, and new quantum-walk
-circuit paths.
+Version 2.4 adds DUCC and DSRG-PT2 downfolding, matrix product state data
+structures, auxiliary-basis data, more general two-electron integrals, and new
+quantum-walk circuit paths.
 Python bindings move to nanobind and require Python 3.11 or newer.
 See :ref:`v2-4-compatibility` before upgrading existing data or integrations.
 
@@ -15,8 +15,11 @@ See :ref:`v2-4-compatibility` before upgrading existing data or integrations.
    :depth: 1
 
 
-DUCC Effective Hamiltonians
-===========================
+Effective Hamiltonian Construction
+===================================
+
+Double Unitary Coupled Cluster (DUCC)
+-------------------------------------
 
 ``effective_hamiltonian_constructor`` / ``qdk_ducc`` constructs a double
 unitary coupled-cluster (DUCC) effective active-space Hamiltonian from real
@@ -52,6 +55,24 @@ CCSD amplitudes from ``pyscf_coupled_cluster`` with ``store_amplitudes=True``
 can also supply the reference on platforms supporting PySCF.
 See :doc:`../user/comprehensive/algorithms/effective_hamiltonian_constructor`
 for amplitude conventions, supported spaces, and the approximation.
+
+
+Second-Order Driven Similarity Renormalization Group Perturbation Theory (DSRG-PT2)
+-----------------------------------------------------------------------------------
+
+``effective_hamiltonian_constructor`` / ``qdk_dsrg_pt2`` adds second-order
+driven similarity renormalization group (DSRG-PT2) downfolding for
+single-determinant references. It incorporates correlation effects from
+external orbitals into a smaller active-space Hamiltonian, retaining scalar,
+one-body, and two-body contributions for subsequent correlated calculations.
+
+The method supports closed-shell determinants with restricted orbitals and
+closed- or open-shell determinants with unrestricted orbitals.
+The ``flow_parameter`` setting controls regularization of the external-space
+couplings, and the result preserves the reference orbital basis.
+DSRG-PT2 is available alongside DUCC through the effective-Hamiltonian factory;
+``qdk_ducc`` remains the default.
+See :doc:`../user/comprehensive/algorithms/effective_hamiltonian_constructor`.
 
 
 Integral Symmetry and Electronic Structure
@@ -238,8 +259,8 @@ Python 3.11+ and QDK 1.34.0+ are now required.
 Python bindings move to nanobind, allowing one chemistry wheel per platform
 and architecture across supported GIL-enabled CPython versions.
 Native builds add SeQuant symbolic algebra with BTAS tensor evaluation,
-used by DUCC. MACIS introduces optional C++ ASCI execution extensions for
-determinant search and diagonalization.
+used by DUCC and DSRG-PT2. MACIS introduces optional C++ ASCI execution
+extensions for determinant search and diagonalization.
 
 See the `installation instructions
 <https://github.com/microsoft/qdk-chemistry/blob/main/INSTALL.md>`_ for platform
