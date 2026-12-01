@@ -15,6 +15,7 @@ See :ref:`release-v2.4.0` for full details.
 - Independent auxiliary bases and role-tagged ``AuxiliaryBasisCollection`` values, with ``JFit``, ``JKFit``, ``RIFit``, and ``CABS`` roles
 - Four-fold-symmetric two-electron integrals supported by first-party correlation algorithms and qubit-mapping workflows, including downfolded Hamiltonians
 - Controlled SOSSA quantum walks for standard QPE, and shared phase-gradient registers in native standard and iterative QPE
+- Robust phase estimation (``phase_estimation`` / ``qdk_robust``) with reproducible Hadamard-test schedules for deterministic and randomized time evolution
 - Unary-iteration SELECT as the default for LCU PREPARE-SELECT-PREPARE mappers, retaining ``select_method="multi_controlled"`` as an alternative
 - Generalized phase-gradient catalysts for Hubbard plaquette Hamming-weight phasing, with ``"rz_ladder"`` retained as an alternative
 - Adjointable repeated Pauli evolution and Q# circuit composition

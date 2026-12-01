@@ -4,9 +4,9 @@
 What's New in Version 2.4
 ==========================
 
-Version 2.4 adds DUCC and DSRG-PT2 downfolding, matrix product state data
-structures, auxiliary-basis data, more general two-electron integrals, and new
-quantum-walk circuit paths.
+Version 2.4 adds DUCC and DSRG-PT2 downfolding, robust phase estimation,
+matrix product state data structures, auxiliary-basis data, more general
+two-electron integrals, and new quantum-walk circuit paths.
 Python bindings move to nanobind and require Python 3.11 or newer.
 See :ref:`v2-4-compatibility` before upgrading existing data or integrations.
 
@@ -130,6 +130,27 @@ This two-site product state illustrates the storage interface:
 
 Optional particle counts and RDMs are supplied by the producing algorithm.
 See :doc:`../user/comprehensive/data/wavefunction`.
+
+
+Robust Phase Estimation
+========================
+
+Robust phase estimation (RPE) estimates energy eigenvalues from the phase
+accumulated during quantum time evolution. Hadamard-test measurements probe
+the real and imaginary parts of the evolution signal at geometrically
+increasing times. Classical post-processing combines these measurements
+across successive rounds to resolve phase ambiguities and refine the energy
+estimate.
+
+RPE supports deterministic product formulas, including Trotter and Zassenhaus,
+as well as qDRIFT and partially randomized evolution. The partially randomized
+approach treats dominant Hamiltonian terms deterministically and samples the
+remaining terms with qDRIFT, providing a way to balance circuit resources and
+simulation accuracy.
+
+See :doc:`../user/comprehensive/algorithms/phase_estimation` and
+:doc:`../user/comprehensive/algorithms/qpe_circuit_builder` for usage examples,
+configuration, and scheduling details.
 
 
 Quantum Walks and Circuit Composition
