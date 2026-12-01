@@ -2630,6 +2630,55 @@ class TestPyscfPlugin:
         with pytest.raises(ValueError, match="8-fold" if defect == "fourfold" else "non-finite"):
             hamiltonian_to_scf(hamiltonian, occupation, occupation)
 
+    @pytest.mark.parametrize("block", ["alpha-alpha", "beta-beta"])
+    def test_hamiltonian_to_scf_rejects_fourfold_same_spin_blocks(self, block: str) -> None:
+        """Each same-spin block of an unrestricted Hamiltonian needs 8-fold symmetry, as a restricted one does."""
+        num_orbitals = 3
+        tensor = np.random.default_rng(706).normal(size=(num_orbitals,) * 4)
+        fourfold = (
+            tensor + tensor.transpose(2, 3, 0, 1) + tensor.transpose(1, 0, 3, 2) + tensor.transpose(3, 2, 1, 0)
+        ) / 4
+        eightfold = (fourfold + fourfold.transpose(1, 0, 2, 3)) / 2
+        alpha_alpha, beta_beta = (fourfold, eightfold) if block == "alpha-alpha" else (eightfold, fourfold)
+        one_body = np.diag([-1.0, -0.5, 0.5])
+        orbitals = data.ModelOrbitals(num_orbitals, SymmetryProduct([axes.spin(1, False)]))
+        hamiltonian = data.Hamiltonian(
+            data.CanonicalFourCenterHamiltonianContainer(
+                one_body,
+                one_body,
+                alpha_alpha.ravel(),
+                eightfold.ravel(),
+                beta_beta.ravel(),
+                orbitals,
+                0.0,
+                np.empty((0, 0)),
+                np.empty((0, 0)),
+            )
+        )
+        occupation = np.array([1.0, 0.0, 0.0])
+        with pytest.raises(ValueError, match=rf"PySCF \({block} block\) requires two-body integrals with 8-fold"):
+            hamiltonian_to_scf(hamiltonian, occupation, occupation)
+
+    def test_coupled_cluster_rejects_fourfold_two_body(self) -> None:
+        """The calculator builds its reference with hamiltonian_to_scf, so 4-fold integrals fail before CCSD."""
+        num_orbitals = 3
+        tensor = np.random.default_rng(706).normal(size=(num_orbitals,) * 4)
+        fourfold = (
+            tensor + tensor.transpose(2, 3, 0, 1) + tensor.transpose(1, 0, 3, 2) + tensor.transpose(3, 2, 1, 0)
+        ) / 4
+        orbitals = data.ModelOrbitals(num_orbitals, SymmetryProduct([axes.spin(1, True)]))
+        hamiltonian = data.Hamiltonian(
+            data.CanonicalFourCenterHamiltonianContainer(
+                np.diag([-1.0, -0.5, 0.5]), fourfold.ravel(), orbitals, 0.0, np.eye(num_orbitals)
+            )
+        )
+        reference = data.Wavefunction(
+            data.StateVectorContainer(data.Configuration.from_spin_half_string("200"), orbitals)
+        )
+        calculator = algorithms.create("dynamical_correlation_calculator", "pyscf_coupled_cluster")
+        with pytest.raises(ValueError, match="8-fold"):
+            calculator.run(Ansatz(hamiltonian, reference))
+
     def test_hamiltonian_to_scf_passes_symmetric_part_of_one_body_integrals(self) -> None:
         """Hermitian Hamiltonians pass the symmetric part of finite one-body integrals; others are rejected."""
         orbitals = data.ModelOrbitals(3, SymmetryProduct([axes.spin(1, True)]))
