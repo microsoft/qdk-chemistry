@@ -521,8 +521,7 @@ Attributes:
                     nb::module_::import_("qdk_chemistry.algorithms.registry");
                 nb::object instance =
                     reg.attr("create")(algorithm_type, algorithm_name);
-                nb::object py_settings =
-                    reg.attr("_settings_for_ref")(instance);
+                nb::object py_settings = instance.attr("settings")();
                 // Deep-copy via JSON round-trip
                 auto json_obj = nb::cast<Settings &>(py_settings).to_json();
                 resolved = Settings::from_json(json_obj);

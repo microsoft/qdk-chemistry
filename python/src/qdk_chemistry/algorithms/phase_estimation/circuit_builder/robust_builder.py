@@ -549,12 +549,7 @@ class RobustPhaseEstimationCircuitBuilder(QpeCircuitBuilder):
         )
         round_samples: list[int] | None = None
         if category == "qdrift":
-            ref_settings = unitary_ref.settings
-            sample_floor = (
-                ref_settings.get("num_samples")
-                if ref_settings is not None and ref_settings.has("num_samples")
-                else _AUTO_NUM_SAMPLES
-            )
+            sample_floor = unitary_settings.get("num_samples")
             if sample_floor != _AUTO_NUM_SAMPLES and sample_floor < 1:
                 raise ValueError(f"unitary_builder.num_samples must be positive or automatic, received {sample_floor}.")
             base_time_ratio = base_time / automatic_base_time if lambda_norm > 0.0 else 1.0

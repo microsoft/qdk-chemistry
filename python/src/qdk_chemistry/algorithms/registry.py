@@ -42,7 +42,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from qdk_chemistry.algorithms.base import Algorithm, AlgorithmFactory
-    from qdk_chemistry.data import Settings
 
 
 _CACHE_MISS = object()
@@ -411,14 +410,6 @@ def create(
         "Available algorithm types are influenced by loaded plugins and registered custom algorithms. "
         "Please ensure the relevant plugins are loaded or custom algorithms are registered ahead of calling create()."
     )
-
-
-def _settings_for_ref(instance: Algorithm) -> Settings:
-    """Resolve defaults for a new AlgorithmRef before the caller's overrides are applied."""
-    settings = instance.settings()
-    for key, value in getattr(type(settings), "_reference_defaults", {}).items():
-        settings.set(key, value)
-    return settings
 
 
 def print_settings(algorithm_type: str, algorithm_name: str, characters: int = 120) -> None:

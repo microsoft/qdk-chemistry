@@ -29,7 +29,7 @@ class TestQDriftSettings:
     def test_default_settings(self):
         """Verify default settings are properly initialized."""
         settings = QDriftSettings()
-        assert settings.get("num_samples") == 100
+        assert settings.get("num_samples") == -1
         assert settings.get("seed") == -1
         assert settings.get("merge_duplicate_terms") is True
         assert settings.get("target_accuracy") == 0.0

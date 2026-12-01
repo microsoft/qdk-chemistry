@@ -260,7 +260,8 @@ Other names, including renamed subclasses, are rejected until an explicit RPE po
 Accuracy settings must be finite, and the Hamiltonian must be Hermitian.
 ``base_time`` must be finite and nonnegative, with only ``0.0`` selecting automatic time.
 For pure qDRIFT, each new round uses the largest of the RPE minimum, an explicitly configured nested ``num_samples``, and the count required by a positive nested ``target_accuracy``.
-Omitting ``num_samples`` in the :class:`~qdk_chemistry.data.AlgorithmRef` leaves the RPE minimum in effect; explicitly setting it to ``100`` imposes that floor even though ``100`` is also the standalone default.
+When ``num_samples`` is omitted, qDRIFT settings store ``-1`` (automatic). Standalone qDRIFT then uses a floor of ``100``, while RPE uses its round minimum.
+Explicitly setting ``num_samples=100`` in the :class:`~qdk_chemistry.data.AlgorithmRef` imposes that floor in every round.
 A reference restored from older settings containing ``num_samples=100`` also imposes that floor. Set ``num_samples=-1`` in the reference to restore automatic sizing.
 Nested ``target_accuracy`` must be finite; ``0.0`` disables accuracy-based sample sizing.
 The resolved count is recorded in the schedule and used by circuit construction and tangent energy correction.

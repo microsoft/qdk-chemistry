@@ -16,8 +16,6 @@ References:
 # Licensed under the MIT License. See LICENSE.txt in the project root for license information.
 # --------------------------------------------------------------------------------------------
 
-from typing import ClassVar
-
 import numpy as np
 
 from qdk_chemistry.algorithms.hamiltonian_unitary_builder.base import (
@@ -55,8 +53,6 @@ class QDriftSettings(TimeEvolutionSettings):
     number of samples.
     """
 
-    _reference_defaults: ClassVar[dict[str, int]] = {"num_samples": _AUTO_NUM_SAMPLES}
-
     def __init__(self):
         """Initialize QDriftSettings with default values.
 
@@ -75,8 +71,8 @@ class QDriftSettings(TimeEvolutionSettings):
         self._set_default(
             "num_samples",
             "int",
-            _DEFAULT_NUM_SAMPLES,
-            "Sample floor. In an AlgorithmRef, -1 selects the enclosing algorithm's floor (100 standalone). "
+            _AUTO_NUM_SAMPLES,
+            "Sample floor. The default -1 selects automatic sizing (100 standalone, the round minimum in RPE). "
             "Error scales as O(λ²t²/N).",
         )
         self._set_default(
@@ -166,7 +162,7 @@ class QDrift(TimeEvolutionBuilder):
         self,
         *,
         time: float = 0.0,
-        num_samples: int = _DEFAULT_NUM_SAMPLES,
+        num_samples: int = _AUTO_NUM_SAMPLES,
         target_accuracy: float = 0.0,
         error_bound: str = "campbell",
         weight_threshold: float = 1e-12,
@@ -180,10 +176,7 @@ class QDrift(TimeEvolutionBuilder):
 
         Args:
             time: The evolution time. Defaults to 0.0.
-            num_samples: Number of random samples N. Acts as a manual floor when
-                ``target_accuracy`` is also provided (the larger value wins). More
-                samples increase accuracy but also increase circuit depth. Error
-                scales as O(λ²t²/N). Defaults to 100.
+            num_samples: Sample floor; ``-1`` (default) selects 100 standalone or the RPE round minimum.
             target_accuracy: Target accuracy ε for automatic sample-count
                 computation using the Campbell (2019) bound
                 ``N >= ceil(2 λ² t² / ε)``. Use ``0.0`` (default) to disable

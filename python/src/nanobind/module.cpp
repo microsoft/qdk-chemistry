@@ -151,7 +151,7 @@ NB_MODULE(_core, m) {
       nb::module_ reg =
           nb::module_::import_("qdk_chemistry.algorithms.registry");
       nb::object instance = reg.attr("create")(type, name);
-      nb::object py_settings = reg.attr("_settings_for_ref")(instance);
+      nb::object py_settings = instance.attr("settings")();
       auto json_obj =
           nb::cast<qdk::chemistry::data::Settings&>(py_settings).to_json();
       return qdk::chemistry::data::Settings::from_json(json_obj);
