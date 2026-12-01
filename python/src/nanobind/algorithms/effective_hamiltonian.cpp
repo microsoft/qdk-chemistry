@@ -69,6 +69,11 @@ The returned Hamiltonian is expressed over ``P`` and must satisfy:
   energy term, and the remaining ``Q`` contribution is folded into the
   integrals.
 
+The returned Hamiltonian already includes the contribution of ``Q``, and its
+orbitals do not encode it: correlate only ``P`` with it, and use it directly,
+since a Hamiltonian constructor run on its orbitals computes the bare
+Hamiltonian.
+
 Input validation is opt-in. ``run()`` does not validate its arguments; concrete
 implementations decide whether to call ``_validate_inputs``.
 

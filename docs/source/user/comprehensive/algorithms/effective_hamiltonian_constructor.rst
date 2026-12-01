@@ -72,7 +72,14 @@ The returned :class:`~qdk_chemistry.data.Hamiltonian` is expressed over :math:`P
 
 The occupied/virtual partition of :math:`Q` is method dependent and is determined by the concrete implementation from its reference state.
 Classifying an orbital of :math:`Q` as virtual describes its occupation in the output orbital metadata; it does not place that orbital in the effective active space.
-Consumers of an effective Hamiltonian should not attempt to re-correlate :math:`Q`, since its contribution is already folded in.
+
+The effective Hamiltonian already includes the contribution of :math:`Q` and exists only in the returned :class:`~qdk_chemistry.data.Hamiltonian`:
+
+- Correlate only :math:`P` with it; a separate correlation treatment of :math:`Q`, such as an MP2 or coupled-cluster energy of the full window, counts the contribution of :math:`Q` twice.
+- Its orbitals mark :math:`P` and the folded orbitals but do not encode the effective Hamiltonian.
+  A :doc:`HamiltonianConstructor <hamiltonian_constructor>` run on them, or on orbitals that an :doc:`ActiveSpaceSelector <active_space>` derives from them, computes the bare Hamiltonian and discards the downfolding, so select :math:`P` before downfolding.
+- Its eigenvectors are states of the downfolded problem in :math:`P`, not projections of the full-window states; their reduced density matrices, and quantities derived from them such as orbital entropies, generally differ from those of the full-window state.
+- Its two-body integrals may have only 4-fold permutation symmetry, which consumers that require 8-fold symmetry, such as :term:`FCIDUMP` export, reject.
 
 Input validation is opt-in.
 The ``run`` method does not validate its arguments; each concrete implementation decides whether to check the space contract :math:`P \subseteq W_H` and :math:`W_{\mathrm{ref}} \subseteq W_H` before computing.
