@@ -62,16 +62,14 @@ Second-Order Driven Similarity Renormalization Group Perturbation Theory (DSRG-P
 
 ``effective_hamiltonian_constructor`` / ``qdk_dsrg_pt2`` adds second-order
 driven similarity renormalization group (DSRG-PT2) downfolding for
-single-determinant references. It incorporates correlation effects from
-external orbitals into a smaller active-space Hamiltonian, retaining scalar,
-one-body, and two-body contributions for subsequent correlated calculations.
+single-determinant references :cite:`Evangelista2014,Li2015,Li2017`.
+It incorporates correlation effects from external orbitals into a smaller
+active-space Hamiltonian, retaining scalar, one-body, and two-body
+contributions for subsequent correlated calculations.
 
-The method supports closed-shell determinants with restricted orbitals and
-closed- or open-shell determinants with unrestricted orbitals.
+The method supports both closed- and open-shell single-determinant references.
 The ``flow_parameter`` setting controls regularization of the external-space
 couplings, and the result preserves the reference orbital basis.
-DSRG-PT2 is available alongside DUCC through the effective-Hamiltonian factory;
-``qdk_ducc`` remains the default.
 See :doc:`../user/comprehensive/algorithms/effective_hamiltonian_constructor`.
 
 
