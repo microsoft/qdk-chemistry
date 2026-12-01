@@ -275,10 +275,18 @@ Both minimizations and transition-state searches are supported, and the derivati
 Effective Hamiltonian Construction
 """"""""""""""""""""""""""""""""""
 
-The native ``qdk_ducc`` implementation downfolds a Hamiltonian onto a smaller
-target orbital space using real singles/doubles amplitudes from a restricted
-or unrestricted reference. Its commutator level controls the approximation,
-and the result includes scalar, one-body, and two-body contributions.
+Downfolding a Hamiltonian from a larger orbital window into a smaller target space.
+
+Double unitary coupled cluster (:term:`DUCC`)
+   The native ``qdk_ducc`` implementation uses real singles/doubles amplitudes
+   from a restricted or unrestricted reference. Its commutator level controls
+   the approximation.
+
+Second-order driven similarity renormalization group perturbation theory (:term:`DSRG-PT2`)
+   The native ``qdk_dsrg_pt2`` implementation uses a single-determinant reference
+   and a flow parameter to control regularization of external-space couplings.
+
+Both implementations return scalar, one-body, and two-body contributions.
 See :doc:`comprehensive/algorithms/effective_hamiltonian_constructor`.
 
 Hamiltonian and Wavefunction Data
@@ -354,7 +362,7 @@ Symbolic Algebra and Tensor Evaluation
 
 SeQuant and BTAS
    SeQuant provides symbolic many-body tensor algebra, with BTAS as the
-   numerical tensor backend. DUCC currently uses this infrastructure.
+   numerical tensor backend used by :term:`DUCC` and :term:`DSRG-PT2`.
    Source builds use pinned revisions and repository patches; no-fetch builds
    can use an installed SeQuant prepared by ``cpp/cmake/sequant``.
    See the `SeQuant <https://github.com/ValeevGroup/SeQuant>`_ and
