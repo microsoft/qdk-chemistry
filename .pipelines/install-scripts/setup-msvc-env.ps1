@@ -150,50 +150,8 @@ git -C $vcpkgRoot fetch --depth 1 $vcpkgRegistry.repository $vcpkgRegistry.basel
 if ($LASTEXITCODE -ne 0) { throw "vcpkg fetch failed ($LASTEXITCODE)" }
 git -C $vcpkgRoot checkout --detach $vcpkgRegistry.baseline
 if ($LASTEXITCODE -ne 0) { throw "vcpkg checkout failed ($LASTEXITCODE)" }
-
-# bootstrap-vcpkg.bat downloads the tool from GitHub release assets, which the
-# network isolation policy blocks on some pools (the ARM64 pool answers with
-# HTTP 618). Fetch the same binary from the vcpkg asset mirror instead. The
-# mirror is addressed by SHA-512, so the pin doubles as the integrity check.
-# When bumping the baseline, add the SHA-512 of vcpkg.exe and vcpkg-arm64.exe
-# from the vcpkg-tool release named in scripts/vcpkg-tool-metadata.txt.
-$vcpkgToolSha512 = @{
-    '2026-07-27' = @{
-        'vcpkg.exe'       = '5bb79a4d25657b11dddfe30ad87507518406f29d3829c7b3d4673d6366b7353570510efce4eeeb771d0c77fb98d25d38994602e8758f873b3c40677844152644'
-        'vcpkg-arm64.exe' = '4bfc9ca872ad763ec80414050b8fb8ca9a9dc25af4957ba953853ee5642f81ef782e7004276529f25644e979f334ef7f48b95d293943f17f5e50a7048b02774e'
-    }
-}
-$toolTag   = (ConvertFrom-StringData (Get-Content "$vcpkgRoot\scripts\vcpkg-tool-metadata.txt" -Raw)).VCPKG_TOOL_RELEASE_TAG
-# Same host detection as vcpkg's bootstrap.ps1.
-$toolAsset = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_IDENTIFIER -match 'ARMv[8,9] \(64-bit\)') {
-    'vcpkg-arm64.exe'
-} else { 'vcpkg.exe' }
-$toolSha   = if ($vcpkgToolSha512.ContainsKey($toolTag)) { $vcpkgToolSha512[$toolTag][$toolAsset] }
-$vcpkgExe  = "$vcpkgRoot\vcpkg.exe"
-$fromMirror = $false
-if ($toolSha) {
-    Write-Host "Downloading vcpkg tool $toolTag ($toolAsset) from the vcpkg asset mirror"
-    try {
-        $ProgressPreference = 'SilentlyContinue'
-        Invoke-WebRequest "https://vcpkg.storage.devpackages.microsoft.io/artifacts/$toolSha" -OutFile $vcpkgExe
-        $actual = (Get-FileHash $vcpkgExe -Algorithm SHA512).Hash
-        if ($actual -ine $toolSha) { throw "SHA-512 mismatch: expected $toolSha, got $actual" }
-        Set-Content -Path "$vcpkgRoot\vcpkg.disable-metrics" -Value '' -Force
-        $fromMirror = $true
-    } catch {
-        Remove-Item $vcpkgExe -Force -ErrorAction SilentlyContinue
-        Write-Warning "vcpkg tool download from the asset mirror failed: $_"
-    }
-} else {
-    Write-Warning "No mirror pin for vcpkg tool release '$toolTag' ($toolAsset); update `$vcpkgToolSha512 in $PSCommandPath."
-}
-if (-not $fromMirror) {
-    Write-Host "Falling back to bootstrap-vcpkg.bat (downloads from GitHub)"
-    & "$vcpkgRoot\bootstrap-vcpkg.bat" -disableMetrics
-    if ($LASTEXITCODE -ne 0) { throw "vcpkg bootstrap failed ($LASTEXITCODE)" }
-}
-& $vcpkgExe version --disable-metrics
-if ($LASTEXITCODE -ne 0) { throw "vcpkg.exe is not runnable ($LASTEXITCODE)" }
+& "$vcpkgRoot\bootstrap-vcpkg.bat" -disableMetrics
+if ($LASTEXITCODE -ne 0) { throw "vcpkg bootstrap failed ($LASTEXITCODE)" }
 if ($env:GITHUB_ENV) { "VCPKG_INSTALLATION_ROOT=$vcpkgRoot" >> $env:GITHUB_ENV }
 else                  { Write-Host "##vso[task.setvariable variable=VCPKG_INSTALLATION_ROOT]$vcpkgRoot" }
 # Override VCPKG_ROOT: vcvarsall may set it to VS's bundled copy.
