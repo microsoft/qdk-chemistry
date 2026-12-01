@@ -755,6 +755,16 @@ void SCFImpl::iterate_() {
   // Re-evaluate Fock and energy whenever the final iteration updated P_.
   int8_t density_changed = 0;
   if (cfg->mpi.world_rank == 0) {
+    if (cfg->scf_algorithm.enable_damping &&
+        (ctx_.cfg->scf_algorithm.method == SCFAlgorithmName::DIIS ||
+         ctx_.cfg->scf_algorithm.method == SCFAlgorithmName::DIIS_GDM)) {
+      // Damping blends P_ without changing C_; rebuild P_ from C_ so the
+      // returned energy and Fock matrix match the orbitals (skipping ASAHF's
+      // fractional occupations).
+      scf_algorithm_->update_density_matrix(
+          P_, C_, ctx_.cfg->scf_orbital_type == SCFOrbitalType::Unrestricted,
+          nelec_[0], nelec_[1]);
+    }
     density_changed = (P_ != P_last) ? 1 : 0;
   }
 #ifdef QDK_CHEMISTRY_ENABLE_MPI

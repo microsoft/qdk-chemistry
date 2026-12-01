@@ -1816,3 +1816,43 @@ TEST_F(ScfTest, ReturnedEnergyMatchesOrbitalsAcrossMethodsAndSpins) {
     EXPECT_GT(eps_alpha.cwiseAbs().maxCoeff(), 0.0);
   }
 }
+
+TEST_F(ScfTest, DampedDiisReturnedEnergyMatchesOrbitals) {
+  namespace qcs = qdk::chemistry::scf;
+  auto water = testing::create_water_structure();
+  auto molecule =
+      qdk::chemistry::utils::microsoft::convert_to_molecule(*water, 0, 1);
+
+  qcs::SCFConfig config{};
+  config.mpi = qcs::ParallelConfig{1, 0, 1, 0};
+  config.basis = "cc-pvdz";
+  config.scf_algorithm.method = qcs::SCFAlgorithmName::DIIS;
+  config.scf_algorithm.max_iteration = 100;
+  config.scf_algorithm.og_threshold = 1e-3;
+  config.scf_algorithm.density_threshold = 1e-1;
+  config.scf_algorithm.enable_damping = true;
+  config.scf_algorithm.damping_factor = 0.5;
+  config.scf_algorithm.damping_threshold = 0.0;
+  config.density_init_method = qcs::DensityInitializationMethod::Atom;
+  config.scf_orbital_type = qcs::SCFOrbitalType::Restricted;
+  config.exc.xc_name = "hf";
+  config.eri.method = qcs::ERIMethod::Libint2Direct;
+  config.k_eri = config.eri;
+  config.grad_eri = config.eri;
+
+  qcs::SCFImpl solver(molecule, config);
+  const auto& ctx = solver.run();
+  ASSERT_TRUE(ctx.result.converged);
+
+  const auto& C = solver.get_orbitals_matrix();
+  const auto& P = solver.get_density_matrix();
+  const int n_occ = solver.get_num_electrons()[0];
+  const auto C_occ = C.leftCols(n_occ);
+  const qcs::RowMajorMatrix P_from_C = 2.0 * C_occ * C_occ.transpose();
+  EXPECT_TRUE(P_from_C.isApprox(P, 1e-12));
+
+  const auto [orbital_energy, fock_from_C] =
+      solver.evaluate_trial_density_energy_and_fock(P_from_C);
+  EXPECT_NEAR(ctx.result.scf_total_energy, orbital_energy, 1e-9);
+  EXPECT_TRUE(fock_from_C.isApprox(solver.get_fock_matrix(), 1e-9));
+}
