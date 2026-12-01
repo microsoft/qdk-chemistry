@@ -331,6 +331,12 @@ function Get-DownloadAndVerify([string]$ManifestPath, [string]$Name, [string]$De
 # Provides eigen3, openblas, hdf5, boost-headers, spdlog, nlohmann-json, etc.
 $vcpkgInstalled = "$SrcDir\vcpkg_installed"
 $env:X_VCPKG_ASSET_SOURCES = 'x-azurl,https://vcpkg.storage.devpackages.microsoft.io/artifacts/'
+# Build the ports with the CMake and Ninja that our vcpkg baseline pins, not
+# whatever the agent image provides. Otherwise vcpkg picks up any system CMake
+# new enough for it, so an image update silently changes the CMake every port
+# is configured with. That happened with CMake 4.5, which rejects
+# boost-locale 1.91's source_group(TREE) call ("... is not a prefix of file").
+$env:VCPKG_FORCE_DOWNLOADED_BINARIES = '1'
 Write-Host "=== vcpkg install ==="
 & "$VcpkgRoot\vcpkg.exe" install `
     --triplet $Triplet `

@@ -5,14 +5,16 @@
 # Licensed under the MIT License. See LICENSE.txt in the project root for license information.
 # --------------------------------------------------------------------------------------------
 
+import gc
+import weakref
 from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
 
 from qdk_chemistry._core._algorithms import ScfSolverFactory
-from qdk_chemistry.algorithms import ScfSolver, registry
-from qdk_chemistry.data import AlgorithmRef
+from qdk_chemistry.algorithms import EffectiveHamiltonianConstructor, QdkDuccConstructor, ScfSolver, registry
+from qdk_chemistry.data import AlgorithmRef, Settings, Structure
 from qdk_chemistry.plugins import DuplicateRegistrationError
 from qdk_chemistry.plugins.qiskit import (
     QDK_CHEMISTRY_HAS_QISKIT,
@@ -27,10 +29,6 @@ try:
     PYSCF_AVAILABLE = True
 except ImportError:
     PYSCF_AVAILABLE = False
-
-# Algorithm types that ship as an interface only, with no registered implementation
-# and therefore an empty default name. Remove entries here as implementations land.
-INTERFACE_ONLY_TYPES = {"effective_hamiltonian_constructor"}
 
 
 def test_algorithm_wrapper_forwards_remote_execution_options(monkeypatch):
@@ -147,6 +145,50 @@ def test_algorithm_wrapper_does_not_reserve_poll_interval():
     algorithm.run.assert_called_once_with("input", poll_interval=0.25)
 
 
+def test_native_factory_preserves_python_algorithm_and_settings():
+    """C++ ownership must retain Python overrides and Settings subclasses."""
+
+    class CustomSettings(Settings):
+        marker = "python settings"
+
+        def __init__(self):
+            super().__init__()
+            self._set_default("energy", "double", 1.25)
+
+    class CustomSolver(ScfSolver):
+        def __init__(self):
+            super().__init__()
+            self._settings = CustomSettings()
+            self.marker = "python algorithm"
+
+        def name(self):
+            return "binding_lifetime_test"
+
+        def _run_impl(self, structure, charge, spin_multiplicity, basis_or_guess):  # noqa: ARG002
+            assert self.marker == "python algorithm"
+            assert self.settings().marker == "python settings"
+            return self.settings().get("energy"), None
+
+    ScfSolverFactory.register_instance(CustomSolver)
+    try:
+        solver = ScfSolverFactory.create("binding_lifetime_test")
+        settings_ref = weakref.ref(solver.settings())
+        gc.collect()
+        assert isinstance(solver, CustomSolver)
+        settings = settings_ref()
+        assert isinstance(settings, CustomSettings)
+        settings.set("energy", 2.5)
+        structure = Structure(np.zeros((1, 3)), ["H"])
+        assert solver.run(structure, 0, 2, "sto-3g") == (2.5, None)
+
+        # This path creates and destroys the Python solver entirely from C++.
+        ref = AlgorithmRef("scf_solver", "binding_lifetime_test")
+        gc.collect()
+        assert ref.settings.get("energy") == 1.25
+    finally:
+        ScfSolverFactory.unregister_instance("binding_lifetime_test")
+
+
 class TestRegistryShowDefault:
     """Test the show_default function in the registry module."""
 
@@ -183,10 +225,7 @@ class TestRegistryShowDefault:
         for algorithm_type in expected_types:
             assert algorithm_type in defaults, f"Expected algorithm type '{algorithm_type}' not found in defaults"
             assert isinstance(defaults[algorithm_type], str), f"Default for '{algorithm_type}' should be a string"
-            if algorithm_type in INTERFACE_ONLY_TYPES:
-                assert defaults[algorithm_type] == "", f"Interface-only '{algorithm_type}' should have an empty default"
-            else:
-                assert len(defaults[algorithm_type]) > 0, f"Default for '{algorithm_type}' should not be empty"
+            assert len(defaults[algorithm_type]) > 0, f"Default for '{algorithm_type}' should not be empty"
 
     def test_show_default_returns_string_for_specific_type(self):
         """Test that show_default returns a string when called with a specific type."""
@@ -203,7 +242,7 @@ class TestRegistryShowDefault:
         # Test for effective Hamiltonian constructor
         default_effective_hamiltonian_constructor = registry.show_default("effective_hamiltonian_constructor")
         assert isinstance(default_effective_hamiltonian_constructor, str)
-        assert default_effective_hamiltonian_constructor == ""
+        assert default_effective_hamiltonian_constructor == "qdk_ducc"
 
         # Test for multi configuration SCF
         if PYSCF_AVAILABLE:
@@ -259,11 +298,6 @@ class TestRegistryShowDefault:
         for algorithm_type, default_name in defaults.items():
             # Each default should be in the available list for that type
             assert algorithm_type in available, f"Algorithm type '{algorithm_type}' not in available algorithms"
-            if algorithm_type in INTERFACE_ONLY_TYPES:
-                assert not available[algorithm_type], (
-                    f"Interface-only '{algorithm_type}' should have no implementations"
-                )
-                continue
             if algorithm_type == "geometry_optimizer" and not available[algorithm_type]:
                 continue  # geomeTRIC-backed optimizer is optional
             if default_name == "pyscf" and not PYSCF_AVAILABLE:
@@ -278,8 +312,6 @@ class TestRegistryShowDefault:
         defaults = registry.show_default()
 
         for algorithm_type, default_name in defaults.items():
-            if algorithm_type in INTERFACE_ONLY_TYPES:
-                continue
             if algorithm_type == "geometry_optimizer" and default_name not in registry.available(algorithm_type):
                 continue  # geomeTRIC-backed optimizer is optional
             if default_name == "pyscf" and not PYSCF_AVAILABLE:
@@ -292,6 +324,19 @@ class TestRegistryShowDefault:
 
 class TestRegistryCreate:
     """Test the create function in the registry module."""
+
+    def test_create_ducc_constructor(self):
+        """DUCC is exported directly and available through the default factory."""
+        constructor = QdkDuccConstructor()
+        assert isinstance(constructor, EffectiveHamiltonianConstructor)
+        assert constructor.name() == "qdk_ducc"
+        assert constructor.settings().get("level") == 2
+        default = registry.create("effective_hamiltonian_constructor")
+        assert default.name() == "qdk_ducc"
+        assert default.settings().get("level") == 2
+        for level in range(3):
+            configured = registry.create("effective_hamiltonian_constructor", "qdk_ducc", level=level)
+            assert configured.settings().get("level") == level
 
     def test_create_default_algorithm(self):
         """Test creating the default algorithm without specifying name."""
@@ -464,7 +509,7 @@ class TestRegistryAvailable:
 
         effective_hamiltonian_constructors = registry.available("effective_hamiltonian_constructor")
         assert isinstance(effective_hamiltonian_constructors, list)
-        assert len(effective_hamiltonian_constructors) == 0
+        assert "qdk_ducc" in effective_hamiltonian_constructors
 
     def test_available_returns_empty_list_for_unknown_type(self):
         """Test that available returns empty list for unknown algorithm type."""
@@ -477,9 +522,6 @@ class TestRegistryAvailable:
         all_algorithms = registry.available()
         for algorithm_type, algorithms in all_algorithms.items():
             assert isinstance(algorithms, list), f"Expected list for {algorithm_type}"
-            if algorithm_type in INTERFACE_ONLY_TYPES:
-                assert not algorithms, f"Interface-only '{algorithm_type}' should have no implementations"
-                continue
             if algorithm_type == "geometry_optimizer" and not algorithms:
                 continue  # geomeTRIC-backed optimizer is optional
             if algorithm_type == "multi_configuration_scf" and not PYSCF_AVAILABLE:
