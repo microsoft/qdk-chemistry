@@ -236,7 +236,7 @@ Set these options directly on the robust circuit builder or its :class:`~qdk_che
      - Round-zero evolution time. ``0.0`` selects :math:`\pi/(2\lambda)`. An explicit positive value must satisfy :math:`\mathtt{base\_time}\,\lambda < \pi`.
    * - ``unitary_accuracy_fraction``
      - float
-    - Legacy accuracy fraction below ``1``. Pure qDRIFT accepts omission (the ``-1`` unset sentinel) or ``0.0``; Trotter does not accept a fraction. Partially randomized evolution uses it only when explicitly set.
+     - Legacy accuracy fraction below ``1``. Pure qDRIFT accepts omission (the ``-1`` unset sentinel) or ``0.0``; Trotter does not accept a fraction. Partially randomized evolution uses it only when explicitly set.
    * - ``epsilon_rpe``
      - float
      - Optional explicit RPE energy tolerance for non-Trotter builders. Set it together with ``epsilon_unitary``.
