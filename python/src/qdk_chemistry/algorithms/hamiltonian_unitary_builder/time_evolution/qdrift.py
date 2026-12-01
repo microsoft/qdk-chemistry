@@ -24,7 +24,8 @@ from qdk_chemistry.algorithms.hamiltonian_unitary_builder.base import (
     TimeEvolutionSettings,
 )
 from qdk_chemistry.algorithms.hamiltonian_unitary_builder.time_evolution.qdrift_error import (
-    qdrift_samples_campbell,
+    _campbell_samples,
+    _qdrift_lambda,
 )
 from qdk_chemistry.data import QubitOperator, UnitaryRepresentation
 from qdk_chemistry.data.qubit_operator.containers.pauli_decomposition import PauliDecompositionContainer
@@ -38,6 +39,9 @@ from qdk_chemistry.utils.pauli_commutation import (
 )
 
 __all__: list[str] = ["QDrift", "QDriftSettings"]
+
+_AUTO_NUM_SAMPLES = -1
+_DEFAULT_NUM_SAMPLES = 100
 
 
 class QDriftSettings(TimeEvolutionSettings):
@@ -67,8 +71,8 @@ class QDriftSettings(TimeEvolutionSettings):
         self._set_default(
             "num_samples",
             "int",
-            100,
-            "Number of random samples N (acts as a manual floor when target_accuracy is set). "
+            _AUTO_NUM_SAMPLES,
+            "Sample floor. The default -1 selects automatic sizing (100 standalone, the round minimum in RPE). "
             "Error scales as O(λ²t²/N).",
         )
         self._set_default(
@@ -158,7 +162,7 @@ class QDrift(TimeEvolutionBuilder):
         self,
         *,
         time: float = 0.0,
-        num_samples: int = 100,
+        num_samples: int = _AUTO_NUM_SAMPLES,
         target_accuracy: float = 0.0,
         error_bound: str = "campbell",
         weight_threshold: float = 1e-12,
@@ -172,10 +176,7 @@ class QDrift(TimeEvolutionBuilder):
 
         Args:
             time: The evolution time. Defaults to 0.0.
-            num_samples: Number of random samples N. Acts as a manual floor when
-                ``target_accuracy`` is also provided (the larger value wins). More
-                samples increase accuracy but also increase circuit depth. Error
-                scales as O(λ²t²/N). Defaults to 100.
+            num_samples: Sample floor; ``-1`` (default) selects 100 standalone or the RPE round minimum.
             target_accuracy: Target accuracy ε for automatic sample-count
                 computation using the Campbell (2019) bound
                 ``N >= ceil(2 λ² t² / ε)``. Use ``0.0`` (default) to disable
@@ -291,28 +292,30 @@ class QDrift(TimeEvolutionBuilder):
         larger value wins. When neither is provided, the default
         *num_samples* is used.
         """
-        num_samples = self._settings.get("num_samples")
+        lambda_norm = 0.0
+        if self._settings.get("target_accuracy") > 0.0:
+            lambda_norm = _qdrift_lambda(qubit_hamiltonian, self._settings.get("weight_threshold"))
+        return self._resolve_num_samples_from_lambda(lambda_norm, time)
+
+    def _resolve_num_samples_from_lambda(
+        self, lambda_norm: float, time: float, minimum_samples: int | None = None
+    ) -> int:
+        """Size samples from a precomputed sampled-term norm, optionally replacing the configured floor."""
+        num_samples = self._settings.get("num_samples") if minimum_samples is None else minimum_samples
+        if num_samples == _AUTO_NUM_SAMPLES:
+            num_samples = _DEFAULT_NUM_SAMPLES
         if num_samples <= 0:
             raise ValueError(f"num_samples must be a positive integer, got {num_samples}.")
-        manual = num_samples
 
         target_accuracy = self._settings.get("target_accuracy")
         if target_accuracy <= 0.0:
-            return manual
+            return num_samples
 
-        weight_threshold = self._settings.get("weight_threshold")
         error_bound = self._settings.get("error_bound")
-        if error_bound == "campbell":
-            auto = qdrift_samples_campbell(
-                hamiltonian=qubit_hamiltonian,
-                time=time,
-                target_accuracy=target_accuracy,
-                weight_threshold=weight_threshold,
-            )
-        else:
+        if error_bound != "campbell":
             raise NotImplementedError(f"Unsupported qDRIFT error_bound: {error_bound!r}.")
 
-        return max(manual, auto)
+        return max(num_samples, _campbell_samples(lambda_norm, time, target_accuracy))
 
     @staticmethod
     def _sample_qdrift_terms(
