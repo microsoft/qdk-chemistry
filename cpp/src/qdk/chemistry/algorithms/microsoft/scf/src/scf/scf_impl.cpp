@@ -780,11 +780,16 @@ void SCFImpl::iterate_() {
       ctx_.cfg->scf_algorithm.method == SCFAlgorithmName::DIIS_GDM) {
     int8_t run_full_canonicalization = 0;
     if (cfg->mpi.world_rank == 0) {
-      const CanonicalCheck status = pseudo_canonicalize_orbitals();
-      // On gapped Aufbau states with residual occ-virt coupling, one full Fock
-      // diagonalization removes F_ov; non-Aufbau or degenerate GDM minima keep
-      // their pseudo-canonical subspace intact.
-      if (status.is_aufbau && status.max_coupling > 1e-8) {
+      const bool uninitialized_orbitals = C_.isZero();
+      const CanonicalCheck status = uninitialized_orbitals
+                                        ? CanonicalCheck{}
+                                        : pseudo_canonicalize_orbitals();
+      // Fall back to a full eigensolve if C_ was never populated (e.g. pure GDM
+      // with zero virtual orbitals), or on gapped Aufbau states with residual
+      // occ-virt coupling; non-Aufbau or degenerate GDM minima keep their
+      // pseudo-canonical subspace intact.
+      if (uninitialized_orbitals ||
+          (status.is_aufbau && status.max_coupling > 1e-8)) {
         if (ctx_.cfg->scf_orbital_type == SCFOrbitalType::RestrictedOpenShell) {
           const auto rohf_convergence_matrices =
               scf_algorithm_->build_rohf_convergence_matrices(*this);

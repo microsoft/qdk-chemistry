@@ -1856,3 +1856,44 @@ TEST_F(ScfTest, DampedDiisReturnedEnergyMatchesOrbitals) {
   EXPECT_NEAR(ctx.result.scf_total_energy, orbital_energy, 1e-9);
   EXPECT_TRUE(fock_from_C.isApprox(solver.get_fock_matrix(), 1e-9));
 }
+
+TEST_F(ScfTest, PureGdmZeroVirtualPopulatesOrbitalsAndMatchesEnergy) {
+  namespace qcs = qdk::chemistry::scf;
+  auto he =
+      std::make_shared<Structure>(std::vector<Eigen::Vector3d>{{0.0, 0.0, 0.0}},
+                                  std::vector<std::string>{"He"});
+  auto molecule =
+      qdk::chemistry::utils::microsoft::convert_to_molecule(*he, 0, 1);
+
+  qcs::SCFConfig config{};
+  config.mpi = qcs::ParallelConfig{1, 0, 1, 0};
+  config.basis = "sto-3g";
+  config.scf_algorithm.method = qcs::SCFAlgorithmName::GDM;
+  config.scf_algorithm.max_iteration = 50;
+  config.density_init_method = qcs::DensityInitializationMethod::Atom;
+  config.scf_orbital_type = qcs::SCFOrbitalType::Restricted;
+  config.exc.xc_name = "hf";
+  config.eri.method = qcs::ERIMethod::Libint2Direct;
+  config.k_eri = config.eri;
+  config.grad_eri = config.eri;
+
+  qcs::SCFImpl solver(molecule, config);
+  const auto& ctx = solver.run();
+  ASSERT_TRUE(ctx.result.converged);
+
+  const auto& C = solver.get_orbitals_matrix();
+  const auto& S = solver.overlap();
+  const auto& P = solver.get_density_matrix();
+  const auto& eps = solver.get_eigenvalues();
+  const qcs::RowMajorMatrix P_from_C = 2.0 * C * C.transpose();
+  EXPECT_FALSE(C.isZero());
+  EXPECT_TRUE((C.transpose() * S * C)
+                  .isApprox(qcs::RowMajorMatrix::Identity(1, 1), 1e-12));
+  EXPECT_TRUE(P_from_C.isApprox(P, 1e-12));
+  EXPECT_TRUE(eps.allFinite());
+  EXPECT_LT(eps(0, 0), 0.0);
+
+  const double orbital_energy =
+      solver.evaluate_trial_density_energy_and_fock(P_from_C).first;
+  EXPECT_NEAR(ctx.result.scf_total_energy, orbital_energy, 1e-9);
+}
