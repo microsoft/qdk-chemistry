@@ -755,12 +755,8 @@ class TestSOSSAQPEIntegration:
         ids=["direct", "alias_outer", "alias_inner"],
     )
     def test_sossa_qpe_features(self, mapper_overrides):
-        """QPE over 8 phase bins of the H2 data, with the direct backends and each alias variant."""
-        _run_sossa_unary_qpe(num_queries=7, mapper_kwargs=mapper_overrides)
-
-    def test_padded_unary_qpe_follows_the_cosine_window(self):
-        """Nine reflection slots on a 16-bin register read out the cosine window's bins for the H2 data."""
-        _run_sossa_unary_qpe(num_queries=8)
+        """QPE of the H2 data over 9 reflection slots on 16 bins, with the direct backends and each alias variant."""
+        _run_sossa_unary_qpe(num_queries=8, mapper_kwargs=mapper_overrides)
 
     @pytest.mark.slow
     def test_unary_qpe_recovers_the_h2_ground_state_energy(self):
@@ -775,7 +771,7 @@ class TestSOSSAQPEIntegration:
         # _run_sossa_unary_qpe bounds the *doubled* phase to one bin, and raw_energy is
         # decoded from the canonical phase, which is half of it -- so the canonical phase
         # carries half a bin of uncertainty.
-        half_bin = 1.0 / (2.0 * (num_queries + 1))
+        half_bin = 1.0 / (2.0 * (1 << num_queries.bit_length()))
         exact_phase = _energy_to_qpe_phase(gs_energy, container.normalization)
         # E_gap(phi) = 2*Lambda*cos^2(pi*phi) is monotone across the canonical range
         # [0, 1/2], so the widest energy excursion over the window sits at an edge.
