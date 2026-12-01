@@ -275,18 +275,19 @@ Both minimizations and transition-state searches are supported, and the derivati
 Effective Hamiltonian Construction
 """"""""""""""""""""""""""""""""""
 
-Downfolding a Hamiltonian from a larger orbital window into a smaller target space.
+Downfolding treats dynamical correlation a priori by incorporating contributions
+from the external orbital space into an effective target-space Hamiltonian.
 
-Double unitary coupled cluster (:term:`DUCC`)
+Double unitary coupled cluster (:term:`DUCC`) :cite:`Bauman2019,Bauman2022`
    The native ``qdk_ducc`` implementation uses real singles/doubles amplitudes
    from a restricted or unrestricted reference. Its commutator level controls
-   the approximation.
+   the order of the underlying Baker-Campbell-Hausdorff (BCH) expansions.
 
-Second-order driven similarity renormalization group perturbation theory (:term:`DSRG-PT2`)
+Second-order driven similarity renormalization group perturbation theory (:term:`DSRG-PT2`) :cite:`Evangelista2014,Li2015,Li2017`
    The native ``qdk_dsrg_pt2`` implementation uses a single-determinant reference
    and a flow parameter to control regularization of external-space couplings.
 
-Both implementations return scalar, one-body, and two-body contributions.
+Both implementations return an effective Hamiltonian with at most two-body interactions.
 See :doc:`comprehensive/algorithms/effective_hamiltonian_constructor`.
 
 Hamiltonian and Wavefunction Data
