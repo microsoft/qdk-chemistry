@@ -159,12 +159,11 @@ Quantum Walks and Circuit Composition
 Standard QPE with SOSSA Walk
 ----------------------------
 
+SOSSA now supports standard QPE.
 ``controlled_circuit_mapper`` / ``sossa`` completes and controls the SOSSA
 walk for native standard QPE.
 The existing uncontrolled ``circuit_mapper`` / ``sossa`` remains the
 block-encoding path used by unary QPE.
-Factorized-Hamiltonian workflows can therefore choose between standard,
-Fourier-transform-based QPE and unary phase-estimation circuits.
 
 Starting from a small factorized hydrogen Hamiltonian:
 
@@ -190,8 +189,8 @@ controlled powers.
 See :doc:`../user/comprehensive/algorithms/qpe_circuit_builder` and
 :doc:`../user/comprehensive/algorithms/circuit_mapper`.
 
-SOSSA lookup tradeoffs
-----------------------
+SOSSA optimizations: batched Givens rotations and more lookup methods
+---------------------------------------------------------------------
 
 Controlled and uncontrolled SOSSA mappers support batched angle lookups
 and clean/dirty QROAM options.
@@ -204,8 +203,9 @@ LCU with Unary-Iteration SELECT
 -------------------------------
 
 LCU PREPARE-SELECT-PREPARE mappers now use unary iteration to select the
-Hamiltonian's Pauli terms. This is the default for both controlled and
-uncontrolled circuits.
+Hamiltonian's Pauli terms, reducing the CCZ gate cost of SELECT compared with
+the multi-controlled construction. This is the default for both controlled
+and uncontrolled circuits.
 Set ``select_method="multi_controlled"`` to retain the earlier construction:
 
 .. literalinclude:: ../_static/examples/python/release_notes_v2_4.py
@@ -219,8 +219,9 @@ Hubbard phasing
 ----------------
 
 The Hubbard plaquette controlled mapper now defaults to
-``hamming_weight_phasing_method="catalyst"``. Equal-angle rotations are grouped
-through Hamming-weight registers, using generalized phase-gradient catalysts
+``hamming_weight_phasing_method="catalyst"``. This reduces the number of
+rotations at the cost of additional Toffoli gates. Equal-angle rotations are
+grouped through Hamming-weight registers, using generalized phase-gradient catalysts
 prepared for the interaction and hopping layers and reused during evolution.
 ``"rz_ladder"`` retains the per-place-value rotation alternative;
 ``use_hamming_weight_phasing=False`` uses individual term rotations.

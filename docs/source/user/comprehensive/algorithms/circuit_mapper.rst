@@ -299,7 +299,7 @@ SOSSA quantum walk mapper
 
 :class:`~qdk_chemistry.algorithms.controlled_circuit_mapper.ControlledSOSSAMapper`
 completes and controls the walk of a :ref:`SOSSA block encoding <sossa-builder>`
-for native standard QPE and supports positive integer walk powers.
+for native standard QPE.
 
 It shares the :ref:`oracle and lookup settings <sossa-mapper-settings>` with
 the uncontrolled ``circuit_mapper`` / ``sossa`` used by unary QPE.

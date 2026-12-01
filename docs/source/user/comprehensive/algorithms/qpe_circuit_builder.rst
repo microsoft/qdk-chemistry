@@ -140,8 +140,7 @@ Constructs the textbook multi-ancilla QPE circuit with inverse Quantum Fourier T
 
 The native ``qdk_standard`` builder also supports SOSSA when both
 ``unitary_builder`` and ``controlled_circuit_mapper`` select ``"sossa"``.
-The :ref:`controlled SOSSA mapper <controlled-sossa-mapper>` completes the
-walk; the uncontrolled mapper is reserved for unary QPE.
+The uncontrolled mapper is reserved for unary QPE.
 Iterative SOSSA QPE is not supported.
 
 **Additional settings (Qiskit implementation):**

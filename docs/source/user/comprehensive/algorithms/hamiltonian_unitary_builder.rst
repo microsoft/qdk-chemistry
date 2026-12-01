@@ -664,7 +664,7 @@ The resulting :class:`~qdk_chemistry.data.UnitaryRepresentation` wraps an ``LCUC
 
 Both uncontrolled and controlled ``prepare_select_prepare`` mappers accept
 ``select_method="unary_iteration"`` (default) or ``"multi_controlled"``.
-The latter retains the earlier SELECT construction.
+The latter retains the SELECT construction prior to version 2.4.0.
 
 Use ``dense_pure_state`` PREPARE for QIR export.
 
@@ -690,8 +690,7 @@ The corresponding ``circuit_mapper`` / ``sossa`` emits
 The uncontrolled mapper returns :math:`B`, not the completed walk :math:`W`.
 :ref:`Unary QPE <unary-qpe-algorithm>` supplies the outer reflections and
 requires unit power. For native standard QPE, use the
-:ref:`controlled SOSSA mapper <controlled-sossa-mapper>`, which completes
-the walk and supports positive integer powers.
+:ref:`controlled SOSSA mapper <controlled-sossa-mapper>`.
 Both paths require canonical blocked Jordan-Wigner ordering and untapered
 input. Iterative SOSSA QPE is not supported.
 
@@ -787,7 +786,7 @@ These settings apply to both ``circuit_mapper`` / ``sossa`` and
      - Givens-rotation angle precision, from 1 through 30. Default: 10.
    * - ``max_givens_rotation_batches``
      - int
-     - Upper bound on angle-loading passes for ``"qrom_phase_gradient"`` SELECT, from 1 through 4096; for ``N > 1`` spatial orbitals, also at most ``N - 1``. Larger values reduce the resident angle register at the cost of additional lookups. Ignored by ``"direct"`` SELECT. Default: 1.
+     - Maximum number of Givens-rotation batches for ``"qrom_phase_gradient"`` SELECT, from 1 through 4096; for ``N > 1`` spatial orbitals, also at most ``N - 1``. More batches shrink the resident angle register at the cost of additional lookups. Ignored by ``"direct"`` SELECT. Default: 1.
    * - ``lookup_method``
      - str
      - Routing for Givens and inner alias-sampling tables: ``"select"`` (plain lookup), ``"select_swap"`` (clean QROAM), or ``"dirty_select_swap"`` (borrowed idle qubits). Each uses plain lookup when its cost model prefers it. Outer PREPARE uses its own settings. Default: ``"select_swap"``.
