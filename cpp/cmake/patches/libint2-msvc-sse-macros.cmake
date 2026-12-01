@@ -96,3 +96,35 @@ else()
 endif()
 
 message(STATUS "libint2 MSVC allocator patching complete.")
+
+# Patch CMakeLists.txt: libint2's library compiles part of its C++ API
+# (src/truncated_coulomb.cc includes boys.h), whose headers stop with an #error
+# unless __cplusplus reports C++11 or later. MSVC reports 199711L unless
+# /Zc:__cplusplus is set, as cpp/CMakeLists.txt does for the chemistry target.
+set(_cmake_file "${_base}/CMakeLists.txt")
+if(NOT EXISTS "${_cmake_file}")
+    message(WARNING "libint2-msvc-sse-macros: ${_cmake_file} not found, skipping")
+    return()
+endif()
+
+file(READ "${_cmake_file}" _cmake_content)
+set(_cmake_original "${_cmake_content}")
+
+string(REPLACE
+    "if (MSVC)
+    set_target_properties(
+      int-obj"
+    "if (MSVC)
+    target_compile_options(int-obj PRIVATE /Zc:__cplusplus)
+    set_target_properties(
+      int-obj"
+    _cmake_content "${_cmake_content}")
+
+if(NOT "${_cmake_content}" STREQUAL "${_cmake_original}")
+    file(WRITE "${_cmake_file}" "${_cmake_content}")
+    message(STATUS "  Patched: ${_cmake_file} (added /Zc:__cplusplus to int-obj)")
+else()
+    message(STATUS "  Already patched or pattern not found: ${_cmake_file}")
+endif()
+
+message(STATUS "libint2 MSVC __cplusplus patching complete.")
