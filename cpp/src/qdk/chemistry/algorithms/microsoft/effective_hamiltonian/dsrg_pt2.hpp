@@ -3,6 +3,7 @@
 // license information.
 
 #pragma once
+
 #include <limits>
 #include <memory>
 #include <qdk/chemistry/algorithms/effective_hamiltonian.hpp>
@@ -12,9 +13,10 @@
 namespace qdk::chemistry::algorithms::microsoft {
 
 /**
- * @brief Settings for the fixed-reference DSRG-PT2 downfold.
+ * @class DsrgPT2Settings
+ * @brief Settings for the DSRG-MRPT2 downfold.
  */
-class DsrgPT2Settings : public qdk::chemistry::data::Settings {
+class DsrgPT2Settings : public data::Settings {
  public:
   DsrgPT2Settings() {
     set_default(
@@ -22,26 +24,32 @@ class DsrgPT2Settings : public qdk::chemistry::data::Settings {
         "Gaussian-source DSRG flow s, in inverse squared energy units; zero "
         "leaves the bare operator over P.",
         data::BoundConstraint<double>{0.0, std::numeric_limits<double>::max()});
+    set_default("include_three_body_cumulant", true,
+                "Include three-body cumulant contributions; set false to "
+                "neglect the 3-RDM and three-body cumulant.");
   }
   ~DsrgPT2Settings() override = default;
 };
 
 /**
- * @brief Fixed-reference, single-determinant DSRG-PT2 downfold of the window's
- * core and virtual orbitals onto the target space P (`p_indices`).
+ * @brief DSRG-MRPT2 downfold of the window's core and virtual orbitals onto
+ * the target space P.
  *
- * Emits the second-order DSRG effective Hamiltonian over `p_indices`,
+ * Emits the second-order DSRG effective Hamiltonian for a CI reference,
  * truncated to two-body terms in reference normal order and returned in bare
- * normal order. Supports closed-shell determinants on restricted orbitals and
- * closed- or open-shell determinants on unrestricted orbitals. The
- * `flow_parameter` setting is the flow s in inverse squared energy units (Eh^-2
- * for molecules); zero leaves the bare operator over `p_indices`. Restricted
- * input gives a restricted result, unrestricted input an unrestricted one. The
- * restricted and same-spin two-body blocks are 4-fold (not 8-fold) symmetric,
- * and the unrestricted mixed-spin block is 2-fold Hermitian.
+ * normal order over `p_indices`. Every correlated or singly occupied orbital
+ * of the reference must lie in `p_indices`; reference core and virtual
+ * orbitals inside `p_indices` are embedded into the reference, and reference
+ * active orbitals that are doubly occupied or empty in every nonzero
+ * determinant outside `p_indices` are folded as core or virtual. The
+ * `flow_parameter` setting is the flow s in Eh^-2; zero leaves the
+ * bare operator over `p_indices`.
+ * Restricted input gives a restricted result, built from reference densities
+ * averaged over spin rotations; unrestricted input gives an unrestricted
+ * result. Restricted and same-spin two-body blocks are 4-fold (not 8-fold)
+ * symmetric, and the unrestricted mixed-spin block is 2-fold Hermitian.
  */
-class DsrgPT2Constructor
-    : public qdk::chemistry::algorithms::EffectiveHamiltonianConstructor {
+class DsrgPT2Constructor : public EffectiveHamiltonianConstructor {
  public:
   DsrgPT2Constructor() { _settings = std::make_unique<DsrgPT2Settings>(); }
   ~DsrgPT2Constructor() override = default;

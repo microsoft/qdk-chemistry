@@ -12,6 +12,9 @@
 
 namespace qdk::chemistry::utils {
 
+/// Minimum work threshold for enabled loop dispatch.
+inline constexpr std::ptrdiff_t min_parallel_work = std::ptrdiff_t{1} << 16;
+
 /// Number of elements of a tensor; throws std::length_error if unaddressable.
 inline std::size_t tensor_size(std::span<const std::size_t> extents) {
   std::size_t size = 1;

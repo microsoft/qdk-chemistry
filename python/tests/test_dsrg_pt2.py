@@ -20,6 +20,7 @@ from qdk_chemistry.data import (
     CanonicalFourCenterHamiltonianContainer,
     Configuration,
     Hamiltonian,
+    MajoranaMapping,
     ModelOrbitals,
     Orbitals,
     StateVectorContainer,
@@ -72,12 +73,38 @@ def water_window():
     )
     h_window = algorithms.create("hamiltonian_constructor").run(window_orbitals)
     return SimpleNamespace(
+        wfn=wfn_hf,
         reference=reference,
         hamiltonian=h_window,
         kept_space=spin_index_set(norb, kept, kept),
         window_space=spin_index_set(norb, window, window),
         kept_in_window=[window.index(i) for i in kept],
+        kept=kept,
+        core=core,
     )
+
+
+def _model_window(n=6, seed=1):
+    """Restricted model Hamiltonian over ``n`` orbitals, all of them active."""
+    rng = np.random.default_rng(seed)
+    h = rng.normal(scale=0.05, size=(n, n))
+    h = h + h.T + np.diag(np.linspace(-2, 2, n))
+    g = rng.normal(scale=0.02, size=(n,) * 4)
+    g = g + g.transpose(1, 0, 2, 3)
+    g = g + g.transpose(0, 1, 3, 2)
+    g = g + g.transpose(2, 3, 0, 1)
+    for p in range(n):
+        for q in range(n):
+            g[p, p, q, q] += 0.3
+    orbitals = ModelOrbitals(spin_index_set(n, range(n), range(n)))
+    return Hamiltonian(CanonicalFourCenterHamiltonianContainer(h, g.ravel(), orbitals, 0.0, np.empty((0, 0))))
+
+
+def _two_orbital_reference(coefficients, n=6):
+    """CAS(2,2) reference over orbitals 1 and 2 with orbital 0 as core."""
+    orbitals = ModelOrbitals(spin_index_set(n, [1, 2], [1, 2]), spin_index_set(n, [0], [0]))
+    configurations = [Configuration.from_spin_half_string(d) for d in ("20", "ud", "du", "02")]
+    return Wavefunction(StateVectorContainer(np.asarray(coefficients), configurations, orbitals))
 
 
 class TestDsrgPT2Constructor:
@@ -90,13 +117,16 @@ class TestDsrgPT2Constructor:
         assert constructor.name() == "qdk_dsrg_pt2"
 
     def test_settings_knobs(self):
-        """flow_parameter exposes its default and is settable."""
+        """flow_parameter and include_three_body_cumulant expose defaults and are settable."""
         constructor = algorithms.create(_TYPE, "qdk_dsrg_pt2")
         settings = constructor.settings()
         assert settings.get("flow_parameter") == pytest.approx(0.5)
+        assert settings.get("include_three_body_cumulant") is True
 
         settings.set("flow_parameter", 0.2)
+        settings.set("include_three_body_cumulant", False)
         assert constructor.settings().get("flow_parameter") == pytest.approx(0.2)
+        assert constructor.settings().get("include_three_body_cumulant") is False
 
     def test_full_window_spanning_reference_core(self):
         """Downfold a full-orbital window (the natural ``ham.run(orbitals)`` path).
@@ -215,21 +245,181 @@ class TestDsrgPT2Constructor:
             )
             return algorithms.create(_TYPE, "qdk_dsrg_pt2").run(case.reference, Hamiltonian(container), case.kept_space)
 
-        with pytest.raises(ValueError, match="finite core energy"):
+        with pytest.raises(ValueError, match="finite"):
             downfold(two_body, np.nan)
         two_body[0] = np.nan
         with pytest.raises(ValueError, match="non-finite"):
             downfold(two_body, case.hamiltonian.get_core_energy())
 
-    def test_rejects_correlated_reference(self, water_window):
-        """Multi-determinant references are rejected."""
+    @pytest.mark.parametrize(
+        ("restricted", "prefix"), [(False, "effective"), (True, "averaged")], ids=["unrestricted", "restricted"]
+    )
+    def test_matches_forte_operator(self, test_data_files_path, restricted, prefix):
+        """The operator matches frozen Forte DSRG-MRPT2 exports, described in ``test_data/dsrg_pt2/README.md``."""
+        with np.load(test_data_files_path / "dsrg_pt2" / "h7_doublet.npz", allow_pickle=False) as data:
+            n, m = len(data["h"]), len(data[prefix + "_h_a"])
+            core = data["core"].tolist()
+            active = range(len(core), len(core) + m)
+            bits = data["determinants"].astype(int)
+            configs = [
+                Configuration.from_spin_half_string(
+                    "".join("0ud2"[((d >> p) & 1) + 2 * ((d >> (m + p)) & 1)] for p in range(m))
+                )
+                for d in bits
+            ]
+            energies, vectors = np.linalg.eigh(data["bare_matrix"])
+            (root,) = np.flatnonzero(abs(energies - data["reference_energy"]) < 1e-10)
+            kept = spin_index_set(n, active, active, equivalent=restricted)
+            ref_orbitals = ModelOrbitals(kept, spin_index_set(n, core, core, equivalent=restricted))
+            ref = Wavefunction(StateVectorContainer(vectors[:, root], configs, ref_orbitals))
+            h, eri, core_energy = data["h"], data["eri"].ravel(), float(data["core_energy"])
+            orbitals = ModelOrbitals(spin_index_set(n, range(n), range(n), equivalent=restricted))
+            empty = np.empty((0, 0))
+            container = (
+                CanonicalFourCenterHamiltonianContainer(h, eri, orbitals, core_energy, empty)
+                if restricted
+                else CanonicalFourCenterHamiltonianContainer(h, h, eri, eri, eri, orbitals, core_energy, empty, empty)
+            )
+            effective = algorithms.create(_TYPE, "qdk_dsrg_pt2").run(ref, Hamiltonian(container), kept)
+            assert effective.is_restricted() == restricted
+            scalar = effective.get_core_energy()
+            np.testing.assert_allclose(scalar, data[prefix + "_scalar"], rtol=0, atol=1e-12)
+            for block, spin in zip(effective.get_one_body_integrals(), ("a", "b"), strict=True):
+                np.testing.assert_allclose(block, data[f"{prefix}_h_{spin}"], rtol=0, atol=1e-12)
+            for block, spin in zip(effective.get_two_body_integrals(), ("aa", "ab", "bb"), strict=True):
+                v = block.reshape((m,) * 4).transpose(0, 2, 1, 3)
+                if spin != "ab":
+                    v = v - v.swapaxes(2, 3)
+                np.testing.assert_allclose(v, data[f"{prefix}_v_{spin}"], rtol=0, atol=1e-12)
+            qubits = algorithms.create("qubit_mapper", "qdk", threshold=0.0).run(
+                effective, MajoranaMapping.jordan_wigner(2 * m)
+            )
+            matrix = qubits.to_matrix()[np.ix_(bits, bits)] + scalar * np.eye(len(bits))
+            np.testing.assert_allclose(matrix, data[prefix + "_matrix"], rtol=0, atol=1e-12)
+
+    @pytest.mark.parametrize(("gap", "flow"), [(0.0, 0.5), (1e-12, 0.5), (0.2, 0.0), (0.2, 1e6)])
+    def test_two_level_regularizer(self, gap, flow):
+        """An isolated one-electron transition has an analytic damped second-order shift."""
+        kept = spin_index_set(2, [0], [0])
+        ref = Wavefunction(StateVectorContainer(Configuration.from_spin_half_string("u"), ModelOrbitals(kept)))
+        h = np.array([[0, 0.25], [0.25, gap]])
+        window = Hamiltonian(
+            CanonicalFourCenterHamiltonianContainer(
+                h, np.zeros(16), ModelOrbitals(spin_index_set(2, [0, 1], [0, 1])), 0.0, np.empty((0, 0))
+            )
+        )
+        alg = QdkDsrgPT2Constructor()
+        alg.settings().set("flow_parameter", flow)
+        result = alg.run(ref, window, kept)
+        expected = 0.0 if gap == 0 else 0.25**2 * np.expm1(-2 * flow * gap**2) / gap
+        assert result.get_one_body_integrals()[0][0, 0] + result.get_core_energy() == pytest.approx(expected, abs=1e-15)
+
+    def test_embeds_reference_orbitals_and_rejects_correlated_folding(self, water_window):
+        """``A_ref ⊂ P`` embeds the reference virtual orbital, and folding a correlated orbital is rejected."""
+        alpha = SymmetryLabel([axes.alpha()])
+        extended = QdkDsrgPT2Constructor().run(
+            water_window.reference, water_window.hamiltonian, water_window.window_space
+        )
+        assert extended.get_orbitals().active_indices().to_json() == water_window.window_space.to_json()
+        assert list(extended.get_orbitals().inactive_indices().indices(alpha)) == water_window.core
+        assert extended.get_core_energy() == pytest.approx(water_window.hamiltonian.get_core_energy(), abs=1e-12)
+        np.testing.assert_allclose(
+            extended.get_one_body_integrals()[0],
+            water_window.hamiltonian.get_one_body_integrals()[0],
+            atol=1e-12,
+            rtol=0,
+        )
+
+        correlated = _two_orbital_reference([0.8, 0.0, 0.0, -0.6])
+        with pytest.raises(ValueError, match="correlated or singly occupied"):
+            QdkDsrgPT2Constructor().run(correlated, _model_window(), spin_index_set(6, [1], [1]))
+
+    def test_disconnected_closed_shell_pairs(self):
+        """Two isolated pair excitations give additive damped MP2 energies and no cross-fragment terms."""
+        coupling = 0.2
+        for count in (1, 2):
+            n = 2 * count
+            occ = list(range(0, n, 2))
+            kept = spin_index_set(n, occ, occ)
+            ref = Wavefunction(
+                StateVectorContainer(Configuration.from_spin_half_string("2" * count), ModelOrbitals(kept))
+            )
+            h = np.diag([-1.0, 0.5 + coupling] * count)
+            eri = np.zeros((n,) * 4)
+            for i in occ:
+                for p, q in ((i, i + 1), (i + 1, i)):
+                    for r, s in ((i, i + 1), (i + 1, i)):
+                        eri[p, q, r, s] = coupling
+            window = Hamiltonian(
+                CanonicalFourCenterHamiltonianContainer(
+                    h, eri.ravel(), ModelOrbitals(spin_index_set(n, range(n), range(n))), 0.0, np.empty((0, 0))
+                )
+            )
+            result = QdkDsrgPT2Constructor().run(ref, window, kept)
+            one = result.get_one_body_integrals()[0]
+            two = result.get_two_body_integrals()[1].reshape((count,) * 4)
+            if count == 1:
+                single_h, single_v = one.item(), two.item()
+            np.testing.assert_allclose(one, single_h * np.eye(count), atol=1e-12, rtol=0)
+            expected_two = np.zeros_like(two)
+            for i in range(count):
+                expected_two[i, i, i, i] = single_v
+            np.testing.assert_allclose(two, expected_two, atol=1e-12, rtol=0)
+            energy = result.get_core_energy() + count * (2 * single_h + single_v)
+            assert energy == pytest.approx(count * (-2 + coupling**2 * np.expm1(-9) / 3), abs=1e-12)
+
+    @pytest.mark.parametrize("unrestricted", [False, True])
+    def test_all_active_preserves_hermitian_operator(self, unrestricted):
+        """The identity limit retains fourfold Hermitian tensors without imposing eightfold symmetry."""
+        kept = spin_index_set(2, [0, 1], [0, 1], equivalent=not unrestricted)
+        basis = ModelOrbitals(kept)
+        ref = Wavefunction(StateVectorContainer(Configuration.from_spin_half_string("20"), basis))
+        raw = np.arange(16, dtype=float).reshape((2,) * 4) ** 2
+        eri = (raw + raw.transpose(2, 3, 0, 1) + raw.transpose(1, 0, 3, 2) + raw.transpose(3, 2, 1, 0)) / 4
+        assert np.abs(eri - eri.transpose(1, 0, 2, 3)).max() > 1.0
+        empty = np.empty((0, 0))
+        container = (
+            CanonicalFourCenterHamiltonianContainer(
+                np.eye(2), np.eye(2), eri.ravel(), eri.ravel(), 2 * eri.ravel(), basis, 0.75, empty, empty
+            )
+            if unrestricted
+            else CanonicalFourCenterHamiltonianContainer(np.eye(2), eri.ravel(), basis, 0.75, empty)
+        )
+        result = QdkDsrgPT2Constructor().run(ref, Hamiltonian(container), kept)
+        assert result.is_restricted() == (not unrestricted)
+        assert result.get_core_energy() == 0.75
+        if unrestricted:
+            for block, expected in zip(result.get_two_body_integrals(), (eri, eri, 2 * eri), strict=True):
+                np.testing.assert_allclose(block, expected.ravel(), atol=1e-12, rtol=0)
+        else:
+            np.testing.assert_array_equal(result.get_two_body_integrals()[0], eri.ravel())
+
+    def test_restricted_output_does_not_depend_on_the_multiplet_component(self):
+        """The M_s = 1 and M_s = 0 components of a triplet give one spin-free operator."""
+        orbitals = _two_orbital_reference([1.0, 0.0, 0.0, 0.0]).get_orbitals()
+        high_spin = Wavefunction(StateVectorContainer(Configuration.from_spin_half_string("uu"), orbitals))
+        zero = _two_orbital_reference(np.array([0.0, 1.0, -1.0, 0.0]) / np.sqrt(2))
+        triplet, m_zero = (
+            QdkDsrgPT2Constructor().run(reference, _model_window(), spin_index_set(6, [1, 2], [1, 2]))
+            for reference in (high_spin, zero)
+        )
+        assert triplet.is_restricted()
+        assert m_zero.is_restricted()
+        assert m_zero.get_core_energy() == pytest.approx(triplet.get_core_energy(), abs=1e-12)
+        np.testing.assert_allclose(m_zero.get_one_body_integrals()[0], triplet.get_one_body_integrals()[0], atol=1e-12)
+        np.testing.assert_allclose(m_zero.get_two_body_integrals()[0], triplet.get_two_body_integrals()[0], atol=1e-12)
+
+    def test_open_shell_reference_on_restricted_orbitals(self, water_window):
+        """An open-shell reference on restricted MO orbitals gives a restricted operator over ``p_indices``."""
         case = water_window
-        h_p = algorithms.create("hamiltonian_constructor").run(case.reference.get_orbitals())
-        cas = algorithms.create("multi_configuration_calculator", "macis_cas")
-        cas.settings().set("calculate_one_rdm", True)
-        _, cas_wfn = cas.run(h_p, 1, 1)
-        with pytest.raises(ValueError, match="single-determinant"):
-            algorithms.create(_TYPE, "qdk_dsrg_pt2").run(cas_wfn, case.hamiltonian, case.kept_space)
+        orbitals = case.reference.get_orbitals()
+        reference = Wavefunction(StateVectorContainer(Configuration.from_spin_half_string("2u"), orbitals))
+        h_eff = algorithms.create(_TYPE, "qdk_dsrg_pt2").run(reference, case.hamiltonian, case.kept_space)
+
+        assert h_eff.is_restricted()
+        emitted = h_eff.get_orbitals()
+        assert emitted.active_indices().to_json() == case.kept_space.to_json()
+        assert list(emitted.inactive_indices().indices(SymmetryLabel([axes.alpha()]))) == case.core
 
     def test_matches_independent_values_when_the_reference_density_is_not_semicanonical(self):
         """Excited determinants whose semicanonical 1-RDM is not diagonal exercise the singles' active-space correction.
