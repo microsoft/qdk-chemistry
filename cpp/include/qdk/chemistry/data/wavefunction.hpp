@@ -293,9 +293,10 @@ class WavefunctionContainer {
   /**
    * @brief Get coefficient for a specific determinant
    *
-   * Only meaningful for determinant-expansion containers. The base
-   * implementation throws; containers that are not a determinant/coefficient
-   * expansion (e.g. amplitude-based wavefunctions) do not override it.
+   * Implemented by determinant-expansion containers and by MPSContainer,
+   * which contracts the amplitude from its sites. The base implementation
+   * throws; other containers (e.g. amplitude-based wavefunctions) do not
+   * override it.
    *
    * @param det Configuration/determinant to get coefficient for
    * @return Scalar coefficient (real or complex)
