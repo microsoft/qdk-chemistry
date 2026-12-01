@@ -136,13 +136,13 @@ Robust Phase Estimation
 ========================
 
 Robust phase estimation (RPE) estimates energy eigenvalues from the phase
-accumulated during quantum time evolution. Hadamard-test measurements probe
-the real and imaginary parts of the evolution signal at geometrically
-increasing times. Classical post-processing combines these measurements
+accumulated during time evolution. Hadamard-test measurements probe
+the real and imaginary parts of the evolution signal at increasing times.
+Classical post-processing combines these measurements
 across successive rounds to resolve phase ambiguities and refine the energy
 estimate.
 
-RPE supports deterministic product formulas, including Trotter and Zassenhaus,
+RPE supports product formulas, including Trotter and Zassenhaus,
 as well as qDRIFT and partially randomized evolution. The partially randomized
 approach treats dominant Hamiltonian terms deterministically and samples the
 remaining terms with qDRIFT, providing a way to balance circuit resources and
