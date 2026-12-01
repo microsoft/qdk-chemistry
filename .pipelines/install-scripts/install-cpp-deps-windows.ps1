@@ -331,28 +331,12 @@ function Get-DownloadAndVerify([string]$ManifestPath, [string]$Name, [string]$De
 # Provides eigen3, openblas, hdf5, boost-headers, spdlog, nlohmann-json, etc.
 $vcpkgInstalled = "$SrcDir\vcpkg_installed"
 $env:X_VCPKG_ASSET_SOURCES = 'x-azurl,https://vcpkg.storage.devpackages.microsoft.io/artifacts/'
-
 # Build the ports with the CMake and Ninja that our vcpkg baseline pins, not
 # whatever the agent image provides. Otherwise vcpkg picks up any system CMake
 # new enough for it, so an image update silently changes the CMake every port
 # is configured with. That happened with CMake 4.5, which rejects
 # boost-locale 1.91's source_group(TREE) call ("... is not a prefix of file").
-# vcpkg always prefers a tool it has already downloaded, so fetching these two
-# up front is enough. Forcing downloads only for this step, rather than for
-# `vcpkg install`, keeps vcpkg on the system git: the asset mirror has no
-# arm64 git, and GitHub release downloads are blocked on the ARM64 pool.
-Write-Host "=== vcpkg fetch (pinned build tools) ==="
 $env:VCPKG_FORCE_DOWNLOADED_BINARIES = '1'
-try {
-    foreach ($tool in 'cmake', 'ninja') {
-        $toolPath = & "$VcpkgRoot\vcpkg.exe" fetch $tool --disable-metrics
-        if ($LASTEXITCODE -ne 0) { throw "vcpkg fetch $tool failed ($LASTEXITCODE)" }
-        Write-Host "  $tool : $($toolPath | Select-Object -Last 1)"
-    }
-} finally {
-    Remove-Item Env:VCPKG_FORCE_DOWNLOADED_BINARIES -ErrorAction SilentlyContinue
-}
-
 Write-Host "=== vcpkg install ==="
 & "$VcpkgRoot\vcpkg.exe" install `
     --triplet $Triplet `
