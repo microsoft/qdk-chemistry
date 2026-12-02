@@ -627,6 +627,34 @@ class SparseIsometryStatePreparation(StatePreparation):
                 qsharp_factory=qsharp_factory, qsharp_op=qsharp_op, encoding="jordan-wigner", num_qubits=n_qubits
             )
 
+        if (
+            factory is not None
+            and factory.program is QSHARP_UTILS.QROMStatePrep.MakeQROMStatePrepCircuit
+            and dense_circuit.metadata.num_phase_gradient_ancillas == 0
+        ):
+            # A self-contained QROM dense stage measures to uncompute, so it composes in Q# rather than Qiskit.
+            qrom_params = QSHARP_UTILS.QROMStatePrep.QROMStatePrepParams(**factory.parameter)
+            serialized_be = [op.to_qsharp_parameter() for op in binary_encoding_ops]
+            serialized_ge = [op.to_qsharp_parameter() for op in gaussian_elimination_ops]
+            return Circuit(
+                qsharp_factory=QsharpFactoryData(
+                    program=QSHARP_UTILS.QROMStatePrep.MakeComposeBinaryEncodingQROMCircuit,
+                    parameter={
+                        "qromParams": qrom_params,
+                        "embeddingMap": dense_row_map,
+                        "binaryEncodingOps": serialized_be,
+                        "gaussianEliminationOps": serialized_ge,
+                        "numQubits": n_qubits,
+                        "ancillaPool": ancilla_pool,
+                    },
+                ),
+                qsharp_op=QSHARP_UTILS.QROMStatePrep.MakeComposeBinaryEncodingQROMOp(
+                    qrom_params, dense_row_map, serialized_be, serialized_ge, ancilla_pool
+                ),
+                encoding="jordan-wigner",
+                num_qubits=n_qubits,
+            )
+
         # Qiskit path
         _require_composable_dense_circuit(dense_circuit, dense_algo)
 

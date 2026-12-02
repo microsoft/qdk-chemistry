@@ -15,6 +15,7 @@ namespace QDKChemistry.Utils.QROMStatePrep {
     import Std.Arrays.Chunks;
     import Std.Arrays.Partitioned;
     import Std.Arrays.Reversed;
+    import Std.Arrays.Subarray;
     import Std.Canon.ApplyPauliFromBitString;
     import Std.Convert.IntAsBoolArray;
     import Std.Math.ArcCos;
@@ -23,6 +24,8 @@ namespace QDKChemistry.Utils.QROMStatePrep {
     import Std.Math.MinD;
     import Std.Math.MinI;
     import Std.Math.Sqrt;
+    import QDKChemistry.Utils.BinaryEncoding.ApplyExpansion;
+    import QDKChemistry.Utils.BinaryEncoding.MatrixCompressionOp;
     import QDKChemistry.Utils.PhaseGradient.PreparePhaseGradientState;
     import QDKChemistry.Utils.PhaseGradient.QuantizeRyAngle;
     import QDKChemistry.Utils.PhaseGradient.RyViaPhaseGradient;
@@ -278,5 +281,50 @@ namespace QDKChemistry.Utils.QROMStatePrep {
         };
         use state = Qubit[numStateQubits];
         MakeQROMStatePrepOp(params)(state);
+    }
+
+    /// Prepares the dense stage on the `embeddingMap` qubits with a self-contained QROM preparation,
+    /// then applies the binary-encoding and Gaussian-elimination expansion of sparse isometry.
+    operation ComposeBinaryEncodingQROM(
+        qromParams : QROMStatePrepParams,
+        embeddingMap : Int[],
+        binaryEncodingOps : MatrixCompressionOp[],
+        gaussianEliminationOps : MatrixCompressionOp[],
+        ancillaPool : Int[],
+        qs : Qubit[],
+    ) : Unit is Adj {
+        {
+            use phaseGradient = Qubit[qromParams.rotationBitPrecision];
+            within {
+                PreparePhaseGradientState(phaseGradient);
+            } apply {
+                QROMStatePrepare(qromParams, Subarray(embeddingMap, qs), phaseGradient);
+            }
+        }
+        ApplyExpansion(binaryEncodingOps, gaussianEliminationOps, qs, ancillaPool);
+    }
+
+    /// Returns a callable that applies `ComposeBinaryEncodingQROM`.
+    function MakeComposeBinaryEncodingQROMOp(
+        qromParams : QROMStatePrepParams,
+        embeddingMap : Int[],
+        binaryEncodingOps : MatrixCompressionOp[],
+        gaussianEliminationOps : MatrixCompressionOp[],
+        ancillaPool : Int[],
+    ) : Qubit[] => Unit is Adj {
+        ComposeBinaryEncodingQROM(qromParams, embeddingMap, binaryEncodingOps, gaussianEliminationOps, ancillaPool, _)
+    }
+
+    /// Circuit entry point for `ComposeBinaryEncodingQROM`.
+    operation MakeComposeBinaryEncodingQROMCircuit(
+        qromParams : QROMStatePrepParams,
+        embeddingMap : Int[],
+        binaryEncodingOps : MatrixCompressionOp[],
+        gaussianEliminationOps : MatrixCompressionOp[],
+        numQubits : Int,
+        ancillaPool : Int[],
+    ) : Unit {
+        use qs = Qubit[numQubits];
+        ComposeBinaryEncodingQROM(qromParams, embeddingMap, binaryEncodingOps, gaussianEliminationOps, ancillaPool, qs);
     }
 }

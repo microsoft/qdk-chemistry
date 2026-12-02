@@ -38,7 +38,7 @@ from qdk_chemistry.utils.qsharp import (
     use_qsharp_context,
 )
 
-from .helpers import create_random_wavefunction
+from .helpers import apply_operation, create_random_wavefunction
 from .reference_tolerances import float_comparison_absolute_tolerance, float_comparison_relative_tolerance
 
 
@@ -225,6 +225,23 @@ class TestSparseIsometryBinaryEncoding:
         state_prep = create("state_prep", "sparse_isometry", binary_encoding=True)
         assert state_prep.settings().get("include_negative_controls") is True
         assert state_prep.settings().get("measurement_based_uncompute") is False
+
+    @pytest.mark.usefixtures("adaptive_profile")
+    def test_qrom_dense_stage_composes_in_qsharp(self, ozone_wf):
+        """A self-contained QROM dense stage composes in Q# and prepares the default binary-encoding state."""
+        n_system = 2 * len(list(ozone_wf.get_orbitals().active_indices().indices(SymmetryLabel([axes.alpha()]))))
+        initial = np.eye(1, 1 << n_system).ravel()
+        reference = apply_operation(
+            create("state_prep", "sparse_isometry", binary_encoding=True).run(ozone_wf)._qsharp_op, initial
+        )
+        circuit = create(
+            "state_prep",
+            "sparse_isometry",
+            binary_encoding=True,
+            dense_state_prep=AlgorithmRef("state_prep", "qrom", rotation_bit_precision=12, max_ancillas=40),
+        ).run(ozone_wf)
+        assert circuit._qsharp_factory.program is QSHARP_UTILS.QROMStatePrep.MakeComposeBinaryEncodingQROMCircuit
+        assert abs(np.vdot(reference, apply_operation(circuit._qsharp_op, initial))) > 0.999
 
     def test_ozone_negative_controls_disabled(self, ozone_wf):
         """Ozone with include_negative_controls=False produces different resource counts."""
