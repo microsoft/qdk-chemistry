@@ -32,8 +32,8 @@ const auto max_engine_precision = std::numeric_limits<double>::epsilon() / 1e10;
  * @brief Compute shell block norms of a matrix for screening purposes
  *
  * Computes the infinity norm (maximum absolute value) for each shell block
- * of matrix A. This is used for integral screening to determine which
- * shell quartets can be safely neglected based on density matrix magnitudes.
+ * of matrix A, summed across stacked spin density blocks so the resulting
+ * bound covers both individual spin densities and their sum.
  *
  * @param obs Libint2 orbital basis set
  * @param A Matrix data in row-major format
@@ -43,7 +43,7 @@ const auto max_engine_precision = std::numeric_limits<double>::epsilon() / 1e10;
  */
 RowMajorMatrix compute_shellblock_norm(const ::libint2::BasisSet& obs,
                                        const double* A, size_t LDA,
-                                       size_t num_density_matrices = 1) {
+                                       size_t num_density_matrices) {
   QDK_LOG_TRACE_ENTERING();
 
   auto shell2bf = obs.shell2bf();

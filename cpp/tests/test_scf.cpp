@@ -1783,8 +1783,6 @@ TEST_F(ScfTest, DirectEriBetaOnlyDensityMatchesAlphaOnly) {
   cfg.scf_orbital_type = qcs::SCFOrbitalType::Unrestricted;
   cfg.eri.method = qcs::ERIMethod::Libint2Direct;
   cfg.eri.eri_threshold = 1e-12;
-  cfg.k_eri = cfg.eri;
-  cfg.grad_eri = cfg.eri;
   auto eri = qcs::ERI::create(*basis, cfg, 0.0);
 
   const int nbf = basis->num_atomic_orbitals;
@@ -1798,6 +1796,9 @@ TEST_F(ScfTest, DirectEriBetaOnlyDensityMatchesAlphaOnly) {
   eri->build_JK(P_a.data(), J_a.data(), K_a.data(), 1.0, 0.0, 0.0);
   eri->build_JK(P_b.data(), J_b.data(), K_b.data(), 1.0, 0.0, 0.0);
   EXPECT_GT(J_a.topRows(nbf).cwiseAbs().maxCoeff(), 1.0);
+  EXPECT_GT(K_a.topRows(nbf).cwiseAbs().maxCoeff(), 1.0);
+  EXPECT_TRUE(J_b.topRows(nbf).isZero(1e-12));
+  EXPECT_TRUE(K_b.topRows(nbf).isZero(1e-12));
   EXPECT_TRUE(J_b.bottomRows(nbf).isApprox(J_a.topRows(nbf), 1e-12));
   EXPECT_TRUE(K_b.bottomRows(nbf).isApprox(K_a.topRows(nbf), 1e-12));
 
@@ -1808,6 +1809,7 @@ TEST_F(ScfTest, DirectEriBetaOnlyDensityMatchesAlphaOnly) {
   eri->get_gradients(P_a.data(), dJ_a.data(), dK_a.data(), 1.0, 0.0, 0.0);
   eri->get_gradients(P_b.data(), dJ_b.data(), dK_b.data(), 1.0, 0.0, 0.0);
   EXPECT_GT(dJ_a.cwiseAbs().maxCoeff(), 0.1);
+  EXPECT_GT(dK_a.cwiseAbs().maxCoeff(), 0.1);
   EXPECT_TRUE(dJ_b.isApprox(dJ_a, 1e-12));
   EXPECT_TRUE(dK_b.isApprox(dK_a, 1e-12));
 }
@@ -1835,6 +1837,10 @@ TEST_F(ScfTest, OpenShellDirectEriMatchesIncore) {
       solver->settings().set("nthreads", 1);
       return solver->run(atom, 0, 2, "sto-3g").first;
     };
-    EXPECT_NEAR(run("direct"), run("incore"), testing::scf_energy_tolerance);
+    double e_direct = 0.0;
+    double e_incore = 0.0;
+    EXPECT_NO_THROW(e_direct = run("direct"));
+    EXPECT_NO_THROW(e_incore = run("incore"));
+    EXPECT_NEAR(e_direct, e_incore, testing::scf_energy_tolerance);
   }
 }
