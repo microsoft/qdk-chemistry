@@ -3485,8 +3485,9 @@ TEST_F(CholeskyTest, NoiseFloorScalesWithLargestDiagonal) {
 TEST_F(CholeskyTest, SpanFactorOneTerminates) {
   // With a span factor of 1, only the largest remaining diagonal is a pivot.
   // It must be one the pivot loop visits (same-shell pairs: lower triangle
-  // only); its upper-triangle twin can be larger by round-off, and pivoting on
-  // it made the decomposition loop forever.
+  // only); its upper-triangle twin can be larger by round-off, and taking its
+  // value as the largest left no eligible pivot, so the decomposition looped
+  // forever.
   auto orbitals = make_ao_orbitals(
       BasisSet::from_basis_name("cc-pvdz", testing::create_water_structure()));
   EXPECT_LT(max_cholesky_eri_error(orbitals, testing::integral_tolerance, 1.0),

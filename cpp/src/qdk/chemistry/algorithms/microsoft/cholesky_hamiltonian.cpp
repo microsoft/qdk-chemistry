@@ -58,7 +58,9 @@ namespace detail {
  *
  * @param basis_set QDK basis set for the molecule
  * @param threshold Cholesky decomposition threshold controlling accuracy;
- *        raised to the round-off level of the largest ERI diagonal if smaller
+ *        raised to the round-off level of the largest ERI diagonal if smaller,
+ *        and during the decomposition to the size of the most negative
+ *        residual diagonal
  * @param eri_threshold ERI screening threshold for skipping negligible
  *        shell quartets during integral evaluation
  * @param target_gemm_cols Target number of ERI columns per batch
@@ -222,6 +224,7 @@ std::tuple<std::vector<double>, size_t> compute_cholesky_vectors(
         threshold, min_threshold, max_rank, D_max_initial);
     threshold = min_threshold;
   }
+  const double initial_threshold = threshold;
 
   // Target number of GEMM columns per batched orthogonalization call.
   // Amortizes memory-bandwidth cost of reading L_data by combining multiple
@@ -278,6 +281,18 @@ std::tuple<std::vector<double>, size_t> compute_cholesky_vectors(
               [](const SPInfo& a, const SPInfo& b) {
                 return a.max_diag > b.max_diag;
               });
+
+    // Exact residual diagonals are nonnegative, so the most negative one shows
+    // the error the residual has accumulated (round-off, and integral error
+    // that makes the ERI matrix slightly indefinite). Pivots below that size
+    // would fit and amplify this error, so the threshold rises to it.
+    double D_min = 0.0;
+    for (const auto& diag : D_shell_pair) {
+      for (const double value : diag) {
+        D_min = std::min(D_min, value);
+      }
+    }
+    threshold = std::max(threshold, -D_min);
 
     D_max = sp_list[0].max_diag;
     if (D_max < threshold) {
@@ -503,6 +518,12 @@ std::tuple<std::vector<double>, size_t> compute_cholesky_vectors(
   }
 
   QDK_LOGGER().debug("Cholesky rank: {}", current_col);
+  if (threshold > initial_threshold) {
+    QDK_LOGGER().warn(
+        "Cholesky threshold {:.2e} raised to {:.2e}, the size of the most "
+        "negative residual diagonal (round-off and integral error).",
+        initial_threshold, threshold);
+  }
 
   if (current_col == max_rank) {
     QDK_LOGGER().warn(

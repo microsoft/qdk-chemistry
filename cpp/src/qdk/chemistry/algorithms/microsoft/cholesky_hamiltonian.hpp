@@ -56,7 +56,9 @@ class CholeskyHamiltonianSettings : public HamiltonianSettings {
     set_default("cholesky_tolerance", 1e-8,
                 "Cholesky decomposition threshold; values below the round-off "
                 "level sqrt(N(N+1)/2) * eps * max(1, largest ERI diagonal), "
-                "with N atomic orbitals, are raised to it");
+                "with N atomic orbitals, are raised to it, and during the "
+                "decomposition to the size of the most negative residual "
+                "diagonal");
     set_default("cholesky_span_factor", 1e-2,
                 "Only ERI diagonals of at least this fraction of the largest "
                 "remaining diagonal are used as pivots; smaller ones are "

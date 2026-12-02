@@ -1185,12 +1185,10 @@ class TestCholeskyHamiltonian:
         )
 
     @pytest.mark.slow
-    def test_zns_needs_span_factor(self):
-        """Verify that a tight Cholesky decomposition of ZnS reproduces the RHF energy only with the span factor."""
+    def test_zns_tight_tolerance_matches_exact_integrals(self):
+        """Verify that a tight Cholesky decomposition of ZnS matches the RHF energy from the exact integrals."""
         structure = Structure(["Zn", "S"], np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 2.046 * ANGSTROM_TO_BOHR]]))
-        scf_energy, wavefunction = algorithms.create("scf_solver", "qdk", method="hf").run(
-            structure, 0, 1, "def2-qzvpp"
-        )
+        _, wavefunction = algorithms.create("scf_solver", "qdk", method="hf").run(structure, 0, 1, "def2-qzvpp")
         # Four doubly occupied and four virtual valence orbitals; the other occupied orbitals are inactive.
         orbitals = (
             algorithms.create("active_space_selector", "qdk_valence", num_active_electrons=8, num_active_orbitals=8)
@@ -1198,24 +1196,23 @@ class TestCholeskyHamiltonian:
             .get_orbitals()
         )
 
-        def rhf_energy_error(**settings):
-            hamiltonian = algorithms.create(
-                "hamiltonian_constructor", "qdk_cholesky", cholesky_tolerance=1e-12, **settings
-            ).run(orbitals)
+        def rhf_energy(hamiltonian):
             one_body = np.asarray(hamiltonian.get_one_body_integrals()[0])[:4, :4]
             two_body = np.asarray(hamiltonian.get_two_body_integrals()[0]).reshape((8,) * 4)[:4, :4, :4, :4]
-            energy = (
+            return (
                 hamiltonian.get_core_energy()
                 + 2 * np.trace(one_body)
                 + 2 * np.einsum("iijj->", two_body)
                 - np.einsum("ijji->", two_body)
             )
-            return abs(energy - scf_energy)
 
-        assert rhf_energy_error() < 1e-8
-        # Without the span factor, batches of the default size also take pivots far below the largest remaining
-        # diagonal, and forming their vectors amplifies round-off: the energy is off by several 1e-6 Eh.
-        assert rhf_energy_error(cholesky_span_factor=0.0) > 1e-7
+        exact_energy = rhf_energy(algorithms.create("hamiltonian_constructor", "qdk").run(orbitals))
+        # The computed ERI matrix of ZnS is positive semidefinite only to about 1e-10, where residual diagonals turn
+        # negative. The decomposition must stop at that level instead of fitting and amplifying the integral error.
+        cholesky_energy = rhf_energy(
+            algorithms.create("hamiltonian_constructor", "qdk_cholesky", cholesky_tolerance=1e-12).run(orbitals)
+        )
+        assert abs(cholesky_energy - exact_energy) < 1e-8
 
 
 class TestSparseHamiltonianContainer:

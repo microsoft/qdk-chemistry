@@ -190,7 +190,7 @@ Four-center integrals are lazily computed from the three-center integrals on dem
      - Description
    * - ``cholesky_tolerance``
      - float
-     - Tolerance for Cholesky decomposition accuracy. Smaller values give higher accuracy but more Cholesky vectors. Values below the round-off level :math:`\sqrt{N(N+1)/2}\,\varepsilon\,\max(1, D_\mathrm{max})`, where :math:`N` is the number of atomic orbitals and :math:`D_\mathrm{max}` the largest ERI diagonal, are raised to it with a warning. Default: 1e-8
+     - Tolerance for Cholesky decomposition accuracy. Smaller values give higher accuracy but more Cholesky vectors. Values below the round-off level :math:`\sqrt{N(N+1)/2}\,\varepsilon\,\max(1, D_\mathrm{max})`, where :math:`N` is the number of atomic orbitals and :math:`D_\mathrm{max}` the largest ERI diagonal, are raised to it with a warning. Exact residual diagonals are nonnegative, so during the decomposition the tolerance is also raised, with a warning, to the size of the most negative one, which measures the accumulated round-off and integral error. Default: 1e-8
    * - ``cholesky_span_factor``
      - float
      - Only ERI diagonals of at least this fraction of the largest remaining diagonal are used as pivots; smaller ones are deferred until the largest has decreased. This bounds round-off amplification when many pivots are processed together. 0 disables the restriction. Default: 1e-2
