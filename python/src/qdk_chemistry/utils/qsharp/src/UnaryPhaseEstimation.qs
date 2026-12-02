@@ -128,11 +128,16 @@ namespace QDKChemistry.Utils.UnaryPhaseEstimation {
             EnableMemoryComputeArchitecture(computeCapacity, LeastRecentlyUsed());
         }
 
-        use qs = Qubit[numPhaseQubits + numSystemQubits + numAncillas + numSharedAncillas];
-        let phaseQubits = qs[0..numPhaseQubits - 1];
-        let systemQubits = qs[numPhaseQubits..numPhaseQubits + numSystemQubits - 1];
-        let allTargets = qs[numPhaseQubits..numPhaseQubits + numSystemQubits + numAncillas - 1];
-        let sharedQubits = qs[numPhaseQubits + numSystemQubits + numAncillas...];
+        // The system register is allocated first and a state preparation that does not consume the
+        // shared register runs before the other registers exist, so its freed workspace is reused.
+        use systemQubits = Qubit[numSystemQubits];
+        if not statePrepUsesShared {
+            statePrep(systemQubits);
+        }
+        use ancillaQubits = Qubit[numAncillas];
+        use sharedQubits = Qubit[numSharedAncillas];
+        use phaseQubits = Qubit[numPhaseQubits];
+        let allTargets = systemQubits + ancillaQubits;
 
         phaseQubitPrep(phaseQubits);
 
@@ -141,7 +146,9 @@ namespace QDKChemistry.Utils.UnaryPhaseEstimation {
                 prepareSharedOp(sharedQubits);
             }
         } apply {
-            statePrep(statePrepUsesShared ? systemQubits + sharedQubits | systemQubits);
+            if statePrepUsesShared {
+                statePrep(systemQubits + sharedQubits);
+            }
             let blockEncoding =
                 blockEncodingUsesShared
                 ? (register) => applyBlockEncoding(register + sharedQubits)
@@ -162,7 +169,7 @@ namespace QDKChemistry.Utils.UnaryPhaseEstimation {
             set results w/= idx <- MResetZ(phaseQubits[idx]);
         }
 
-        ResetAll(qs[numPhaseQubits...]);
+        ResetAll(systemQubits + ancillaQubits + sharedQubits);
         return results;
     }
 }

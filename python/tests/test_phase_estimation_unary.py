@@ -627,6 +627,27 @@ def test_the_builder_reflects_the_ancilla_tail_the_mapper_declared():
     assert circuit._qsharp_factory.parameter["numAncillas"] == declared - hamiltonian.num_qubits
 
 
+def test_freed_state_preparation_workspace_does_not_add_to_the_peak():
+    """A state preparation's freed workspace is reused, so the composed peak is the larger of the two peaks."""
+    context = get_qsharp_context()
+    scratch = 40
+    context.eval(
+        "operation _TestScratchStatePrep(qs : Qubit[]) : Unit {"
+        f" use scratch = Qubit[{scratch}]; CNOT(qs[0], scratch[0]); CNOT(qs[0], scratch[0]); }}"
+    )
+    identity = identity_state_prep(1)
+    scratch_prep = Circuit(qsharp_op=context.code._TestScratchStatePrep, qsharp_factory=identity._qsharp_factory)
+
+    def peak(state_preparation):
+        """Logical qubits of the composed program."""
+        factory = _run_builder(QdkUnaryQpeCircuitBuilder(num_queries=3), state_preparation)[0]._qsharp_factory
+        return context.logical_counts(factory.program, *factory.parameter.values())["numQubits"]
+
+    qpe_peak = peak(identity)
+    assert qpe_peak < 1 + scratch
+    assert peak(scratch_prep) == 1 + scratch
+
+
 @pytest.mark.parametrize("compute_capacity", [-1, 2])
 def test_the_builder_passes_compute_capacity_to_qsharp(compute_capacity):
     """The Python setting must reach the Q# factory unchanged."""

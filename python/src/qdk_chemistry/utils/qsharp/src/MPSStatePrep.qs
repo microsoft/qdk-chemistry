@@ -122,6 +122,7 @@ namespace QDKChemistry.Utils.MPSStatePrep {
                 amplitudes = initialStateVec,
                 rotationBitPrecision = rotationBitPrecision,
                 numStateQubits = Length(initReg),
+                maxAncillas = -1,
             },
             initReg,
             phaseGradient
