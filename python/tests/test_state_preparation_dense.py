@@ -206,6 +206,21 @@ class TestDensePureStatePreparation:
         fidelity = abs(np.dot(np.conj(actual_sv), expected))
         assert np.isclose(fidelity, 1.0, atol=1e-6)
 
+    def test_signed_amplitudes_use_only_an_ry_tree(self):
+        """A signed real vector is prepared exactly, signs included, with at most 2^n - 1 rotations and no T gates."""
+        n = 3
+        amplitudes = np.random.default_rng(seed=3).normal(size=2**n)
+        amplitudes /= np.linalg.norm(amplitudes)
+        context = create_qsharp_context()
+        utils = context.code.QDKChemistry.Utils.StatePreparation
+        context.eval(f"use qs = Qubit[{n}];")
+        context.eval(f"QDKChemistry.Utils.StatePreparation.PrepareRealPureState({amplitudes.tolist()}, qs);")
+        assert np.allclose(np.array(context.dump_machine().as_dense_state()), amplitudes, atol=1e-10)
+
+        counts = context.logical_counts(utils.MakeStatePreparationCircuit, list(range(n)), amplitudes.tolist(), [], n)
+        assert counts["rotationCount"] <= 2**n - 1
+        assert counts["tCount"] == 0
+
     @pytest.mark.skipif(
         not QDK_CHEMISTRY_HAS_QISKIT_AER or not QDK_CHEMISTRY_HAS_QISKIT, reason="Qiskit Aer not available."
     )

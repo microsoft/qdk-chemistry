@@ -78,7 +78,7 @@ def test_sparse_isometry_basic(wavefunction_4e4o):
     assert circuit.num_qubits == num_qubits
     # Test composite StatePreparation gate has been correctly decomposed
     assert "StatePreparation" in qsc_json_str
-    assert "Rz" in qsc_json_str  # decomposed into RZ gate
+    assert "Ry" in qsc_json_str  # decomposed into Ry gates
     expected_theta = 2 * np.arctan(9.8379475848252518e-01 / 1.7929827992011016e-01)
     assert f"{expected_theta:.4f}" in qsc_json_str  # expected angle
 

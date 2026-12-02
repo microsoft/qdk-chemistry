@@ -170,8 +170,9 @@ Dense Pure State
 
 .. rubric:: Factory name: ``"dense_pure_state"``
 
-This method expands the wavefunction into its full amplitude vector and synthesizes that vector exactly. Synthesis is delegated to `PreparePureStateD <https://github.com/microsoft/qdk/blob/main/library/std/src/Std/StatePreparation.qs>`_ from the Q# standard library, which follows the construction of Shende, Bullock, and Markov :cite:`Shende2006`.
-Each determinant's coefficient is placed at the index given by its occupation bitstring, giving a dense vector of :math:`2^{n}` real amplitudes that is handed to ``PreparePureStateD``.
+This method expands the wavefunction into its full amplitude vector and synthesizes that vector exactly with a tree of multiplexed :math:`R_y` rotations, following the construction of Shende, Bullock, and Markov :cite:`Shende2006`.
+Each determinant's coefficient is placed at the index given by its occupation bitstring, giving a dense vector of :math:`2^{n}` real amplitudes.
+Because the amplitudes are real, the last level's angles carry the signs and no :math:`R_z` phase layers are needed, so at most :math:`2^{n} - 1` rotations are used, about half as many as the standard library's ``PreparePureStateD`` on signed vectors.
 
 .. rubric:: Requirements
 
