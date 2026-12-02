@@ -25,14 +25,14 @@ def _dump_op(op, num_qubits: int) -> np.ndarray:
 
 
 def _run_qrom_state_prep_and_dump(
-    amplitudes: list[float], num_qubits: int, bits: int = 10, max_ancillas: int = -1
+    amplitudes: list[float], num_qubits: int, bits: int = 10, max_swap_bits: int = -1
 ) -> np.ndarray:
     """Run QROM state preparation and return state-register amplitudes."""
     params = QSHARP_UTILS.QROMStatePrep.QROMStatePrepParams(
         amplitudes=amplitudes,
         rotationBitPrecision=bits,
         numStateQubits=num_qubits,
-        maxAncillas=max_ancillas,
+        maxSwapBits=max_swap_bits,
     )
     op = QSHARP_UTILS.CircuitComposition.MakeSharedAncillaOp(
         QSHARP_UTILS.QROMStatePrep.MakeQROMStatePrepOpWithPhaseGradient(params),
@@ -101,7 +101,7 @@ class TestQROMStatePreparation:
         assert lc["cczCount"] == 6
         assert lc["tCount"] == 18
         assert lc["rotationCount"] == 18
-        assert lc["measurementCount"] == 10
+        assert lc["measurementCount"] == 6
 
     @pytest.mark.parametrize("num_coefficients", range(3, 10, 3))
     def test_fidelity_random(self, num_coefficients):
@@ -128,21 +128,26 @@ class TestQROMStatePreparation:
 
         assert infidelities[10] < infidelities[4] / 100, f"bRot=10 did not improve on bRot=4: {infidelities}"
 
-    def test_ancilla_bound_lowers_qubits_and_keeps_the_state(self):
-        """A small max_ancillas fits the dense stage inside the bound and prepares the same state as the default."""
-        num_qubits, bits, bound = 7, 4, 12
+    def test_swap_cap_trades_toffolis_for_qubits_and_keeps_the_state(self):
+        """Tighter caps trade Toffolis for qubits, an oversized cap is the default, and every cap keeps the state."""
+        num_qubits, bits = 7, 4
         amplitudes = np.random.default_rng(seed=11).normal(size=2**num_qubits).tolist()
         wf = create_dense_wavefunction(amplitudes)
-        default, bounded = (
-            QROMStatePreparation(rotation_bit_precision=bits, max_ancillas=m).run(wf).estimate()["logicalCounts"]
-            for m in (-1, bound)
-        )
-        assert bounded["numQubits"] - num_qubits <= bound < default["numQubits"] - num_qubits
+        counts = {
+            cap: QROMStatePreparation(rotation_bit_precision=bits, max_swap_address_bits=cap)
+            .run(wf)
+            .estimate()["logicalCounts"]
+            for cap in (-1, 30, 1, 0)
+        }
+        assert counts[30] == counts[-1]
+        assert counts[-1]["cczCount"] < counts[1]["cczCount"] < counts[0]["cczCount"]
+        assert counts[-1]["numQubits"] > counts[1]["numQubits"] > counts[0]["numQubits"]
 
         expected = _run_qrom_state_prep_and_dump(amplitudes, num_qubits, bits=bits)
-        actual = _run_qrom_state_prep_and_dump(amplitudes, num_qubits, bits=bits, max_ancillas=bound)
-        assert np.isclose(abs(np.vdot(actual, expected)), 1.0, atol=1e-8)
-        assert abs(np.vdot(actual, _build_expected_from_amplitudes(amplitudes, num_qubits))) > 0.9
+        assert abs(np.vdot(expected, _build_expected_from_amplitudes(amplitudes, num_qubits))) > 0.9
+        for cap in (1, 0):
+            actual = _run_qrom_state_prep_and_dump(amplitudes, num_qubits, bits=bits, max_swap_bits=cap)
+            assert np.isclose(abs(np.vdot(actual, expected)), 1.0, atol=1e-8)
 
     def test_empty_coefficients_rejected(self):
         """An empty coefficient vector is rejected rather than reaching log2(0)."""

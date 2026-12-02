@@ -267,9 +267,9 @@ non-finite or all-zero coefficients are rejected.
    * - ``allocate_phase_gradient``
      - bool
      - Allocate, prepare, and unprepare the phase-gradient register inside the operation. Default: ``True``.
-   * - ``max_ancillas``
+   * - ``max_swap_address_bits``
      - int
-     - Bound on qubits beyond the state register, phase gradient included. Each angle level then picks the select-swap width and erasure (measurement-based or a repeated lookup) with the fewest Toffolis that fit. Default: ``-1`` (no bound).
+     - Cap on each angle level's select-swap address width. ``-1`` picks the width with the fewest Toffolis, ``0`` forces plain lookup, and a positive value caps the width at that many address bits. Each level erases its load by measurement or a repeated lookup, whichever costs fewer Toffolis. Default: -1.
 
 With ``allocate_phase_gradient=False``, the operation expects an already prepared gradient
 after its state register. The returned

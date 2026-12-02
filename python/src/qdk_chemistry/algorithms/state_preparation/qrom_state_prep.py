@@ -38,13 +38,14 @@ class QROMStatePreparationSettings(Settings):
             "Whether to allocate and initialize the phase gradient register internally.",
         )
         self._set_default(
-            "max_ancillas",
+            "max_swap_address_bits",
             "int",
             -1,
-            "Bound on the qubits used beyond the state register, phase gradient included. "
-            "-1 keeps the unbounded loader; otherwise each level picks the swap width and "
-            "erasure (measurement or repeated lookup) with the fewest Toffolis that fit.",
-            (-1, 2**31 - 1),
+            "Upper bound on the address width k of each angle level's select-swap network, which routes "
+            "2^k rotation words. -1 lets each level pick the width with the fewest Toffolis, 0 forces a "
+            "plain lookup, and a positive value limits each level to widths at or below it. Each level "
+            "erases its load by measurement or a repeated lookup, whichever costs fewer Toffolis.",
+            (-1, 30),
         )
 
 
@@ -55,7 +56,9 @@ class QROMStatePreparation(StatePreparation):
     where each layer's angles are loaded from a QROM table.
     """
 
-    def __init__(self, rotation_bit_precision: int = 10, allocate_phase_gradient: bool = True, max_ancillas: int = -1):
+    def __init__(
+        self, rotation_bit_precision: int = 10, allocate_phase_gradient: bool = True, max_swap_address_bits: int = -1
+    ):
         """Initialize QROMStatePreparation.
 
         Args:
@@ -64,14 +67,14 @@ class QROMStatePreparation(StatePreparation):
                 Defaults to 10. Equivalent to setting the ``rotation_bit_precision``
                 entry of ``settings()``.
             allocate_phase_gradient: Allocate and initialize the phase gradient register internally. Defaults to True.
-            max_ancillas: Bound on qubits beyond the state register, phase gradient included; -1 for no bound.
+            max_swap_address_bits: Cap on each level's select-swap address width; -1 picks the fewest Toffolis.
 
         """
         super().__init__()
         self._settings = QROMStatePreparationSettings()
         self._settings.set("rotation_bit_precision", rotation_bit_precision)
         self._settings.set("allocate_phase_gradient", allocate_phase_gradient)
-        self._settings.set("max_ancillas", max_ancillas)
+        self._settings.set("max_swap_address_bits", max_swap_address_bits)
 
     def name(self) -> str:
         """Return the algorithm name."""
@@ -114,7 +117,7 @@ class QROMStatePreparation(StatePreparation):
                 "amplitudes": params.amplitudes,
                 "rotationBitPrecision": params.rotationBitPrecision,
                 "numStateQubits": params.numStateQubits,
-                "maxAncillas": params.maxAncillas,
+                "maxSwapBits": params.maxSwapBits,
             },
         )
 
@@ -153,5 +156,5 @@ class QROMStatePreparation(StatePreparation):
             amplitudes=coeffs.tolist(),
             rotationBitPrecision=int(self._settings.get("rotation_bit_precision")),
             numStateQubits=num_state_qubits,
-            maxAncillas=int(self._settings.get("max_ancillas")),
+            maxSwapBits=int(self._settings.get("max_swap_address_bits")),
         )
