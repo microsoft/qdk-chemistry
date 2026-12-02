@@ -554,7 +554,7 @@ class TestSOSSAMapper:
             loaded = [[row[:] for row in table] for table in sf_tables]
             if corrupted:
                 loaded[0][0][0] = not loaded[0][0][0]
-            returned = [
+            returned = (
                 qsharp_test_utils.SOSSAWalkTests.TestAmortizedSweepRecordsEachBatch(
                     loaded,
                     dq_tables,
@@ -569,8 +569,8 @@ class TestSOSSAMapper:
                     True,
                     [(2, 3), (2, 3)],
                 )
-                for _ in range(16)
-            ]
+                for _ in range(64 if corrupted else 16)
+            )
             assert all(returned) != corrupted
 
     def test_amortized_skew_lookup_uses_the_unpadded_box(self, qsharp_test_context, qsharp_test_utils):
