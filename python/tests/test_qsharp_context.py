@@ -58,6 +58,9 @@ _ADAPTIVE_ONLY_MODULES = (
     "SOSSAPrepare",
     "SOSSAWalk",
     "SkewTree",
+    "UnitarySynthesis",
+    "IsometrySynthesis",
+    "MPSStatePrep",
 )
 
 
