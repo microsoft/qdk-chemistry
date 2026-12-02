@@ -119,11 +119,6 @@ std::shared_ptr<BasisSet> make_atom_basis_set(size_t index,
                std::back_inserter(shells), [index](const Shell& shell) {
                  return shell.atom_index == index;
                });
-  if (shells.empty()) {
-    throw std::invalid_argument(
-        "No basis shells found for atom " + std::to_string(index) +
-        " (Z=" + std::to_string(mol->atomic_nums[0]) + ")");
-  }
 
   // Reset center and atom index for single atom basis
   for (auto& shell : shells) {

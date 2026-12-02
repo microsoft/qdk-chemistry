@@ -1937,15 +1937,15 @@ TEST_F(BasisSetTest, FactoriesRejectUnsupportedElement) {
   Eigen::MatrixXd coords(2, 3);
   coords << 0.0, 0.0, 0.0, 0.0, 0.0, 4.0;
   auto structure =
-      std::make_shared<Structure>(coords, std::vector<std::string>{"K", "C"});
+      std::make_shared<Structure>(coords, std::vector<std::string>{"Au", "C"});
 
-  EXPECT_THROW(BasisSet::from_basis_name("cc-pvdz", structure),
+  EXPECT_THROW(BasisSet::from_basis_name("sto-3g", structure),
                std::invalid_argument);
-  EXPECT_THROW(BasisSet::from_element_map({{"K", "cc-pvdz"}, {"C", "cc-pvdz"}},
+  EXPECT_THROW(BasisSet::from_element_map({{"Au", "sto-3g"}, {"C", "sto-3g"}},
                                           structure),
                std::invalid_argument);
   EXPECT_THROW(
-      BasisSet::from_index_map({{0, "cc-pvdz"}, {1, "cc-pvdz"}}, structure),
+      BasisSet::from_index_map({{0, "sto-3g"}, {1, "sto-3g"}}, structure),
       std::invalid_argument);
 }
 

@@ -632,7 +632,7 @@ TEST(AtomGuessTest, RejectsInsufficientShellsForPerAtomEcpCounts) {
 }
 
 TEST(AtomGuessTest, RejectsAtomWithZeroShells) {
-  EXPECT_TRUE(OneBodyIntegral::compute_shell_pairs({}).empty());
+  EXPECT_THROW(OneBodyIntegral::compute_shell_pairs({}), std::invalid_argument);
 
   auto mol = std::make_shared<Molecule>();
   mol->atomic_nums = {19, 6};
@@ -657,14 +657,8 @@ TEST(AtomGuessTest, RejectsAtomWithZeroShells) {
   for (auto& shell : shells) {
     shell.atom_index = 1;
   }
-  auto incomplete_basis = std::make_shared<BasisSet>(
-      mol, shells, std::vector<Shell>{}, std::vector<int>({0, 0}),
-      BasisMode::RAW, true, false);
-  incomplete_basis->name = "custom_basis_set";
-
-  int n = incomplete_basis->num_atomic_orbitals;
-  RowMajorMatrix density = RowMajorMatrix::Zero(n, n);
-  EXPECT_THROW(atom_guess(*incomplete_basis, *mol, density.data()),
+  EXPECT_THROW(BasisSet(mol, shells, std::vector<Shell>{},
+                        std::vector<int>({0, 0}), BasisMode::RAW, true, false),
                std::invalid_argument);
 }
 

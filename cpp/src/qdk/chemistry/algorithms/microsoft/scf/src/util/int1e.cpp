@@ -407,7 +407,8 @@ std::vector<std::pair<int, int>> OneBodyIntegral::compute_shell_pairs(
   QDK_LOG_TRACE_ENTERING();
   AutoTimer __timer("int1e::prepare shell pairs");
   if (shells.empty()) {
-    return {};
+    throw std::invalid_argument(
+        "Cannot compute shell pairs for an empty shell list.");
   }
   std::vector<libint2::Shell> shs;
   for (auto& sh : shells) {
