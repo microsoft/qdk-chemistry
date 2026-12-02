@@ -13,6 +13,7 @@ from .unitary_synthesis_mapper import (
     BlockSparseUnitarySynthesisMapper,
     DenseUnitarySynthesisMapper,
     DenseUnitarySynthesisMapperSettings,
+    HouseholderUnitarySynthesisMapper,
     UnitarySynthesisMapper,
     UnitarySynthesisMapperSettings,
 )
@@ -22,6 +23,7 @@ __all__ = [
     "CircuitMapperFactory",
     "DenseUnitarySynthesisMapper",
     "DenseUnitarySynthesisMapperSettings",
+    "HouseholderUnitarySynthesisMapper",
     "PSPMapper",
     "PSPMapperSettings",
     "PauliSequenceMapper",
