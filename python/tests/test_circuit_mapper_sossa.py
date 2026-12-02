@@ -524,7 +524,17 @@ class TestSOSSAMapper:
         def run(loaded_sf: list) -> bool:
             """Load the supplied batches and erase the expected tables."""
             return qsharp_test_utils.SOSSAWalkTests.TestAmortizedSweepRecordsEachBatch(
-                loaded_sf, dq_tables, sf_tables, dq_tables, [2, 1, 0], *swap_bits, num_lenders, measure, run_adjoint
+                loaded_sf,
+                dq_tables,
+                sf_tables,
+                dq_tables,
+                [2, 1, 0],
+                *swap_bits,
+                num_lenders,
+                measure,
+                run_adjoint,
+                False,
+                [],
             )
 
         assert all(run(sf_tables) for _ in range(_ROUND_TRIP_TRIALS))
@@ -532,6 +542,47 @@ class TestSOSSAMapper:
         for row in mutated[1]:
             row[0] = not row[0]
         assert not all(run(mutated) for _ in range(4 * _ROUND_TRIP_TRIALS))
+
+    @pytest.mark.parametrize("measure", [False, True])
+    @pytest.mark.parametrize("run_adjoint", [False, True])
+    def test_amortized_skew_sweep_repairs_out_of_box_phases(self, qsharp_test_utils, measure, run_adjoint):
+        """Check boxed amortized sweeps and reject a corrupted batch."""
+        rng = np.random.default_rng(19)
+        sf_tables = rng.integers(0, 2, (2, 12, 1)).astype(bool).tolist()
+        dq_tables = rng.integers(0, 2, (2, 2, 1)).astype(bool).tolist()
+        for corrupted in (False, True):
+            loaded = [[row[:] for row in table] for table in sf_tables]
+            if corrupted:
+                loaded[0][0][0] = not loaded[0][0][0]
+            returned = [
+                qsharp_test_utils.SOSSAWalkTests.TestAmortizedSweepRecordsEachBatch(
+                    loaded,
+                    dq_tables,
+                    sf_tables,
+                    dq_tables,
+                    [1, 0],
+                    0,
+                    0,
+                    0,
+                    measure,
+                    run_adjoint,
+                    True,
+                    [(2, 3), (2, 3)],
+                )
+                for _ in range(16)
+            ]
+            assert all(returned) != corrupted
+
+    def test_amortized_skew_lookup_uses_the_unpadded_box(self, qsharp_test_context, qsharp_test_utils):
+        """Check the amortized SF lookup costs one Toffoli per box node after the root."""
+        data = [[bool(i % 2)] for i in range(9 * 16)]
+        counts = [
+            qsharp_test_context.logical_counts(
+                qsharp_test_utils.SOSSAWalkTests.TestAmortizedLookupRoundResourceProbe, data, [(4, 9), (4, 9)], skew
+            )
+            for skew in (False, True)
+        ]
+        assert [count["cczCount"] + count["ccixCount"] for count in counts] == [143, 80]
 
     def test_signed_two_term_block_encoding_matches_hand_calculation(self):
         operator = factorized_hamiltonian_to_sossa_operator(create_random_factorized_hamiltonian(1, 1, 1, 1))
@@ -782,6 +833,26 @@ class TestSelectFullFidelity:
             f"the Givens chain is not the rotation U(u) of Eq. 93"
         )
 
+    @pytest.mark.parametrize("lookup_method", ["select", "skew_tree"])
+    @pytest.mark.parametrize("controlled_adder", [False, True])
+    def test_one_hot_select_without_two_body_ranks(self, qsharp_test_context, lookup_method, controlled_adder):
+        """Check one-body-only one-hot SELECT against direct rotations."""
+        angles = list(np.random.default_rng(7).uniform(0.3, 2.8, size=8))
+        data = self._select_data(
+            2,
+            5,
+            num_ranks=0,
+            lookup_method=lookup_method,
+            givens_controlled_adder=controlled_adder,
+            one_hot=True,
+        )
+        reference = self._run_select(qsharp_test_context, data, system_angles=angles)
+        for _ in range(4):
+            actual = self._run_select(qsharp_test_context, data, use_phase_gradient=True, system_angles=angles)
+            projected = actual[:: 1 << 5]
+            assert np.linalg.norm(projected) == pytest.approx(1.0, abs=1e-9)
+            assert abs(np.vdot(reference, projected)) == pytest.approx(1.0, abs=3e-2)
+
     @pytest.mark.parametrize(
         ("dims", "xo_value", "b_value", "bit_precision"),
         [
@@ -846,6 +917,8 @@ class TestSelectFullFidelity:
             ("dirty_select_swap", True, True),
             ("skew_tree", False, False),
             ("skew_tree", False, True),
+            ("skew_tree", True, False),
+            ("skew_tree", True, True),
             ("select", True, False),
             ("select", True, True),
         ],
@@ -1063,6 +1136,7 @@ class TestSelectFullFidelity:
         angles = list(np.random.default_rng(7 * N).uniform(0.3, 2.8, size=4 * N))
 
         def run(bits, xo_value=0, b_value=0, *, use_phase_gradient=True, **kwargs):
+            """Return the SELECT state without retaining discarded gradient amplitudes."""
             state = self._run_select(
                 qsharp_test_context,
                 self._select_data(N, bits, num_ranks=2, **kwargs),
@@ -1071,7 +1145,7 @@ class TestSelectFullFidelity:
                 use_phase_gradient=use_phase_gradient,
                 system_angles=angles,
             )
-            return state[:: 1 << bits] if use_phase_gradient else state
+            return state[:: 1 << bits].copy() if use_phase_gradient else state
 
         checked = 0
         for xo_value, b_value in ((0, 0), (N, 0), (N, 1)):
@@ -1116,10 +1190,11 @@ class TestSelectFullFidelity:
         kwargs: dict[str, Any] = {"num_ranks": 2, "lookup_method": lookup_method}
 
         def run(data, bits):
+            """Project the gradient into an independently owned state array."""
             state = self._run_entangled_select(
                 qsharp_test_context, data, xo_of, 3, use_phase_gradient=True, num_reference=2
             )
-            return state[:: 1 << bits]
+            return state[:: 1 << bits].copy()
 
         reference = run(self._select_data(num_orbitals, 4, **kwargs), 4)
         configs: list[dict[str, Any]] = [

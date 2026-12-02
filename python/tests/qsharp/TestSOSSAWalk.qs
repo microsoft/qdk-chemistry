@@ -22,6 +22,8 @@ namespace QDKChemistry.TestUtils.SOSSAWalkTests {
     import Std.TableLookup.Select;
     import QDKChemistry.Utils.PhaseGradient.PreparePhaseGradientState;
     import QDKChemistry.Utils.SelectSwapDirty.SelectSwapDirtyBorrowedQubits;
+    import QDKChemistry.Utils.SkewTree.SkewTreeOutputTable;
+    import QDKChemistry.Utils.SOSSAWalk.AmortizedLookupRound;
     import QDKChemistry.Utils.SOSSAWalk.AmortizedRotationWordSweep;
     import QDKChemistry.Utils.SOSSAWalk.ApplyGivensRotationWords;
     import QDKChemistry.Utils.SOSSAWalk.ComputeSpinParity;
@@ -266,6 +268,8 @@ namespace QDKChemistry.TestUtils.SOSSAWalkTests {
         numLenders : Int,
         measure : Bool,
         runAdjoint : Bool,
+        useSkewTree : Bool,
+        sfFields : (Int, Int)[],
     ) : Bool {
         let width = Length(loadedSF[0][0]);
         let numBatches = Length(loadedSF);
@@ -282,13 +286,14 @@ namespace QDKChemistry.TestUtils.SOSSAWalkTests {
         ApplyToEachCA(CNOT, Zipped(references, lenders));
         let copy = (t, word) => ApplyToEachCA(CNOT, Zipped(word, records[t * width..(t + 1) * width - 1]));
         if runAdjoint {
-            Adjoint AmortizedRotationWordSweep(loadedSF, loadedDQ, order, sfSwapBits, dqSwapBits, sfAddress, dqAddress, isSF, lenders, measure, copy);
+            Adjoint AmortizedRotationWordSweep(loadedSF, loadedDQ, order, sfSwapBits, dqSwapBits, useSkewTree, sfFields, sfAddress, dqAddress, isSF, lenders, measure, copy);
         } else {
-            AmortizedRotationWordSweep(loadedSF, loadedDQ, order, sfSwapBits, dqSwapBits, sfAddress, dqAddress, isSF, lenders, measure, copy);
+            AmortizedRotationWordSweep(loadedSF, loadedDQ, order, sfSwapBits, dqSwapBits, useSkewTree, sfFields, sfAddress, dqAddress, isSF, lenders, measure, copy);
         }
         for t in 0..numBatches - 1 {
             let record = records[t * width..(t + 1) * width - 1];
-            Controlled Select([isSF], (expectedSF[t], sfAddress, record));
+            let sfExpected = if useSkewTree { SkewTreeOutputTable(expectedSF[t], sfFields, Length(sfAddress)) } else { expectedSF[t] };
+            Controlled Select([isSF], (sfExpected, sfAddress, record));
             within { X(isSF); } apply {
                 Controlled Select([isSF], (expectedDQ[t], dqAddress, record));
             }
@@ -299,6 +304,15 @@ namespace QDKChemistry.TestUtils.SOSSAWalkTests {
         let results = MeasureEachZ(conjugated + lenders + records);
         ResetAll(conjugated + lenders + records);
         All(result -> result == Zero, results)
+    }
+
+    /// Counts a single amortized lookup round with or without box-restricted skew routing.
+    operation TestAmortizedLookupRoundResourceProbe(data : Bool[][], fields : (Int, Int)[], useSkewTree : Bool) : Unit {
+        use control = Qubit();
+        use address = Qubit[AddressQubits(Length(data))];
+        use output = Qubit[Length(data[0])];
+        AmortizedLookupRound(data, 0, useSkewTree, fields, address, control, [], output);
+        ResetAll(output);
     }
 
     /// Applies SELECT to unequal superpositions of every valid (x_o, b) and both spins, with the system Choi-entangled to a reference.

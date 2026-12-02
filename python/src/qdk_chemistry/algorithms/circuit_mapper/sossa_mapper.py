@@ -94,7 +94,7 @@ def _sossa_mapper_setting_defaults() -> tuple[tuple[Any, ...], ...]:
             "lookup_method",
             "string",
             "select_swap",
-            "Lookup method for Givens and inner alias-sampling tables.",
+            "Lookup method; skew_tree applies to eligible Givens loads, with clean select-swap for inner tables.",
             ["select", "select_swap", "dirty_select_swap", "skew_tree"],
         ),
         (

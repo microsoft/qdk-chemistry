@@ -330,15 +330,19 @@ namespace QDKChemistry.Utils.SOSSAWalk {
             let dqData = MappedOverRange(xo -> oneHotRow(params.oneHotDQIndex[xo], false), 0..N - 1);
             let rSlots = 1 <<< Length(rBits);
             let bSlots = 1 <<< bBits;
-            let sfData = MappedOverRange(
-                idx -> {
-                    let b = if rankFirst { idx / rSlots } else { idx % bSlots };
-                    let r = if rankFirst { idx % rSlots } else { idx / bSlots };
-                    let angleIdx = b * R + r;
-                    oneHotRow(if r < R and angleIdx < Length(params.oneHotSFIndex) { params.oneHotSFIndex[angleIdx] } else { -1 }, b == params.numBases)
-                },
-                0..(if rankFirst { numBp1 * rSlots } else { R * bSlots }) - 1
-            );
+            let sfData = if R == 0 {
+                [oneHotRow(-1, false)]
+            } else {
+                MappedOverRange(
+                    idx -> {
+                        let b = if rankFirst { idx / rSlots } else { idx % bSlots };
+                        let r = if rankFirst { idx % rSlots } else { idx / bSlots };
+                        let angleIdx = b * R + r;
+                        oneHotRow(if r < R and angleIdx < Length(params.oneHotSFIndex) { params.oneHotSFIndex[angleIdx] } else { -1 }, b == params.numBases)
+                    },
+                    0..(if rankFirst { numBp1 * rSlots } else { R * bSlots }) - 1
+                )
+            };
             use oneHot = Qubit[numSlots + numSelect + numFlags];
             within {
                 ControlledSelectWithUnlookup(sfData, dqData, 0, 0, params.useSkewTree, sfFields, sfAddress, dqAddress, isSF, [], oneHot);
@@ -439,6 +443,8 @@ namespace QDKChemistry.Utils.SOSSAWalk {
                     MappedOverRange(i -> numBatches - 1 - i, 0..numBatches - 1),
                     sfSwapBits,
                     dqSwapBits,
+                    params.useSkewTree,
+                    sfFields,
                     sfAddress,
                     dqAddress,
                     isSF,
@@ -674,12 +680,16 @@ namespace QDKChemistry.Utils.SOSSAWalk {
     internal operation AmortizedLookupRound(
         data : Bool[][],
         numSwapBits : Int,
+        useSkewTree : Bool,
+        fields : (Int, Int)[],
         address : Qubit[],
         control : Qubit,
         dirty : Qubit[],
         output : Qubit[],
     ) : Unit {
-        if numSwapBits == 0 {
+        if numSwapBits == 0 and useSkewTree {
+            Controlled SkewTreeLookup([control], (data, fields, address, output));
+        } elif numSwapBits == 0 {
             Controlled Select([control], (data, address, output));
         } else {
             let m = Length(output);
@@ -713,6 +723,8 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         order : Int[],
         sfSwapBits : Int,
         dqSwapBits : Int,
+        useSkewTree : Bool,
+        sfFields : (Int, Int)[],
         sfAddress : Qubit[],
         dqAddress : Qubit[],
         isSF : Qubit,
@@ -721,10 +733,10 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         visit : ((Int, Qubit[]) => Unit is Adj),
     ) : Unit is Adj {
         body (...) {
-            AmortizedRotationWordSweepImpl(sfTables, dqTables, order, sfSwapBits, dqSwapBits, sfAddress, dqAddress, isSF, lenders, measure, visit, false);
+            AmortizedRotationWordSweepImpl(sfTables, dqTables, order, sfSwapBits, dqSwapBits, useSkewTree, sfFields, sfAddress, dqAddress, isSF, lenders, measure, visit, false);
         }
         adjoint (...) {
-            AmortizedRotationWordSweepImpl(sfTables, dqTables, Reversed(order), sfSwapBits, dqSwapBits, sfAddress, dqAddress, isSF, lenders, measure, visit, true);
+            AmortizedRotationWordSweepImpl(sfTables, dqTables, Reversed(order), sfSwapBits, dqSwapBits, useSkewTree, sfFields, sfAddress, dqAddress, isSF, lenders, measure, visit, true);
         }
     }
 
@@ -734,6 +746,8 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         order : Int[],
         sfSwapBits : Int,
         dqSwapBits : Int,
+        useSkewTree : Bool,
+        sfFields : (Int, Int)[],
         sfAddress : Qubit[],
         dqAddress : Qubit[],
         isSF : Qubit,
@@ -750,9 +764,9 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         use word = Qubit[Length(sfTables[0][0])];
         mutable measured : Bool[] = [];
         for step in 0..lastStep {
-            AmortizedLookupRound(sfRounds[step], sfSwapBits, sfAddress, isSF, lenders, word);
+            AmortizedLookupRound(sfRounds[step], sfSwapBits, useSkewTree, sfFields, sfAddress, isSF, lenders, word);
             within { X(isSF); } apply {
-                AmortizedLookupRound(dqRounds[step], dqSwapBits, dqAddress, isSF, lenders, word);
+                AmortizedLookupRound(dqRounds[step], dqSwapBits, useSkewTree, [], dqAddress, isSF, lenders, word);
             }
             if step < numBatches {
                 if adjointVisit { Adjoint visit(order[step], word); } else { visit(order[step], word); }
@@ -766,8 +780,7 @@ namespace QDKChemistry.Utils.SOSSAWalk {
             // Each round's X outcomes leave a parity against the word it held; one fixup per branch repairs them all.
             let sfAll = MappedOverRange(i -> Flattened(MappedOverRange(step -> sfRounds[step][i], 0..lastStep)), 0..Length(sfTables[0]) - 1);
             let dqAll = MappedOverRange(i -> Flattened(MappedOverRange(step -> dqRounds[step][i], 0..lastStep)), 0..Length(dqTables[0]) - 1);
-            ApplyBranchPhaseFixup(measured, sfAll, true, [isSF] + sfAddress);
-            ApplyBranchPhaseFixup(measured, dqAll, false, [isSF] + dqAddress);
+            ApplyRotationWordFixup(measured, sfAll, dqAll, sfSwapBits, dqSwapBits, useSkewTree, sfFields, sfAddress, dqAddress, isSF);
         }
     }
 

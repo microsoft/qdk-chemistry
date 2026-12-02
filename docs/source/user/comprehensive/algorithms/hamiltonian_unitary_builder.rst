@@ -813,6 +813,9 @@ These settings apply to both ``circuit_mapper`` / ``sossa`` and
      - str
      - ``["per_batch", "per_word", "amortized", "amortized_measured"]``. Default: ``"per_batch"``.
 
+``"skew_tree"`` applies to eligible Givens-angle loads; inner alias tables retain clean select-swap routing.
+Outer PREPARE uses its own settings.
+
 ``coefficient_bit_precision`` and ``rotation_bit_precision`` control
 different approximations and do not define a total energy-error budget.
 The mapper applies ``coefficient_bit_precision`` to both outer and inner
