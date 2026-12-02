@@ -65,10 +65,17 @@ get_basis_for_nuclear_charge(const double nuclear_charge,
   auto nuclear_charge_string = std::to_string(static_cast<int>(nuclear_charge));
 
   // get element specific data
-  auto element_data = data["elements"][nuclear_charge_string];
+  if (!data.contains("elements") ||
+      !data["elements"].contains(nuclear_charge_string)) {
+    return {shells, ecp_shells, num_ecp_elecs};
+  }
+  const auto& element_data = data["elements"].at(nuclear_charge_string);
+  if (!element_data.contains("electron_shells")) {
+    return {shells, ecp_shells, num_ecp_elecs};
+  }
 
   // iterate over electron shells
-  for (const auto& shell : element_data["electron_shells"]) {
+  for (const auto& shell : element_data.at("electron_shells")) {
     for (size_t i = 0; i < shell["coefficients"].size(); i++) {
       size_t am_size = shell["angular_momentum"].size();
       size_t momentum = shell["angular_momentum"][am_size > 1 ? i : 0];

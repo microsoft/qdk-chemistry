@@ -1881,8 +1881,8 @@ TEST_F(BasisSetTest, FromElementMapInvalidECP) {
 TEST_F(BasisSetTest, FromIndexMapInvalidECP) {
   auto structure = testing::create_agh_structure();
   std::map<size_t, std::string> index_map;
-  index_map[0] = "cc-pvdz";
-  index_map[1] = "def2-svp";
+  index_map[0] = "def2-svp";
+  index_map[1] = "cc-pvdz";
   EXPECT_NO_THROW(BasisSet::from_index_map(index_map, structure));
 }
 
@@ -1931,6 +1931,22 @@ TEST_F(BasisSetTest, FromIndexMapInvalidBasisSet) {
   index_map[2] = "sto-3g";
   EXPECT_THROW(BasisSet::from_index_map(index_map, structure),
                std::invalid_argument);
+}
+
+TEST_F(BasisSetTest, FactoriesRejectUnsupportedElement) {
+  Eigen::MatrixXd coords(2, 3);
+  coords << 0.0, 0.0, 0.0, 0.0, 0.0, 4.0;
+  auto structure =
+      std::make_shared<Structure>(coords, std::vector<std::string>{"K", "C"});
+
+  EXPECT_THROW(BasisSet::from_basis_name("cc-pvdz", structure),
+               std::invalid_argument);
+  EXPECT_THROW(BasisSet::from_element_map({{"K", "cc-pvdz"}, {"C", "cc-pvdz"}},
+                                          structure),
+               std::invalid_argument);
+  EXPECT_THROW(
+      BasisSet::from_index_map({{0, "cc-pvdz"}, {1, "cc-pvdz"}}, structure),
+      std::invalid_argument);
 }
 
 // Test basis set name normalization for filesystem safety
