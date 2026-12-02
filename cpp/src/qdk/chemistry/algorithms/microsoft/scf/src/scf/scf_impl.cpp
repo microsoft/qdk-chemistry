@@ -670,14 +670,7 @@ void SCFImpl::iterate_() {
     C_spin.block(0, offset, num_atomic_orbitals_, block_size) = rotated;
   };
 
-  struct CanonicalCheck {
-    bool is_aufbau = true;
-    double max_coupling = 0.0;
-  };
-
-  const auto pseudo_canonicalize_orbitals = [&]() -> CanonicalCheck {
-    CanonicalCheck status;
-    constexpr double gap_threshold = 1e-4;
+  const auto pseudo_canonicalize_orbitals = [&]() {
     if (ctx_.cfg->scf_orbital_type == SCFOrbitalType::RestrictedOpenShell) {
       Eigen::Map<RowMajorMatrix> C_spin(C_.data(), num_atomic_orbitals_,
                                         num_molecular_orbitals_);
@@ -695,35 +688,6 @@ void SCFImpl::iterate_() {
       diagonalize_mo_block(F_mo, C_spin, eval_row, 0, n_closed);
       diagonalize_mo_block(F_mo, C_spin, eval_row, n_closed, n_open);
       diagonalize_mo_block(F_mo, C_spin, eval_row, nelec_[0], n_virtual);
-      if (n_closed > 0 && n_open > 0) {
-        status.is_aufbau =
-            status.is_aufbau &&
-            (eval_row[n_closed] - eval_row[n_closed - 1] > gap_threshold);
-        RowMajorMatrix F_dn_mo = C_spin.transpose() * F_dn * C_spin;
-        status.max_coupling = std::max(
-            status.max_coupling,
-            F_dn_mo.block(0, n_closed, n_closed, n_open).cwiseAbs().maxCoeff());
-      }
-      if (n_open > 0 && n_virtual > 0) {
-        status.is_aufbau =
-            status.is_aufbau &&
-            (eval_row[nelec_[0]] - eval_row[nelec_[0] - 1] > gap_threshold);
-        RowMajorMatrix F_up_mo = C_spin.transpose() * F_up * C_spin;
-        status.max_coupling =
-            std::max(status.max_coupling,
-                     F_up_mo.block(n_closed, nelec_[0], n_open, n_virtual)
-                         .cwiseAbs()
-                         .maxCoeff());
-      }
-      if (n_closed > 0 && n_virtual > 0) {
-        status.is_aufbau =
-            status.is_aufbau &&
-            (eval_row[nelec_[0]] - eval_row[n_closed - 1] > gap_threshold);
-        status.max_coupling = std::max(
-            status.max_coupling, F_mo.block(0, nelec_[0], n_closed, n_virtual)
-                                     .cwiseAbs()
-                                     .maxCoeff());
-      }
     } else {
       for (int i = 0; i < num_orbital_spin_blocks_; ++i) {
         Eigen::Map<RowMajorMatrix> C_spin(
@@ -739,17 +703,8 @@ void SCFImpl::iterate_() {
         const int n_virtual = num_molecular_orbitals_ - n_occ;
         diagonalize_mo_block(F_mo, C_spin, eval_row, 0, n_occ);
         diagonalize_mo_block(F_mo, C_spin, eval_row, n_occ, n_virtual);
-        if (n_occ > 0 && n_virtual > 0) {
-          status.is_aufbau =
-              status.is_aufbau &&
-              (eval_row[n_occ] - eval_row[n_occ - 1] > gap_threshold);
-          status.max_coupling = std::max(
-              status.max_coupling,
-              F_mo.block(0, n_occ, n_occ, n_virtual).cwiseAbs().maxCoeff());
-        }
       }
     }
-    return status;
   };
 
   // Re-evaluate Fock and energy whenever the final iteration updated P_.
@@ -775,21 +730,15 @@ void SCFImpl::iterate_() {
     rebuild_fock_and_energy();
   }
 
-  // Update eigenvalues for GDM as GDM never updates eigenvalues_.
+  // Populate eigenvalues for GDM/DIIS_GDM via occupation-preserving
+  // pseudo-canonicalization, keeping the converged density and energy intact.
+  // If C_ was never populated (e.g. pure GDM with zero virtual orbitals), fall
+  // back to a full eigensolve and rebuild Fock/energy for that density.
   if (ctx_.cfg->scf_algorithm.method == SCFAlgorithmName::GDM ||
       ctx_.cfg->scf_algorithm.method == SCFAlgorithmName::DIIS_GDM) {
-    int8_t run_full_canonicalization = 0;
+    int8_t uninitialized_orbitals = 0;
     if (cfg->mpi.world_rank == 0) {
-      const bool uninitialized_orbitals = C_.isZero();
-      const CanonicalCheck status = uninitialized_orbitals
-                                        ? CanonicalCheck{}
-                                        : pseudo_canonicalize_orbitals();
-      // Fall back to a full eigensolve if C_ was never populated (e.g. pure GDM
-      // with zero virtual orbitals), or on gapped Aufbau states with residual
-      // occ-virt coupling; non-Aufbau or degenerate GDM minima keep their
-      // pseudo-canonical subspace intact.
-      if (uninitialized_orbitals ||
-          (status.is_aufbau && status.max_coupling > 1e-8)) {
+      if (C_.isZero()) {
         if (ctx_.cfg->scf_orbital_type == SCFOrbitalType::RestrictedOpenShell) {
           const auto rohf_convergence_matrices =
               scf_algorithm_->build_rohf_convergence_matrices(*this);
@@ -807,15 +756,16 @@ void SCFImpl::iterate_() {
         scf_algorithm_->update_density_matrix(
             P_, C_, ctx_.cfg->scf_orbital_type == SCFOrbitalType::Unrestricted,
             nelec_[0], nelec_[1]);
-        run_full_canonicalization = 1;
+        uninitialized_orbitals = 1;
+      } else {
+        pseudo_canonicalize_orbitals();
       }
     }
 #ifdef QDK_CHEMISTRY_ENABLE_MPI
-    TIMEIT(
-        MPI_Bcast(&run_full_canonicalization, 1, MPI_INT8_T, 0, MPI_COMM_WORLD),
-        "MPI_Bcast(run_full_canonicalization)");
+    TIMEIT(MPI_Bcast(&uninitialized_orbitals, 1, MPI_INT8_T, 0, MPI_COMM_WORLD),
+           "MPI_Bcast(uninitialized_orbitals)");
 #endif
-    if (run_full_canonicalization) {
+    if (uninitialized_orbitals) {
       rebuild_fock_and_energy();
     }
   }
