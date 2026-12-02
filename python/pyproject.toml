@@ -2,7 +2,7 @@
 build-backend = "scikit_build_core.build"
 requires = [
   "scikit-build-core>=1.0",
-  "pybind11>=2.13.6",
+  "nanobind>=3.1.0",
   "numpy>=2.0.0,<2.4.0",
 ]
 
@@ -38,8 +38,9 @@ dependencies = [
   "matplotlib>=3.10.0",
   "argcomplete>=3.0.0",
   "ruamel-yaml>=0.18.10",
-  "qdk[jupyter]>=1.33.1",
-  "pybind11-stubgen>=2.5.1",
+  "qdk[jupyter]>=1.34.0",
+  "nanobind>=3.1.0",
+  "nanobind-backend>=1.0",
   "h5py>=3.0.0",
 ]
 description = "Quantum Development Kit - Chemistry Library"
@@ -78,6 +79,7 @@ dev = [
   "pre-commit",
   "pytest",
   "pytest-env",
+  "pytest-timeout",
   "ruff"
 ]
 docs = [
@@ -95,7 +97,7 @@ docs = [
 jupyter = [
   "ipykernel>=6.0",
   "pandas>=2.0.0",
-  "qdk[jupyter]>=1.33.1",
+  "qdk[jupyter]>=1.34.0",
 ]
 mcp = [
   "mcp>=2,<3"
@@ -122,7 +124,7 @@ qiskit-extras = [
   "requests>=2.33.0"
 ]
 qre = [
-  "qdk[qre,jupyter]>=1.33.1"
+  "qdk[qre,jupyter]>=1.34.0"
 ]
 test = [
   "qdk-chemistry[azure-quantum,coverage,discovery,jupyter,networkx-extras,openfermion-extras,plugins,qiskit-extras,qre]",
@@ -132,6 +134,7 @@ test = [
   # pennylane also requires rustworkx (see qiskit-extras); the sample test skips when it is absent.
   "pennylane; sys_platform != 'win32' or platform_machine != 'ARM64'",
   "pytest-env",
+  "pytest-timeout",
   "pytest-xdist",
   # rdkit publishes no win-arm64 wheels; the sample test skips when it is absent.
   "rdkit; sys_platform != 'win32' or platform_machine != 'ARM64'",
@@ -308,6 +311,8 @@ CMAKE_BUILD_PARALLEL_LEVEL = "4"
 packages = ["src/qdk_chemistry"]
 install-dir = "qdk_chemistry"
 exclude = ["**/.no-stubgen"]
+# Split-mode frontend; pip selects the interpreter-specific backend.
+py-api = "cp311"
 
 [tool.scikit-build.cmake.define]
 BUILD_SHARED_LIBS = "OFF"

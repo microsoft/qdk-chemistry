@@ -1189,6 +1189,25 @@ TEST_F(HamiltonianTest, CholeskyContainerJSONSerialization) {
   EXPECT_DOUBLE_EQ(h_loaded->get_core_energy(), 1.5);
 }
 
+TEST_F(HamiltonianTest, JSONRoundTripWithoutInactiveFock) {
+  // Inactive orbitals do not require an inactive Fock matrix, as in HDF5.
+  auto frozen_core =
+      std::make_shared<ModelOrbitals>(testing::restricted_index_set(3, {1, 2}),
+                                      testing::restricted_index_set(3, {0}));
+  Hamiltonian four_center(
+      std::make_unique<CanonicalFourCenterHamiltonianContainer>(
+          one_body, two_body, frozen_core, core_energy, inactive_fock));
+  Hamiltonian cholesky(std::make_unique<CholeskyHamiltonianContainer>(
+      one_body, Eigen::MatrixXd::Random(4, 3), frozen_core, core_energy,
+      inactive_fock));
+  for (const auto* hamiltonian : {&four_center, &cholesky}) {
+    auto restored = Hamiltonian::from_json(hamiltonian->to_json());
+    EXPECT_TRUE(restored->get_orbitals()->has_inactive_space());
+    EXPECT_FALSE(restored->has_inactive_fock_matrix());
+    EXPECT_DOUBLE_EQ(restored->get_core_energy(), core_energy);
+  }
+}
+
 TEST_F(HamiltonianTest, CholeskyContainerHDF5Serialization) {
   // Create test data
   Eigen::MatrixXd one_body = Eigen::MatrixXd::Identity(2, 2);
@@ -2154,6 +2173,28 @@ TEST_F(HamiltonianTest, FCIDUMPRejectsFourFoldTwoBodySymmetry) {
   std::stringstream buffer;
   buffer << file.rdbuf();
   EXPECT_EQ(buffer.str(), "existing content");
+}
+
+TEST_F(HamiltonianTest, FCIDUMPRejectsFourFoldCholeskyFactors) {
+  // A pair-symmetric and a pair-antisymmetric factor give integrals with
+  // 4-fold but not 8-fold symmetry. Rows are the pairs 00, 01, 10, 11.
+  Eigen::MatrixXd factors(4, 2);
+  factors.col(0) << 1.0, 0.25, 0.25, 0.5;
+  factors.col(1) << 0.0, 0.4, -0.4, 0.0;
+  Hamiltonian h(std::make_unique<CholeskyHamiltonianContainer>(
+      one_body, factors,
+      std::make_shared<ModelOrbitals>(2, model_spin_symmetry(true)),
+      core_energy, inactive_fock));
+
+  const std::string filename = "test.cholesky.hamiltonian.fcidump";
+  std::filesystem::remove(filename);
+  try {
+    h.to_fcidump_file(filename, 1, 1);
+    FAIL() << "Expected four-fold-symmetric FCIDUMP export to be rejected";
+  } catch (const std::runtime_error& error) {
+    EXPECT_NE(std::string(error.what()).find("8-fold"), std::string::npos);
+  }
+  EXPECT_FALSE(std::filesystem::exists(filename));
 }
 
 TEST_F(HamiltonianTest, SparseContainerFCIDUMPRequiresEightfoldClasses) {

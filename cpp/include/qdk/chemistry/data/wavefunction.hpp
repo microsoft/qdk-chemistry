@@ -786,7 +786,7 @@ class WavefunctionContainer {
    * @return True if orbitals are restricted and the spin multiplicity is
    * singlet
    */
-  bool _is_restricted_closed_shell() const;
+  virtual bool _is_restricted_closed_shell() const;
 
   /**
    * @brief Build a symmetry-blocked particle count from per-spin counts.
@@ -856,6 +856,27 @@ class WavefunctionContainer {
   void _clear_rdms() const;
 
   /**
+   * @brief Serialize stored RDMs without computing missing ones.
+   * @param j Container JSON receiving an optional "rdms" member.
+   */
+  void _serialize_rdms_to_json(nlohmann::json& j) const;
+  /**
+   * @brief Replace RDM storage from a container JSON payload.
+   * @param j Container JSON with an optional "rdms" member.
+   */
+  void _deserialize_rdms_from_json(const nlohmann::json& j);
+  /**
+   * @brief Write stored RDMs to an optional "rdms" HDF5 subgroup.
+   * @param group Container group receiving the RDM payload.
+   */
+  void _serialize_rdms_to_hdf5(H5::Group& group) const;
+  /**
+   * @brief Replace RDM storage from an optional "rdms" HDF5 subgroup.
+   * @param group Container group containing the RDM payload.
+   */
+  void _deserialize_rdms_from_hdf5(H5::Group& group);
+
+  /**
    * @brief Serialize single-orbital entropies and mutual information to JSON
    * @param j JSON object to add entropy data to
    */
@@ -908,6 +929,13 @@ class Wavefunction : public DataClass,
    * @param container Wavefunction container implementation.
    */
   Wavefunction(std::unique_ptr<WavefunctionContainer> container);
+
+  /**
+   * @brief Share an immutable container with another owner (e.g. Python).
+   */
+  template <typename Container>
+  explicit Wavefunction(std::shared_ptr<Container> container)
+      : _container(std::move(container)) {}
 
   ~Wavefunction() = default;
 
@@ -1478,7 +1506,7 @@ class Wavefunction : public DataClass,
   void hash_update(qdk::chemistry::utils::HashContext& ctx) const override;
 
   /// Container holding the wavefunction implementation
-  std::unique_ptr<const WavefunctionContainer> _container;
+  std::shared_ptr<const WavefunctionContainer> _container;
 
   /// Serialization version
   static constexpr const char* SERIALIZATION_VERSION = "0.2.0";
