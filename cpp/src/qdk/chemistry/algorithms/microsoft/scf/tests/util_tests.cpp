@@ -631,7 +631,12 @@ TEST(AtomGuessTest, RejectsInsufficientShellsForPerAtomEcpCounts) {
                std::runtime_error);
 }
 
+// Empty shell lists and per-atom missing shells must be rejected at
+// construction time: libint2::Engine segfaults when compute_shell_pairs
+// receives an empty basis (max_l == -1), and native SCF guesses (ASAHF/SOAD)
+// assume every atom in mol->n_atoms has at least one basis shell.
 TEST(AtomGuessTest, RejectsAtomWithZeroShells) {
+  // Guard directly against calling libint2::Engine on an empty shell list.
   EXPECT_THROW(OneBodyIntegral::compute_shell_pairs({}), std::invalid_argument);
 
   auto mol = std::make_shared<Molecule>();
@@ -644,6 +649,7 @@ TEST(AtomGuessTest, RejectsAtomWithZeroShells) {
   mol->multiplicity = 1;
   mol->coords = {{{0.0, 0.0, 0.0}}, {{0.0, 0.0, 4.0}}};
 
+  // Build shells only for atom 1 (C), leaving atom 0 (K) with zero shells.
   auto c_mol = std::make_shared<Molecule>();
   c_mol->atomic_nums = {6};
   c_mol->n_atoms = 1;
@@ -657,6 +663,8 @@ TEST(AtomGuessTest, RejectsAtomWithZeroShells) {
   for (auto& shell : shells) {
     shell.atom_index = 1;
   }
+  // BasisSet construction must reject the uncovered K atom instead of allowing
+  // an incomplete basis into SCF/initial-guess routines.
   EXPECT_THROW(BasisSet(mol, shells, std::vector<Shell>{},
                         std::vector<int>({0, 0}), BasisMode::RAW, true, false),
                std::invalid_argument);

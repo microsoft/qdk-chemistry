@@ -1933,6 +1933,10 @@ TEST_F(BasisSetTest, FromIndexMapInvalidBasisSet) {
                std::invalid_argument);
 }
 
+// STO-3G only defines elements through Xe (Z=54), so Au (Z=79) has no entry in
+// the archive. Putting Au before a supported atom (C) verifies that all three
+// factories reject the missing element instead of silently emitting zero shells
+// for atom 0 while still reporting two atoms in the resulting BasisSet.
 TEST_F(BasisSetTest, FactoriesRejectUnsupportedElement) {
   Eigen::MatrixXd coords(2, 3);
   coords << 0.0, 0.0, 0.0, 0.0, 0.0, 4.0;
