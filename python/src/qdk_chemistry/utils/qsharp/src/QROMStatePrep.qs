@@ -12,12 +12,15 @@
 ///   - Shende, Bullock, Markov, IEEE TCAD 25(6) 1000 (2006), doi:10.1109/TCAD.2005.855930
 namespace QDKChemistry.Utils.QROMStatePrep {
 
-    import Std.Arrays.Any;
+    import Std.Arrays.Chunks;
+    import Std.Arrays.Partitioned;
     import Std.Arrays.Reversed;
     import Std.Canon.ApplyPauliFromBitString;
     import Std.Convert.IntAsBoolArray;
     import Std.Convert.IntAsDouble;
     import Std.Math.ArcCos;
+    import Std.Math.ArcTan2;
+    import Std.Math.MaxI;
     import Std.Math.MinD;
     import Std.Math.MinI;
     import Std.Math.PI;
@@ -25,7 +28,9 @@ namespace QDKChemistry.Utils.QROMStatePrep {
     import Std.Math.Sqrt;
     import QDKChemistry.Utils.PhaseGradient.PreparePhaseGradientState;
     import QDKChemistry.Utils.PhaseGradient.RyViaPhaseGradient;
+    import QDKChemistry.Utils.SelectSwap.CreatePaddedData;
     import QDKChemistry.Utils.SelectSwap.SelectSwap;
+    import QDKChemistry.Utils.SelectSwap.SwapDataOutputs;
     import Std.TableLookup.Select;
 
     /// Parameters for QROM-based state preparation.
@@ -36,6 +41,48 @@ namespace QDKChemistry.Utils.QROMStatePrep {
         rotationBitPrecision : Int,
         /// Number of qubits for the state register: ⌈log₂ L⌉.
         numStateQubits : Int,
+        /// Bound on qubits beyond the state register, phase gradient included; -1 keeps the unbounded loader.
+        maxAncillas : Int,
+    }
+
+    /// (Toffolis, ancillas beyond the state register) of one bounded SBM level with 2^n angles, load and erase.
+    internal function BoundedLevelCost(n : Int, numSwapBits : Int, bRot : Int, measured : Bool) : (Int, Int) {
+        let s = n - numSwapBits;
+        let lookup = (1 <<< s) - 2;
+        let swaps = 2 * ((1 <<< numSwapBits) - 1) * bRot;
+        let unlookup = (1 <<< ((s + 1) / 2)) + (1 <<< (s / 2)) - (s + 2);
+        let words = bRot * (1 <<< numSwapBits);
+        let toffolis = lookup + swaps + (measured ? unlookup | lookup);
+        let ancillas = words + bRot + (measured ? MaxI(s - 1, unlookup) | s - 1);
+        (toffolis, MaxI(ancillas, words + 2 * bRot))
+    }
+
+    /// Swap width and erasure mode with the fewest Toffolis whose ancillas fit `maxAncillas`, else the leanest.
+    internal function BoundedLevelLoader(n : Int, bRot : Int, maxAncillas : Int) : (Int, Bool) {
+        mutable best = (0, false);
+        mutable bestCost = BoundedLevelCost(n, 0, bRot, false);
+        for numSwapBits in 0..n - 1 {
+            for measured in [false, true] {
+                let (toffolis, ancillas) = BoundedLevelCost(n, numSwapBits, bRot, measured);
+                let (bestToffolis, bestAncillas) = bestCost;
+                let fits = ancillas <= maxAncillas;
+                let bestFits = bestAncillas <= maxAncillas;
+                let cheaper = toffolis < bestToffolis or (toffolis == bestToffolis and ancillas < bestAncillas);
+                if (fits and (not bestFits or cheaper)) or (not fits and not bestFits and ancillas < bestAncillas) {
+                    set best = (numSwapBits, measured);
+                    set bestCost = (toffolis, ancillas);
+                }
+            }
+        }
+        best
+    }
+
+    /// XORs `data[address]` into `target`; its adjoint repeats the lookup instead of erasing by measurement.
+    internal operation ReloadedSelect(data : Bool[][], address : Qubit[], target : Qubit[]) : Unit is Adj {
+        body (...) {
+            Select(data, address, target);
+        }
+        adjoint self;
     }
 
     /// Compute the SBM rotation angles as quantized integers in a binary heap.
@@ -86,14 +133,18 @@ namespace QDKChemistry.Utils.QROMStatePrep {
                 let pLeft = tree[2 * node];
 
                 mutable angle = 0.0;
-                if pTotal > 0.0 {
+                if level == nQubits - 1 {
+                    // Last level: the signed leaves give θ over the full circle, so signs need no fix-up.
+                    let leaf = 2 * node - nCoeffs;
+                    set angle = ArcTan2(coeffs[leaf + 1], coeffs[leaf]);
+                } elif pTotal > 0.0 {
                     let cosVal = MinD(1.0, Sqrt(pLeft / pTotal));
                     set angle = ArcCos(cosVal);
                 }
 
-                // Quantize: x = 2^b · θ / (2π), so Ry(4π·x/2^b) = Ry(2θ).
-                let xInt = Round(scale * angle / (2.0 * PI())) % (1 <<< bRot);
-                set angles w/= node <- xInt;
+                // Quantize: x = 2^b · θ / (2π), so Ry(4π·x/2^b) = Ry(2θ); Ry has period 4π, so wrap into [0, 2^b).
+                let xInt = Round(scale * angle / (2.0 * PI()));
+                set angles w/= node <- ((xInt % (1 <<< bRot)) + (1 <<< bRot)) % (1 <<< bRot);
             }
         }
 
@@ -114,23 +165,6 @@ namespace QDKChemistry.Utils.QROMStatePrep {
         return data;
     }
 
-    /// Computes the sign correction table for real-valued state preparation.
-    internal function ComputeSignBits(
-        coefficients : Double[],
-        nQubits : Int,
-    ) : Bool[][] {
-        let nCoeffs = 1 <<< nQubits;
-        mutable signTable : Bool[][] = [];
-        for i in 0..nCoeffs - 1 {
-            if i < Length(coefficients) {
-                set signTable += [[coefficients[i] < 0.0]];
-            } else {
-                set signTable += [[false]];
-            }
-        }
-        return signTable;
-    }
-
     /// QROM state preparation using SBM decomposition.
     ///
     /// Prepares: |0⟩^n → Σ_j c_j |j⟩ using n layers of multiplexed Ry rotations.
@@ -147,6 +181,10 @@ namespace QDKChemistry.Utils.QROMStatePrep {
     /// State register (n qubits), initialized to |0...0⟩.
     /// ## phaseGradient
     /// Phase gradient ancilla (bRot qubits), pre-initialized.
+    ///
+    /// With `maxAncillas >= 0` each level instead swaps the selected word to the front of its own
+    /// scratch, rotates from there, and erases it by measurement or by repeating the lookup, choosing
+    /// the swap width and erasure with the fewest Toffolis that fit the bound.
     operation QROMStatePrepare(
         params : QROMStatePrepParams,
         target : Qubit[],
@@ -154,49 +192,57 @@ namespace QDKChemistry.Utils.QROMStatePrep {
     ) : Unit is Adj + Ctl {
         let n = params.numStateQubits;
         let bRot = params.rotationBitPrecision;
-        use angleReg = Qubit[bRot];
         let angleTree = ComputeSBMAngles(params.amplitudes, n, bRot);
 
         // SBM fixes the most significant bit first, so walk the LE register in reverse.
         let msbFirst = Reversed(target);
 
-        for level in 0..n - 1 {
-            let targetQubit = msbFirst[level];
-
-            if level == 0 {
-                // Root level: single unconditional rotation Ry(2θ_root).
-                let angleBits = IntAsBoolArray(angleTree[1], bRot);
+        if params.maxAncillas >= 0 {
+            for level in 0..n - 1 {
+                let (numSwapBits, measured) = BoundedLevelLoader(level, bRot, params.maxAncillas);
+                let numSelectBits = level - numSwapBits;
+                let data = ComputeQROMData(angleTree, 1 <<< level, 1 <<< level, bRot);
+                let table = CreatePaddedData(data, level, bRot, numSelectBits);
+                let address = Partitioned([numSelectBits], Reversed(msbFirst[0..level - 1]));
+                use scratch = Qubit[bRot * (1 <<< numSwapBits)];
+                let words = Chunks(bRot, scratch);
                 within {
-                    ApplyPauliFromBitString(PauliX, true, angleBits, angleReg);
+                    if measured {
+                        Select(table, address[0], scratch);
+                    } else {
+                        ReloadedSelect(table, address[0], scratch);
+                    }
+                    SwapDataOutputs(address[1], words);
                 } apply {
-                    RyViaPhaseGradient(targetQubit, angleReg, phaseGradient);
-                }
-            } else {
-                // Address = the already-fixed high bits, reversed back into LE for Select.
-                let address = Reversed(msbFirst[0..level - 1]);
-
-                let startIdx = 1 <<< level;
-                let numAngles = 1 <<< level;
-                let data = ComputeQROMData(angleTree, startIdx, numAngles, bRot);
-
-                within {
-                    SelectSwap(-1, data, address, angleReg);
-                } apply {
-                    RyViaPhaseGradient(targetQubit, angleReg, phaseGradient);
+                    RyViaPhaseGradient(msbFirst[level], words[0], phaseGradient);
                 }
             }
-        }
+        } else {
+            use angleReg = Qubit[bRot];
+            for level in 0..n - 1 {
+                let targetQubit = msbFirst[level];
 
-        // Sign correction: Ry rotations produce |α_j| (positive amplitudes).
-        // For negative coefficients, flip the phase via QROM-loaded Z.
-        let signData = ComputeSignBits(params.amplitudes, n);
-        if Any(row -> row[0], signData) {
-            use signBit = Qubit[1];
-            // `target` is already LE, which is the address order Select expects.
-            within {
-                Select(signData, target, signBit);
-            } apply {
-                Z(signBit[0]);
+                if level == 0 {
+                    // Root level: single unconditional rotation Ry(2θ_root).
+                    let angleBits = IntAsBoolArray(angleTree[1], bRot);
+                    within {
+                        ApplyPauliFromBitString(PauliX, true, angleBits, angleReg);
+                    } apply {
+                        RyViaPhaseGradient(targetQubit, angleReg, phaseGradient);
+                    }
+                } else {
+                    // Address = the already-fixed high bits, reversed back into LE for Select.
+                    let address = Reversed(msbFirst[0..level - 1]);
+
+                    let startIdx = 1 <<< level;
+                    let numAngles = 1 <<< level;
+                    let data = ComputeQROMData(angleTree, startIdx, numAngles, bRot);
+                    within {
+                        SelectSwap(-1, data, address, angleReg);
+                    } apply {
+                        RyViaPhaseGradient(targetQubit, angleReg, phaseGradient);
+                    }
+                }
             }
         }
     }
@@ -232,11 +278,13 @@ namespace QDKChemistry.Utils.QROMStatePrep {
         amplitudes : Double[],
         rotationBitPrecision : Int,
         numStateQubits : Int,
+        maxAncillas : Int,
     ) : Unit {
         let params = new QROMStatePrepParams {
             amplitudes = amplitudes,
             rotationBitPrecision = rotationBitPrecision,
             numStateQubits = numStateQubits,
+            maxAncillas = maxAncillas,
         };
         use state = Qubit[numStateQubits];
         MakeQROMStatePrepOp(params)(state);
