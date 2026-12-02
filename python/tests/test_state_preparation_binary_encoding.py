@@ -147,7 +147,7 @@ class TestSparseIsometryBinaryEncoding:
         assert isinstance(result, EstimatorResult)
         lc = result["logicalCounts"]
         assert lc["numQubits"] == 10  # 10 system qubits; pool covers all ancilla
-        assert lc["tCount"] == 7
+        assert lc["tCount"] == 0
         assert lc["rotationCount"] == 7
         assert lc["cczCount"] == 9
         assert lc["measurementCount"] == 0
@@ -234,7 +234,7 @@ class TestSparseIsometryBinaryEncoding:
         _assert_uses_binary_encoding(circuit)
         lc = circuit.estimate()["logicalCounts"]
         assert lc["numQubits"] == 10  # 10 system qubits; pool covers the 1 ancilla
-        assert lc["tCount"] == 7
+        assert lc["tCount"] == 0
         assert lc["rotationCount"] == 7
         assert lc["cczCount"] == 5
 

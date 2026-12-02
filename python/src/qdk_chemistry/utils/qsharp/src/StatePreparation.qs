@@ -4,8 +4,13 @@
 
 namespace QDKChemistry.Utils.StatePreparation {
 
+    import Std.Arrays.Any;
+    import Std.Arrays.MappedOverRange;
+    import Std.Arrays.Padded;
+    import Std.Arrays.Rest;
     import Std.Arrays.Subarray;
-    import Std.StatePreparation.PreparePureStateD;
+    import Std.Math.ArcTan2;
+    import Std.Math.Sqrt;
     import QDKChemistry.Utils.BinaryEncoding.MatrixCompressionOp;
     import QDKChemistry.Utils.BinaryEncoding.ApplyAdjointableCompressionOp;
 
@@ -148,7 +153,55 @@ namespace QDKChemistry.Utils.StatePreparation {
         stateVector : Double[],
         qs : Qubit[],
     ) : Unit is Adj + Ctl {
-        PreparePureStateD(stateVector, Subarray(rowMap, qs));
+        PrepareRealPureState(stateVector, Subarray(rowMap, qs));
+    }
+
+    /// Prepares the same state as `PreparePureStateD` (big-endian) using only a tree of multiplexed Ry rotations.
+    ///
+    /// Real amplitudes need no phase layers: the last level's angles span the full circle and carry the signs.
+    /// This takes at most 2^n - 1 rotations, about half of `PreparePureStateD` on signed vectors.
+    operation PrepareRealPureState(coefficients : Double[], qs : Qubit[]) : Unit is Adj + Ctl {
+        let n = Length(qs);
+        if Length(coefficients) > 2^n {
+            fail "PrepareRealPureState: more coefficients than basis states.";
+        }
+        let angles = RealStateTreeAngles(Padded(-2^n, 0.0, coefficients));
+        for level in 0..n - 1 {
+            ApplyMultiplexedRy(angles[level], qs[...level - 1], qs[level]);
+        }
+    }
+
+    /// Ry angles of each tree level, root first; the last level is signed, the others are in [0, π].
+    function RealStateTreeAngles(amplitudes : Double[]) : Double[][] {
+        mutable nodes = amplitudes;
+        mutable levels = [];
+        while Length(nodes) > 1 {
+            let current = nodes;
+            let half = Length(current) / 2;
+            levels = [MappedOverRange(j -> 2.0 * ArcTan2(current[2 * j + 1], current[2 * j]), 0..half - 1)] + levels;
+            nodes = MappedOverRange(j -> Sqrt(current[2 * j]^2.0 + current[2 * j + 1]^2.0), 0..half - 1);
+        }
+        levels
+    }
+
+    /// Applies Ry(angles[j]) to `target` when the big-endian `controls` hold j, skipping zero angles.
+    operation ApplyMultiplexedRy(angles : Double[], controls : Qubit[], target : Qubit) : Unit is Adj + Ctl {
+        if Length(controls) == 0 {
+            if angles[0] != 0.0 {
+                Ry(angles[0], target);
+            }
+        } elif Any(a -> a != 0.0, angles) {
+            let half = Length(angles) / 2;
+            ApplyMultiplexedRy(MappedOverRange(j -> 0.5 * (angles[j] + angles[j + half]), 0..half - 1), Rest(controls), target);
+            let diffs = MappedOverRange(j -> 0.5 * (angles[j] - angles[j + half]), 0..half - 1);
+            if Any(a -> a != 0.0, diffs) {
+                within {
+                    CNOT(controls[0], target);
+                } apply {
+                    ApplyMultiplexedRy(diffs, Rest(controls), target);
+                }
+            }
+        }
     }
 
     /// Applies the GF2+X expansion operations (CX / X gates) to the full register.

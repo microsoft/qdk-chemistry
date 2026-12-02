@@ -15,11 +15,11 @@ __all__: list[str] = ["DensePureStatePreparation"]
 
 
 class DensePureStatePreparation(StatePreparation):
-    r"""State preparation using the Q# ``PreparePureStateD`` operation.
+    r"""State preparation using a real-amplitude tree of multiplexed :math:`R_y` rotations.
 
     This is the simplest dense amplitude-loading strategy: given an arbitrary
-    real-valued amplitude vector, it uses ``PreparePureStateD`` to prepare the
-    corresponding state on a qubit register.
+    real-valued amplitude vector, it prepares the corresponding state on a qubit
+    register with at most :math:`2^n - 1` rotations, the signs riding on the last level.
 
     """
 
@@ -37,7 +37,7 @@ class DensePureStatePreparation(StatePreparation):
         return "dense_pure_state"
 
     def _run_impl(self, wavefunction: Wavefunction) -> Circuit:
-        """Prepare a quantum circuit from a Wavefunction using PreparePureStateD.
+        """Prepare a quantum circuit from a Wavefunction using the real-amplitude Ry tree.
 
         Builds a dense statevector directly from the wavefunction's
         determinants and coefficients, normalizes it, and wraps it in a

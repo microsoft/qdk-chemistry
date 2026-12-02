@@ -37,6 +37,15 @@ class QROMStatePreparationSettings(Settings):
             True,
             "Whether to allocate and initialize the phase gradient register internally.",
         )
+        self._set_default(
+            "max_ancillas",
+            "int",
+            -1,
+            "Bound on the qubits used beyond the state register, phase gradient included. "
+            "-1 keeps the unbounded loader; otherwise each level picks the swap width and "
+            "erasure (measurement or repeated lookup) with the fewest Toffolis that fit.",
+            (-1, 2**31 - 1),
+        )
 
 
 class QROMStatePreparation(StatePreparation):
@@ -46,7 +55,7 @@ class QROMStatePreparation(StatePreparation):
     where each layer's angles are loaded from a QROM table.
     """
 
-    def __init__(self, rotation_bit_precision: int = 10, allocate_phase_gradient: bool = True):
+    def __init__(self, rotation_bit_precision: int = 10, allocate_phase_gradient: bool = True, max_ancillas: int = -1):
         """Initialize QROMStatePreparation.
 
         Args:
@@ -55,12 +64,14 @@ class QROMStatePreparation(StatePreparation):
                 Defaults to 10. Equivalent to setting the ``rotation_bit_precision``
                 entry of ``settings()``.
             allocate_phase_gradient: Allocate and initialize the phase gradient register internally. Defaults to True.
+            max_ancillas: Bound on qubits beyond the state register, phase gradient included; -1 for no bound.
 
         """
         super().__init__()
         self._settings = QROMStatePreparationSettings()
         self._settings.set("rotation_bit_precision", rotation_bit_precision)
         self._settings.set("allocate_phase_gradient", allocate_phase_gradient)
+        self._settings.set("max_ancillas", max_ancillas)
 
     def name(self) -> str:
         """Return the algorithm name."""
@@ -103,6 +114,7 @@ class QROMStatePreparation(StatePreparation):
                 "amplitudes": params.amplitudes,
                 "rotationBitPrecision": params.rotationBitPrecision,
                 "numStateQubits": params.numStateQubits,
+                "maxAncillas": params.maxAncillas,
             },
         )
 
@@ -141,4 +153,5 @@ class QROMStatePreparation(StatePreparation):
             amplitudes=coeffs.tolist(),
             rotationBitPrecision=int(self._settings.get("rotation_bit_precision")),
             numStateQubits=num_state_qubits,
+            maxAncillas=int(self._settings.get("max_ancillas")),
         )
