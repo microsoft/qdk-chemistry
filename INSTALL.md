@@ -407,7 +407,7 @@ pytest tests/
 cd ..
 ```
 
-**NOTE:** Building this Python package may require significant memory, since the C++ library build uses all available threads by default and some compilation units, especially Libint2 under MSVC, require several GiB of RAM. As a conservative default, reserve at least 8 GiB of available memory per compile job. Set `CMAKE_BUILD_PARALLEL_LEVEL=1` when that cannot be guaranteed:
+**NOTE:** Building this Python package may require significant memory, since the C++ library build uses all available threads by default and some compilation units, especially Libint2 under MSVC, require several GiB of RAM. As a conservative default, reserve at least 8 GiB of available memory per compile job, and 24 GiB with MSVC. Set `CMAKE_BUILD_PARALLEL_LEVEL=1` when that cannot be guaranteed:
 
 ```bash
 # Linux / macOS
