@@ -6,6 +6,7 @@
 #include <spdlog/sinks/ostream_sink.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <memory>
 #include <qdk/chemistry/algorithms/jk_builder.hpp>
 #include <qdk/chemistry/algorithms/scf.hpp>
@@ -20,6 +21,11 @@ using namespace qdk::chemistry;
 // The plugins of the test add-on (CMakeLists.txt) run on the first use of an
 // algorithm factory, which must be the first in the process.
 TEST(PluginTest, PluginsLoadAfterBuiltInImplementations) {
+#ifdef _WIN32
+  _putenv_s("QDK_TEST_ADDON_ENABLE_FAILURES", "1");
+#else
+  setenv("QDK_TEST_ADDON_ENABLE_FAILURES", "1", 1);
+#endif
   std::ostringstream messages;
   auto logger = utils::Logger::get();
   struct LoggerGuard {

@@ -107,7 +107,7 @@ class TimedJKPlugin(QdkChemistryPlugin):
     """Register the timed J/K builder."""
 
     def register(self, registrar: PluginRegistrar) -> None:
-        registrar.register_algorithm(lambda: TimedJKBuilder())
+        registrar.register_algorithm(TimedJKBuilder)
 
 
 # Installed plugins are registered automatically through their entry point.

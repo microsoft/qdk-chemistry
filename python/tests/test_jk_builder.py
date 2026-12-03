@@ -156,7 +156,7 @@ def test_kernels(water):
 
 def test_python_builder_in_scf():
     """A Python J/K builder reproduces the SCF energies of the qdk builder."""
-    algorithms.register(lambda: DelegatingJKBuilder())
+    algorithms.register(DelegatingJKBuilder)
     try:
         DelegatingJKBuilder.num_builds = 0
         for xyz, multiplicity, method in ((WATER, 1, "cam-b3lyp"), (O2, 3, "hf")):
@@ -181,7 +181,7 @@ def test_python_gradient_builder():
         _, result, _, _ = calculator.run(Structure.from_xyz(WATER), 0, 1, "sto-3g")
         return result.get_values()
 
-    algorithms.register(lambda: DelegatingJKGradientBuilder())
+    algorithms.register(DelegatingJKGradientBuilder)
     try:
         DelegatingJKGradientBuilder.num_builds = 0
         assert np.allclose(gradients("test_python_delegating"), gradients("qdk"), atol=1e-6)

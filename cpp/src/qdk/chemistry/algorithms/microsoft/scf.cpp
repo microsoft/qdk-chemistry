@@ -56,7 +56,7 @@ ScfSettings::ScfSettings()
               data::ListConstraint<std::string>{
                   {std::vector<std::string>{"direct", "incore"}}},
               false);
-  set_default("eri_use_atomics", false,
+  set_default("eri_use_atomics", data::SettingValue{false},
               "Deprecated: set eri_use_atomics in the jk_builder", std::nullopt,
               false);
   set_default("shell_pair_threshold", 1e-12,
