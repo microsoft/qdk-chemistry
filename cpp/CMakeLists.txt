@@ -201,6 +201,17 @@ if(MSVC)
         target_compile_options(chemistry PUBLIC /Zc:__cplusplus)
     endif()
 endif()
+# libint2's headers expand more macro tokens than GCC can track in one
+# translation unit (measured with GCC 13 and libint2 2.14.1). Past that limit,
+# GCC resolves __LINE__ and std::source_location in later macros to the macro's
+# definition instead of its use, so VERIFY() and QDK_LOGGER() report wrong
+# locations. Untracked macro tokens take the location of the macro's use, which
+# cannot run out; diagnostics inside macros then point at that use and lose
+# their "in expansion of macro" notes.
+# The tests get the same flag through test_main (tests/CMakeLists.txt).
+target_compile_options(chemistry PRIVATE
+    $<$<COMPILE_LANG_AND_ID:CXX,GNU>:-ftrack-macro-expansion=0>
+)
 target_compile_features(chemistry PUBLIC cxx_std_20)
 set_property(TARGET chemistry PROPERTY POSITION_INDEPENDENT_CODE ON)
 if(DEFINED QDK_UARCH_FLAGS)
@@ -255,13 +266,6 @@ get_target_property(_imported Libint2::int2 IMPORTED)
 get_target_property(_aliased Libint2::int2 ALIASED_TARGET)
 if(_aliased AND NOT _imported)
   list(APPEND QDK_DEP_EXPORTS ${_aliased})
-endif()
-
-if(TARGET libint2_Eigen)
-  get_target_property(_imported libint2_Eigen IMPORTED)
-  if(NOT _imported)
-    list(APPEND QDK_DEP_EXPORTS libint2_Eigen)
-  endif()
 endif()
 
 

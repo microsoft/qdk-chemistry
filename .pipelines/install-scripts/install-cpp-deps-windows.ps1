@@ -353,33 +353,26 @@ if (-not (Test-DepInstalled 'libint2' $libintUrl 'libint2*')) {
 
     $tarball = Join-Path $libintExtract (Split-Path $libintUrl -Leaf)
     Get-DownloadAndVerify $cppManifest 'Libint' $tarball
-    tar xzf $tarball -C $libintExtract
+    # The tarball is .tar.xz, which older Windows tar.exe builds cannot read; cmake -E tar can.
+    Push-Location $libintExtract
+    try     { cmake -E tar xf $tarball }
+    finally { Pop-Location }
+    if ($LASTEXITCODE -ne 0) { throw "Extracting $tarball failed ($LASTEXITCODE)" }
     Remove-Item $tarball
 
-    # Locate the cmake project root (CMakeLists.txt may be at the top of the
-    # extracted directory or one level deeper, depending on the tarball layout).
+    # The tarball holds a single libint-* directory with CMakeLists.txt at its top.
     $libintTop = Get-ChildItem $libintExtract -Directory |
                  Where-Object { $_.Name -match '^libint' } |
                  Sort-Object Name | Select-Object -First 1
     if (-not $libintTop) { throw "Cannot find libint source directory after extraction" }
-
-    if (Test-Path "$($libintTop.FullName)\CMakeLists.txt") {
-        $libintSrc  = $libintTop.FullName
-        $patchBase  = $libintExtract       # patch uses "libint-x.y.z/..." relative to here
-    } else {
-        # Tarball strips its own root: CMakeLists.txt is inside a libint-* subdirectory
-        $libintSub = Get-ChildItem $libintTop.FullName -Directory |
-                     Where-Object { $_.Name -match '^libint' } | Select-Object -First 1
-        if (-not ($libintSub -and (Test-Path "$($libintSub.FullName)\CMakeLists.txt"))) {
-            throw "Cannot find CMakeLists.txt under $($libintTop.FullName)"
-        }
-        $libintSrc = $libintSub.FullName
-        $patchBase = $libintTop.FullName
+    if (-not (Test-Path "$($libintTop.FullName)\CMakeLists.txt")) {
+        throw "Cannot find CMakeLists.txt under $($libintTop.FullName)"
     }
+    $libintSrc = $libintTop.FullName
 
     if (-not $isClangCl) {
         Write-Host "Applying libint2 MSVC patches..."
-        Push-Location $patchBase
+        Push-Location $libintExtract       # the patch finds the libint-* directory from here
         try   { cmake -P "$SrcDir\cpp\cmake\patches\libint2-msvc-sse-macros.cmake" }
         finally { Pop-Location }
     }

@@ -48,7 +48,7 @@ if(MSVC AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     )
 endif()
 handle_dependency(libint2
-  URL https://github.com/evaleev/libint/releases/download/v2.13.1/libint-2.13.1-mpqc4.tgz
+  URL https://github.com/evaleev/libint/releases/download/v2.14.1/libint-2.14.1-mpqc4.tar.xz
   BUILD_TARGET Libint2::cxx
   INSTALL_TARGET Libint2::cxx
   ${DEPENDENCY_BUILD_FLAGS}
@@ -66,8 +66,8 @@ endif()
 # MSVC's /O2 optimizer is pathologically slow on libint2's large CMake Unity
 # translation units (hours vs minutes for clang-cl). Disable Unity for libint2 on
 # MSVC so the small generated TUs compile quickly and parallelize; clang-cl keeps it.
-if(MSVC AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND TARGET libint2_obj)
-  set_target_properties(libint2_obj PROPERTIES UNITY_BUILD OFF)
+if(MSVC AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND TARGET int-obj)
+  set_target_properties(int-obj PROPERTIES UNITY_BUILD OFF)
 endif()
 
 # ecpint for ECP-related integral evaluation
