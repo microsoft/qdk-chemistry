@@ -759,6 +759,7 @@ Circuit precision and shared registers
 
 .. rubric:: SOSSA circuit mapper settings
 
+Opt-in variants follow :cite:`Low2026,Shirobokov2026,Caesura2025`.
 These settings apply to both ``circuit_mapper`` / ``sossa`` and
 ``controlled_circuit_mapper`` / ``sossa``.
 
@@ -774,25 +775,46 @@ These settings apply to both ``circuit_mapper`` / ``sossa`` and
      - Outer PREPARE implementation. Default: ``state_prep`` / ``alias_sampling``.
    * - ``inner_prepare_algorithm``
      - str
-     - Inner PREPARE implementation: ``"direct"`` or ``"controlled_alias_sampling"``. Default: ``"controlled_alias_sampling"``.
+     - ``["controlled_alias_sampling", "one_hot", "direct"]``. Default: ``"controlled_alias_sampling"``.
    * - ``select_algorithm``
      - str
-     - SELECT implementation: ``"direct"`` or ``"qrom_phase_gradient"``. Default: ``"qrom_phase_gradient"``.
+     - ``["qrom_phase_gradient", "one_hot", "direct"]``; ``"one_hot"`` requires one batch. Default: ``"qrom_phase_gradient"``.
+   * - ``spin_swap``
+     - str
+     - ``["controlled_swap", "bell_parity"]``. Default: ``"controlled_swap"``.
    * - ``coefficient_bit_precision``
      - int
      - Alias-sampling coefficient precision, from 1 through 30. Default: 10.
    * - ``rotation_bit_precision``
      - int
      - Givens-rotation angle precision, from 1 through 30. Default: 10.
+   * - ``compressed_angle_representation``
+     - bool
+     - Range-reduce angle words; requires non-direct SELECT, ``"sweep"`` layout, and at least 3 rotation bits (2 with ``"controlled_adder"``). Default: ``False``.
+   * - ``givens_rotation_layout``
+     - str
+     - ``["sweep", "tree"]``. Default: ``"sweep"``.
+   * - ``givens_step``
+     - str
+     - ``["two_adders", "controlled_adder"]``. Default: ``"two_adders"``.
    * - ``max_givens_rotation_batches``
      - int
-     - Maximum number of Givens-rotation batches for ``"qrom_phase_gradient"`` SELECT, from 1 through 4096; for ``N > 1`` spatial orbitals, also at most ``N - 1``. More batches shrink the resident angle register at the cost of additional lookups. Ignored by ``"direct"`` SELECT. Default: 1.
+     - Maximum Givens rotation batches, from 1 through 4096 and at most ``N - 1`` for ``N > 1``; ignored by ``"direct"``. Default: 1.
    * - ``lookup_method``
      - str
-     - Routing for Givens and inner alias-sampling tables: ``"select"`` (plain lookup), ``"select_swap"`` (clean QROAM), or ``"dirty_select_swap"`` (borrowed idle qubits). Each uses plain lookup when its cost model prefers it. Outer PREPARE uses its own settings. Default: ``"select_swap"``.
+     - ``["select", "select_swap", "dirty_select_swap", "skew_tree"]``. Default: ``"select_swap"``.
    * - ``max_swap_address_bits``
      - int
-     - Cap on each clean/dirty QROAM swap-address width. ``-1`` lets the loader choose, ``0`` forces plain lookup, and a positive value caps the width at that many address bits. Ignored by ``"select"``. Default: -1.
+     - Maximum QROAM swap-address bits (-1: automatic, 0: no swaps), up to 30. Default: -1.
+   * - ``recompute_outer_registers``
+     - bool
+     - Recompute free-rider registers from the outer index; requires a spin-free copy. Default: ``False``.
+   * - ``angle_batch_streaming``
+     - str
+     - ``["per_batch", "per_word", "amortized", "amortized_measured"]``. Default: ``"per_batch"``.
+
+``"skew_tree"`` applies to eligible Givens-angle loads; inner alias tables retain clean select-swap routing.
+Outer PREPARE uses its own settings.
 
 ``coefficient_bit_precision`` and ``rotation_bit_precision`` control
 different approximations and do not define a total energy-error budget.
