@@ -102,8 +102,8 @@ class JKBuilderERI : public qcs::ERI {
    */
   JKBuilderERI(
       std::shared_ptr<data::BasisSet> qdk_basis_set,
-      std::unique_ptr<algorithms::JKBuilder> jk_builder,
-      std::unique_ptr<algorithms::JKGradientBuilder> jk_gradient_builder,
+      std::shared_ptr<algorithms::JKBuilder> jk_builder,
+      std::shared_ptr<algorithms::JKGradientBuilder> jk_gradient_builder,
       qcs::BasisSet& basis_set, const qcs::SCFConfig& cfg)
       : ERI(cfg.scf_orbital_type, cfg.eri.eri_threshold, basis_set, cfg.mpi),
         _qdk_basis_set(std::move(qdk_basis_set)),
@@ -288,8 +288,8 @@ class JKBuilderERI : public qcs::ERI {
   }
 
   std::shared_ptr<data::BasisSet> _qdk_basis_set;
-  std::unique_ptr<algorithms::JKBuilder> _jk_builder;
-  std::unique_ptr<algorithms::JKGradientBuilder> _jk_gradient_builder;
+  std::shared_ptr<algorithms::JKBuilder> _jk_builder;
+  std::shared_ptr<algorithms::JKGradientBuilder> _jk_gradient_builder;
   std::shared_ptr<const data::TwoBodyKernel> _coulomb;
 };
 
@@ -573,6 +573,8 @@ ScfCalculationResult ScfSolver::_run_with_options(
   }
 #endif
 
+  qcs::util::ScopedGAUXCCacheCleanup gauxc_cache_cleanup;
+
   // Create SCF solver based on method and basis set type
   std::shared_ptr<qcs::SCF> scf;
   if (method == "hf") {
@@ -723,7 +725,6 @@ ScfCalculationResult ScfSolver::_run_with_options(
 #ifdef _OPENMP
   if (old_max_threads != 1) omp_set_num_threads(old_max_threads);
 #endif
-  qcs::util::GAUXCRegistry::clear();
 
   // Handle Return
   if (!context.result.converged) {

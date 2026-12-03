@@ -6,6 +6,7 @@
 
 #include <Eigen/Dense>
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <limits>
 #include <memory>
@@ -175,6 +176,40 @@ TEST(DoubleFactorizationTest, RejectsInvalidInput) {
   asymmetric_vectors(1, 1) += 0.1;
   auto asymmetric = make_cholesky_hamiltonian(norb, asymmetric_vectors);
   EXPECT_THROW(factorizer->run(asymmetric), std::invalid_argument);
+}
+
+TEST(DoubleFactorizationTest, RejectsFourFoldCholeskyFactors) {
+  // A pair-antisymmetric factor next to a symmetric one gives integrals with
+  // 4-fold but not 8-fold symmetry, which a double factorization cannot hold.
+  constexpr std::size_t norb = 3;
+  const std::vector<Eigen::MatrixXd> factors = make_factors(norb, 2, 13);
+  const Eigen::MatrixXd antisymmetric =
+      factors[0] * factors[1] - factors[1] * factors[0];
+  Eigen::MatrixXd vectors(static_cast<Eigen::Index>(norb * norb), 2);
+  for (std::size_t p = 0; p < norb; ++p) {
+    for (std::size_t q = 0; q < norb; ++q) {
+      const auto pq = static_cast<Eigen::Index>(p * norb + q);
+      vectors(pq, 0) = factors[0](p, q);
+      vectors(pq, 1) = antisymmetric(p, q);
+    }
+  }
+  const Eigen::VectorXd two_body = make_two_body(vectors, norb);
+  auto at = [&](std::size_t p, std::size_t q, std::size_t r, std::size_t s) {
+    return two_body[((p * norb + q) * norb + r) * norb + s];
+  };
+  ASSERT_NEAR(at(0, 1, 0, 2), at(1, 0, 2, 0), 1e-14);
+  ASSERT_GT(std::abs(at(0, 1, 0, 2) - at(1, 0, 0, 2)), 1e-3);
+
+  auto factorizer =
+      HamiltonianFactorizationFactory::create("double_factorization");
+  try {
+    factorizer->run(make_cholesky_hamiltonian(norb, vectors));
+    FAIL() << "Expected 4-fold Cholesky factors to be rejected";
+  } catch (const std::invalid_argument& error) {
+    EXPECT_NE(
+        std::string(error.what()).find("not symmetric in its orbital pair"),
+        std::string::npos);
+  }
 }
 
 TEST(DoubleFactorizationTest, RejectsIncompatibleThreeCenterLayout) {

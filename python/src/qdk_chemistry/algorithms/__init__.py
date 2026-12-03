@@ -27,7 +27,11 @@ from qdk_chemistry.algorithms.circuit_executor.base import CircuitExecutor
 from qdk_chemistry.algorithms.controlled_circuit_mapper.base import ControlledCircuitMapper
 from qdk_chemistry.algorithms.double_factorization import DoubleFactorization
 from qdk_chemistry.algorithms.dynamical_correlation_calculator import DynamicalCorrelationCalculator, QdkMP2Calculator
-from qdk_chemistry.algorithms.effective_hamiltonian_constructor import EffectiveHamiltonianConstructor
+from qdk_chemistry.algorithms.effective_hamiltonian_constructor import (
+    EffectiveHamiltonianConstructor,
+    QdkDsrgPT2Constructor,
+    QdkDuccConstructor,
+)
 from qdk_chemistry.algorithms.expectation_estimator.expectation_estimator import ExpectationEstimator
 from qdk_chemistry.algorithms.expectation_estimator.qdk import QdkExpectationEstimator
 from qdk_chemistry.algorithms.geometry_optimization import GeometryOptimizer, GeometryOptimizerSettings
@@ -61,6 +65,9 @@ from qdk_chemistry.algorithms.orbital_localizer import (
 )
 from qdk_chemistry.algorithms.phase_estimation.base import PhaseEstimation
 from qdk_chemistry.algorithms.phase_estimation.circuit_builder.base import QpeCircuitBuilder
+from qdk_chemistry.algorithms.phase_estimation.circuit_builder.robust_builder import (
+    RobustPhaseEstimationCircuitBuilder,
+)
 from qdk_chemistry.algorithms.population_analysis import PopulationAnalyzer, QdkPopulationAnalyzer
 from qdk_chemistry.algorithms.projected_multi_configuration_calculator import (
     ProjectedMultiConfigurationCalculator,
@@ -104,6 +111,8 @@ __all__ = [
     "QdkActiveSpaceQIOLocalizer",
     "QdkAutocasActiveSpaceSelector",
     "QdkAutocasEosActiveSpaceSelector",
+    "QdkDsrgPT2Constructor",
+    "QdkDuccConstructor",
     "QdkExpectationEstimator",
     "QdkGaugeFixingLocalizer",
     "QdkHamiltonianConstructor",
@@ -128,6 +137,7 @@ __all__ = [
     "QpeCircuitBuilder",
     "QubitHamiltonianSolver",
     "QubitMapper",
+    "RobustPhaseEstimationCircuitBuilder",
     "ScfSolver",
     "StabilityChecker",
     "StatePreparation",

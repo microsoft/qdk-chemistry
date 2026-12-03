@@ -406,6 +406,10 @@ std::vector<std::pair<int, int>> OneBodyIntegral::compute_shell_pairs(
     const std::vector<Shell>& shells, const double threshold) {
   QDK_LOG_TRACE_ENTERING();
   AutoTimer __timer("int1e::prepare shell pairs");
+  if (shells.empty()) {
+    throw std::invalid_argument(
+        "Cannot compute shell pairs for an empty shell list.");
+  }
   std::vector<libint2::Shell> shs;
   for (auto& sh : shells) {
     shs.push_back(libint2_util::convert_to_libint_shell(sh, true));

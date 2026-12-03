@@ -53,7 +53,7 @@ class JKBuilder
   /**
    * @brief Default constructor
    */
-  JKBuilder() { _settings = std::make_unique<JKBuilderSettings>(); }
+  JKBuilder() { _settings = std::make_shared<JKBuilderSettings>(); }
 
   /**
    * @brief Virtual destructor for proper inheritance
@@ -133,7 +133,7 @@ class JKGradientBuilder
   /**
    * @brief Default constructor
    */
-  JKGradientBuilder() { _settings = std::make_unique<JKBuilderSettings>(); }
+  JKGradientBuilder() { _settings = std::make_shared<JKBuilderSettings>(); }
 
   /**
    * @brief Virtual destructor for proper inheritance

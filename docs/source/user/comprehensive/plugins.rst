@@ -282,7 +282,7 @@ The plugin is a function that registers the add-on's implementations through the
    namespace custom {
    void register_plugin() {
      qdk::chemistry::algorithms::ScfSolverFactory::register_instance(
-         [] { return std::make_unique<CustomScfSolver>(); });
+         [] { return std::make_shared<CustomScfSolver>(); });
    }
    }  // namespace custom
 

@@ -237,8 +237,9 @@ class QdkUnaryQpeCircuitBuilder(QpeCircuitBuilder):
             raise RuntimeError("State preparation has no Q# operation.")
         self._validate_state_prep_width(state_preparation, num_system_qubits)
 
+        # MakeUnaryQPECircuit reads the phase register most significant bit first, as PreparePureStateD writes it.
         phase_prep_params = QSHARP_UTILS.StatePreparation.StatePreparationParams(
-            rowMap=list(range(num_phase_qubits - 1, -1, -1)),
+            rowMap=list(range(num_phase_qubits)),
             stateVector=cosine_window_state(num_queries),
             expansionOps=[],
             numQubits=num_phase_qubits,

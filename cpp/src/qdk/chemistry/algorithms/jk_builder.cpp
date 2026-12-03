@@ -8,12 +8,12 @@
 
 namespace qdk::chemistry::algorithms {
 
-std::unique_ptr<JKBuilder> make_microsoft_jk_builder() {
-  return std::make_unique<microsoft::JKBuilder>();
+std::shared_ptr<JKBuilder> make_microsoft_jk_builder() {
+  return std::make_shared<microsoft::JKBuilder>();
 }
 
-std::unique_ptr<JKGradientBuilder> make_microsoft_jk_gradient_builder() {
-  return std::make_unique<microsoft::JKGradientBuilder>();
+std::shared_ptr<JKGradientBuilder> make_microsoft_jk_gradient_builder() {
+  return std::make_shared<microsoft::JKGradientBuilder>();
 }
 
 void JKBuilderFactory::register_default_instances() {

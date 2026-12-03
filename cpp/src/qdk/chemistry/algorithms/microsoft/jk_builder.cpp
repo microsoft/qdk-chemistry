@@ -93,7 +93,7 @@ qcs::ERI& kernel_engine(
 
 }  // namespace detail
 
-JKBuilder::JKBuilder() { _settings = std::make_unique<JKBuilderSettings>(); }
+JKBuilder::JKBuilder() { _settings = std::make_shared<JKBuilderSettings>(); }
 
 JKBuilder::~JKBuilder() = default;
 
@@ -155,7 +155,7 @@ JKBuilder::_run_impl(
 }
 
 JKGradientBuilder::JKGradientBuilder() {
-  _settings = std::make_unique<JKGradientBuilderSettings>();
+  _settings = std::make_shared<JKGradientBuilderSettings>();
 }
 
 JKGradientBuilder::~JKGradientBuilder() = default;

@@ -40,7 +40,7 @@ class TestJKBuilder : public algorithms::JKBuilder {
 // Registers a J/K builder under the name of the built-in one
 void register_duplicate() {
   algorithms::JKBuilderFactory::register_instance(
-      [] { return std::make_unique<detail::TestJKBuilder>("qdk"); });
+      [] { return std::make_shared<detail::TestJKBuilder>("qdk"); });
 }
 
 void throw_non_standard() { throw 42; }
@@ -52,7 +52,7 @@ void register_plugin() {
     throw std::runtime_error("The built-in SCF solver is not registered");
   }
   algorithms::JKBuilderFactory::register_instance(
-      [] { return std::make_unique<detail::TestJKBuilder>("test_addon"); });
+      [] { return std::make_shared<detail::TestJKBuilder>("test_addon"); });
 }
 
 }  // namespace qdk_test_addon

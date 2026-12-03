@@ -4,6 +4,7 @@ target_sources(chemistry PRIVATE
     active_space/entropy_active_space.cpp
     active_space/occupation_active_space.cpp
     active_space/valence_active_space.cpp
+    effective_hamiltonian/ducc.cpp
     localization/iterative_localizer_base.cpp
     localization/gauge_fixing.cpp
     localization/mp2_natural_orbitals.cpp
@@ -20,8 +21,11 @@ target_sources(chemistry PRIVATE
     macis_pmc.cpp
     mp2.cpp
     scf.cpp
+    sequant_evaluation.cpp
     stabilized_scf.cpp
     stability.cpp
+    effective_hamiltonian/dsrg_pt2_kernel.cpp
+    effective_hamiltonian/dsrg_pt2.cpp
     utils.cpp
 )
 

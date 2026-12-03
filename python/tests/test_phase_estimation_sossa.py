@@ -43,6 +43,7 @@ from .helpers import (
     create_sparse_wavefunction,
     create_test_orbitals,
     factorized_hamiltonian_to_sossa_operator,
+    unary_qpe_window_distance,
 )
 from .reference_tolerances import ci_energy_tolerance
 
@@ -377,11 +378,10 @@ def _energy_to_qpe_phase(energy_gap, lambda_sos):
 
 
 def _run_sossa_unary_qpe(num_queries, mapper_kwargs=None, shots=100, seed=20250815):
-    """Run unary-iteration QPE on the H2 data and assert the measured bin is the predicted one.
+    """Run unary-iteration QPE on the H2 data and assert the measured bins are the cosine window's prediction.
 
-    ``num_queries`` must be one less than a power of two, so the ``num_queries + 1``
-    reflection slots exactly fill the phase register and a bin is worth
-    ``1 / (num_queries + 1)``.
+    The ``num_queries + 1`` reflection slots fill ``2^n`` bins, padded unless ``num_queries``
+    is one less than a power of two, and a bin is worth ``1 / 2^n``.
 
     The schedule applies ``W^(num_queries - 2t)``, so the register encodes *twice* the walk
     phase; ``QpeResult.phase_fraction`` is that doubled phase, folded into ``[0, 1/2]`` by
@@ -393,7 +393,7 @@ def _run_sossa_unary_qpe(num_queries, mapper_kwargs=None, shots=100, seed=202508
         num_queries: Number of walk blocks the schedule applies.
         mapper_kwargs: Overrides for :func:`_sossa_circuit_mapper_ref`.
         shots: Number of shots to sample.
-        seed: Simulator seed, fixed so the measured bin is reproducible.
+        seed: Simulator seed, fixed so the measured bins are reproducible.
 
     Returns:
         The QPE result, the exact ground-state energy of the gap Hamiltonian, the exact
@@ -401,8 +401,7 @@ def _run_sossa_unary_qpe(num_queries, mapper_kwargs=None, shots=100, seed=202508
         assert on the decoded energy.
 
     """
-    num_bins = num_queries + 1
-    assert num_bins & (num_bins - 1) == 0, "num_queries must be one less than a power of two"
+    num_bins = 1 << num_queries.bit_length()
 
     data = _build_h2_dfthc_data()
     n_orb = data["N"]
@@ -463,6 +462,8 @@ def _run_sossa_unary_qpe(num_queries, mapper_kwargs=None, shots=100, seed=202508
         f"Measured 2*phi={result.phase_fraction:.6f} is {bin_error:.2f} bins away from the "
         f"exact {exact_doubled_phase:.6f} (num_bins={num_bins})."
     )
+    distance = unary_qpe_window_distance(result.bitstring_counts, num_queries, exact_doubled_phase)
+    assert distance < 2.5 / math.sqrt(shots), f"Measured bins are {distance:.3f} in total variation from the window."
     return result, gs_energy, physical_energy, container
 
 
@@ -754,8 +755,8 @@ class TestSOSSAQPEIntegration:
         ids=["direct", "alias_outer", "alias_inner"],
     )
     def test_sossa_qpe_features(self, mapper_overrides):
-        """QPE over 8 phase bins of the H2 data, with the direct backends and each alias variant."""
-        _run_sossa_unary_qpe(num_queries=7, mapper_kwargs=mapper_overrides)
+        """QPE of the H2 data over 9 reflection slots on 16 bins, with the direct backends and each alias variant."""
+        _run_sossa_unary_qpe(num_queries=8, mapper_kwargs=mapper_overrides)
 
     @pytest.mark.slow
     def test_unary_qpe_recovers_the_h2_ground_state_energy(self):
@@ -770,7 +771,7 @@ class TestSOSSAQPEIntegration:
         # _run_sossa_unary_qpe bounds the *doubled* phase to one bin, and raw_energy is
         # decoded from the canonical phase, which is half of it -- so the canonical phase
         # carries half a bin of uncertainty.
-        half_bin = 1.0 / (2.0 * (num_queries + 1))
+        half_bin = 1.0 / (2.0 * (1 << num_queries.bit_length()))
         exact_phase = _energy_to_qpe_phase(gs_energy, container.normalization)
         # E_gap(phi) = 2*Lambda*cos^2(pi*phi) is monotone across the canonical range
         # [0, 1/2], so the widest energy excursion over the window sits at an edge.

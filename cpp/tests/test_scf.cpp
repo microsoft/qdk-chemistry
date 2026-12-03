@@ -69,7 +69,7 @@ class DelegatingJKBuilder : public JKBuilder {
 class RecordingJKBuilder : public JKBuilder {
  public:
   RecordingJKBuilder() {
-    _settings = std::make_unique<
+    _settings = std::make_shared<
         qdk::chemistry::algorithms::microsoft::JKBuilderSettings>();
   }
   std::string name() const override { return "test_recording"; }
@@ -1103,7 +1103,7 @@ TEST_F(ScfTest, JKBuilderSetting) {
   ASSERT_NE(nested, nullptr);
   EXPECT_TRUE(nested->has("eri_method"));
   JKBuilderFactory::register_instance(
-      [] { return std::make_unique<jk_builder_test::DelegatingJKBuilder>(); });
+      [] { return std::make_shared<jk_builder_test::DelegatingJKBuilder>(); });
 
   auto run = [](const std::string& method, int multiplicity,
                 const std::string& jk_builder) {
@@ -1357,7 +1357,7 @@ TEST_F(ScfTest, DeprecatedEriSettingsAreForwarded) {
       std::make_shared<spdlog::sinks::ostream_sink_mt>(messages));
   Logger::set_global_level(LogLevel::warn);
   JKBuilderFactory::register_instance(
-      [] { return std::make_unique<jk_builder_test::RecordingJKBuilder>(); });
+      [] { return std::make_shared<jk_builder_test::RecordingJKBuilder>(); });
 
   auto solver = ScfSolverFactory::create();
   solver->settings().set("jk_builder",

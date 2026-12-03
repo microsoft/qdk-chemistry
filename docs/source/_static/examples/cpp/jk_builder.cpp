@@ -40,7 +40,7 @@ class TimedJKBuilder : public JKBuilder {
   }
 
  private:
-  mutable std::unique_ptr<JKBuilder> _qdk;
+  mutable std::shared_ptr<JKBuilder> _qdk;
 };
 // end-cell-custom
 // --------------------------------------------------------------------------------------------
@@ -107,7 +107,7 @@ H   -0.758602    0.000000    0.504284
   // --------------------------------------------------------------------------------------------
   // start-cell-register
   JKBuilderFactory::register_instance(
-      [] { return std::make_unique<TimedJKBuilder>(); });
+      [] { return std::make_shared<TimedJKBuilder>(); });
 
   auto timed_solver = ScfSolverFactory::create();
   timed_solver->settings().set("jk_builder",
