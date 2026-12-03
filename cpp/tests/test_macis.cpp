@@ -1083,6 +1083,7 @@ class MacisPmcTest : public ::testing::Test {
 
     // Run SCF calculation
     auto scf_solver = ScfSolverFactory::create();
+    scf_solver->settings().set("enable_gdm", false);
     scf_solver->settings().set("convergence_threshold", 1e-10);
     auto [E_HF, wfn_HF] = scf_solver->run(structure_, 0, 1, "def2-svp");
     E_HF_ = E_HF;

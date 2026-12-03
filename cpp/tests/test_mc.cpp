@@ -154,6 +154,7 @@ TEST_F(MCTest, Water_STO3G_FCI) {
 TEST_F(MCTest, Water_DEF2SVP_CASCI) {
   auto water = testing::create_water_structure();
   auto scf_solver = ScfSolverFactory::create();
+  scf_solver->settings().set("enable_gdm", false);
   scf_solver->settings().set("convergence_threshold", 1e-10);
 
   // Run SCF
