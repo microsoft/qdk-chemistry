@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -219,10 +220,17 @@ inline std::recursive_mutex registry_mutex;
 inline int registry_depth = 0;
 
 /**
+ * @brief Run plugins in order, reporting a plugin that throws as a warning.
+ *
+ * @param plugins Names and functions of the plugins
+ */
+void run_plugins(
+    std::initializer_list<std::pair<const char*, void (*)()>> plugins);
+
+/**
  * @brief Run the plugins of the add-ons built into the library, once.
  *
- * A plugin that throws is reported as a warning, and the other plugins still
- * run. Called with registry_mutex held.
+ * Called with registry_mutex held.
  */
 void load_plugins();
 }  // namespace detail

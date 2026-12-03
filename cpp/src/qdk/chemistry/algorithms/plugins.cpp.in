@@ -14,13 +14,9 @@
 @QDK_PLUGIN_DECLARATIONS@
 namespace qdk::chemistry::algorithms::detail {
 
-void load_plugins() {
-  static bool loaded = false;
-  if (loaded) return;
-  loaded = true;
-  for (const auto& [name, plugin] :
-       std::initializer_list<std::pair<const char*, void (*)()>>{
-           @QDK_PLUGIN_ENTRIES@}) {
+void run_plugins(
+    std::initializer_list<std::pair<const char*, void (*)()>> plugins) {
+  for (const auto& [name, plugin] : plugins) {
     try {
       plugin();
     } catch (const std::exception& e) {
@@ -30,6 +26,13 @@ void load_plugins() {
       QDK_LOGGER().warn("Failed to load QDK/Chemistry plugin '{}'", name);
     }
   }
+}
+
+void load_plugins() {
+  static bool loaded = false;
+  if (loaded) return;
+  loaded = true;
+  run_plugins({@QDK_PLUGIN_ENTRIES@});
 }
 
 }  // namespace qdk::chemistry::algorithms::detail
