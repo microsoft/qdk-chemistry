@@ -363,6 +363,12 @@ std::shared_ptr<BasisSet> BasisSet::from_basis_name(
     auto [shells, ecp_shells, ecp_electrons] =
         detail::get_basis_for_nuclear_charge(nuclear_charge, basis_name,
                                              atom_index);
+    if (shells.empty()) {
+      throw std::invalid_argument(
+          "Basis set '" + basis_name + "' is unavailable for atom " +
+          std::to_string(atom_index) + " (nuclear charge " +
+          std::to_string(static_cast<int>(nuclear_charge)) + ")");
+    }
 
     for (const auto& sh : shells) {
       all_basis_shells.push_back(sh);
@@ -450,6 +456,12 @@ std::shared_ptr<BasisSet> BasisSet::from_index_map(
     auto [shells, ecp_shells, ecp_electrons] =
         detail::get_basis_for_nuclear_charge(nuclear_charge, tmp_basis_set_name,
                                              atom_index);
+    if (shells.empty()) {
+      throw std::invalid_argument(
+          "Basis set '" + tmp_basis_set_name + "' is unavailable for atom " +
+          std::to_string(atom_index) + " (nuclear charge " +
+          std::to_string(static_cast<int>(nuclear_charge)) + ")");
+    }
 
     for (const auto& sh : shells) {
       all_basis_shells.push_back(sh);
