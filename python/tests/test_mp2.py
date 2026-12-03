@@ -49,6 +49,7 @@ class TestMP2Validation:
         # QDK Chemistry HF calculation
         qdk_scf_solver = create("scf_solver")
         qdk_scf_solver.settings().set("method", "hf")
+        qdk_scf_solver.settings().set("convergence_threshold", 1e-9)
 
         _, hf_wavefunction = qdk_scf_solver.run(o2_molecule, 0, 1, "cc-pvdz")
         qdk_orbitals = hf_wavefunction.get_orbitals()

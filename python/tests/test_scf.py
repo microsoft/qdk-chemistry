@@ -12,7 +12,8 @@ import pytest
 
 from qdk_chemistry import algorithms
 from qdk_chemistry.constants import ANGSTROM_TO_BOHR
-from qdk_chemistry.data import Structure
+from qdk_chemistry.data import Ansatz, Structure
+from qdk_chemistry.data import symmetry as sym
 from qdk_chemistry.utils import Logger
 
 from .reference_tolerances import (
@@ -512,3 +513,32 @@ class TestScfSolver:
             failed_solver.run(create_oxygen_structure(), 0, 1, "cc-pvdz")
 
         self._assert_dft_runs_after_scf_failure()
+
+    @pytest.mark.parametrize(
+        ("enable_gdm", "gdm_max_diis_iteration"),
+        [
+            (False, 50),
+            (True, 50),
+            (True, 2),
+        ],
+    )
+    def test_scf_returned_energy_matches_orbitals(self, enable_gdm, gdm_max_diis_iteration):
+        """Returned SCF energy must match the expectation value of the returned orbitals."""
+        water = create_water_structure()
+        solver = algorithms.create("scf_solver", "qdk")
+        solver.settings().set("method", "hf")
+        solver.settings().set("convergence_threshold", 1e-3)
+        solver.settings().set("enable_gdm", enable_gdm)
+        solver.settings().set("gdm_max_diis_iteration", gdm_max_diis_iteration)
+        energy, wavefunction = solver.run(water, 0, 1, "cc-pvdz")
+
+        orbitals = wavefunction.get_orbitals()
+        hamiltonian = algorithms.create("hamiltonian_constructor", "qdk").run(orbitals)
+        orbital_energy = Ansatz(hamiltonian, wavefunction).calculate_energy()
+        assert abs(orbital_energy - energy) < 1e-9
+        alpha = sym.SymmetryLabel([sym.axes.alpha()])
+        beta = sym.SymmetryLabel([sym.axes.beta()])
+        energies_alpha = np.asarray(orbitals.energies().block((alpha,)))
+        energies_beta = np.asarray(orbitals.energies().block((beta,)))
+        assert np.all(np.isfinite(energies_alpha))
+        assert np.all(np.isfinite(energies_beta))

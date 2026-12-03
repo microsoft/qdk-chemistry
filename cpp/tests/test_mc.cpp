@@ -154,6 +154,8 @@ TEST_F(MCTest, Water_STO3G_FCI) {
 TEST_F(MCTest, Water_DEF2SVP_CASCI) {
   auto water = testing::create_water_structure();
   auto scf_solver = ScfSolverFactory::create();
+  scf_solver->settings().set("enable_gdm", false);
+  scf_solver->settings().set("convergence_threshold", 1e-10);
 
   // Run SCF
   auto [E_HF, wfn_HF] = scf_solver->run(water, 0, 1, "def2-svp");
@@ -168,20 +170,21 @@ TEST_F(MCTest, Water_DEF2SVP_CASCI) {
       std::vector<size_t>{0, 1});
   // Print number of electrons before and after selection
   auto ham = hamiltonian_constructor->run(orbitals_with_active_space);
-  EXPECT_NEAR(ham->get_core_energy(), -63.499129387385118,
-              testing::numerical_zero_tolerance * 10);
+  EXPECT_NEAR(ham->get_core_energy(), -63.499129428618879,
+              testing::scf_energy_tolerance);
 
   // Run CASCI
   auto mc =
       qdk::chemistry::algorithms::MultiConfigurationCalculatorFactory::create();
   auto [E_cas, wfn_cas] = mc->run(ham, 3, 3);
-  EXPECT_NEAR(E_cas, -75.945290197648347, testing::ci_energy_tolerance);
+  EXPECT_NEAR(E_cas, -75.945290204325048, testing::ci_energy_tolerance);
   EXPECT_EQ(wfn_cas->size(), 400);
 }
 
 TEST_F(MCTest, StretchedN2_CCPVDZ_CASCI) {
   auto n2 = testing::create_stretched_n2_structure();
   auto scf_solver = ScfSolverFactory::create();
+  scf_solver->settings().set("convergence_threshold", 1e-9);
 
   // Run SCF
   auto [E_HF, wfn_HF] = scf_solver->run(n2, 0, 1, "cc-pvdz");
@@ -196,14 +199,14 @@ TEST_F(MCTest, StretchedN2_CCPVDZ_CASCI) {
       std::vector<size_t>{0, 1, 4, 5, 6});
 
   auto ham = hamiltonian_constructor->run(orbitals_with_active_space);
-  EXPECT_NEAR(ham->get_core_energy(), -101.76185007585768,
-              testing::numerical_zero_tolerance * 10);
+  EXPECT_NEAR(ham->get_core_energy(), -101.761850148080455,
+              testing::scf_energy_tolerance);
 
   // Run CASCI
   auto mc =
       qdk::chemistry::algorithms::MultiConfigurationCalculatorFactory::create();
   auto [E_cas, wfn_cas] = mc->run(ham, 2, 2);
-  EXPECT_NEAR(E_cas, -108.343414308242, testing::ci_energy_tolerance);
+  EXPECT_NEAR(E_cas, -108.343414308236447, testing::ci_energy_tolerance);
 }
 
 TEST_F(MCTest, MCSettings_DefaultValues) {

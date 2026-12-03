@@ -55,6 +55,7 @@ inline O2TestSetup create_o2_hf_setup(
   // HF calculation
   auto scf_factory = ScfSolverFactory::create("qdk");
   scf_factory->settings().set("method", "hf");
+  scf_factory->settings().set("convergence_threshold", 1e-9);
   auto [hf_energy, hf_wavefunction] =
       scf_factory->run(setup.structure, 0, multiplicity, basis_set);
 
@@ -100,8 +101,8 @@ inline std::shared_ptr<Wavefunction> run_mp2(const O2TestSetup& setup) {
 }
 
 TEST_F(MP2Test, UMP2Energies_CCPVDZ) {
-  // Test the UMP2 energies against reference for cc-pvdz
-  double ref = -0.35094710125187589;
+  // Test the UMP2 energies against PySCF reference for cc-pvdz
+  double ref = -0.350947075830330;
 
   // Triplet O2 (unrestricted)
   auto setup = create_o2_hf_setup(3);

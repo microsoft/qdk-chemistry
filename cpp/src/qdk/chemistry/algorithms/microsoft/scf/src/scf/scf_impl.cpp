@@ -573,6 +573,30 @@ void SCFImpl::iterate_() {
   RowMajorMatrix P_last = RowMajorMatrix::Zero(
       num_density_matrices_ * num_atomic_orbitals_, num_atomic_orbitals_);
 
+  const auto rebuild_fock_and_energy = [&]() {
+#ifdef QDK_CHEMISTRY_ENABLE_MPI
+    TIMEIT(MPI_Bcast(P_.data(),
+                     num_density_matrices_ * num_atomic_orbitals_ *
+                         num_atomic_orbitals_,
+                     MPI_DOUBLE, 0, MPI_COMM_WORLD),
+           "MPI_Bcast(final_density)");
+#endif
+    if (cfg->mpi.world_rank == 0) {
+      QDK_LOGGER().info("Reset incremental Fock matrix");
+      reset_fock_();
+    }
+    auto [alpha, beta, omega] = get_hyb_coeff_();
+    eri_->build_JK(P_.data(), J_.data(), K_.data(), alpha, beta, omega);
+    update_fock_();
+    if (cfg->mpi.world_rank == 0) {
+      res.scf_total_energy = total_energy_();
+      if (std::isnan(res.scf_total_energy) ||
+          std::isinf(res.scf_total_energy)) {
+        throw std::runtime_error("NaN or INF Encountered in SCF Energy");
+      }
+    }
+  };
+
   for (auto step = 0; step < cfg->scf_algorithm.max_iteration; ++step) {
 #ifdef ENABLE_NVTX3
     nvtx3::scoped_range r{nvtx3::rgb{0, 0, 255}, "SCF::iterate_step"};
@@ -603,15 +627,14 @@ void SCFImpl::iterate_() {
 
     update_fock_();
 
-    res.scf_total_energy = total_energy_();
-
     if (cfg->mpi.world_rank == 0) {
+      res.scf_total_energy = total_energy_();
       if (std::isnan(res.scf_total_energy) or std::isinf(res.scf_total_energy))
         throw std::runtime_error("NaN or INF Encountered in SCF Energy");
 
-      // Check convergence
+      // Check convergence; any density change from the final iterate is
+      // reconciled with F_ and res.scf_total_energy after the loop.
       res.converged = scf_algorithm_->check_convergence(*this);
-      // Perform SCF Algorithm iteration only if not converged
       scf_algorithm_->iterate(*this);
 
       res.scf_iterations = step + 1;
@@ -630,34 +653,121 @@ void SCFImpl::iterate_() {
         fmt::format("SCF failed to converge after {} steps",
                     cfg->scf_algorithm.max_iteration));
   }
-  // update eigenvalues for GDM as GDM never updates eigenvalues_
-  if (ctx_.cfg->scf_algorithm.method == SCFAlgorithmName::GDM ||
-      ctx_.cfg->scf_algorithm.method == SCFAlgorithmName::DIIS_GDM) {
-    if (cfg->mpi.world_rank == 0) {
-      QDK_LOGGER().info("Reset incremental Fock matrix");
-      reset_fock_();
+  const auto diagonalize_mo_block = [&](const RowMajorMatrix& F_mo,
+                                        Eigen::Map<RowMajorMatrix>& C_spin,
+                                        double* eval_row, int offset,
+                                        int block_size) {
+    if (block_size <= 0) {
+      return;
     }
-    auto [alpha, beta, omega] = get_hyb_coeff_();
-    eri_->build_JK(P_.data(), J_.data(), K_.data(), alpha, beta, omega);
-    update_fock_();
+    RowMajorMatrix subblock =
+        F_mo.block(offset, offset, block_size, block_size);
+    lapack::syev(lapack::Job::Vec, lapack::Uplo::Lower, block_size,
+                 subblock.data(), block_size, eval_row + offset);
+    subblock.transposeInPlace();
+    RowMajorMatrix rotated =
+        C_spin.block(0, offset, num_atomic_orbitals_, block_size) * subblock;
+    C_spin.block(0, offset, num_atomic_orbitals_, block_size) = rotated;
+  };
 
+  const auto pseudo_canonicalize_orbitals = [&]() {
     if (ctx_.cfg->scf_orbital_type == SCFOrbitalType::RestrictedOpenShell) {
-      const auto rohf_convergence_matrices =
-          scf_algorithm_->build_rohf_convergence_matrices(*this);
-      const auto& effective_fock = std::get<0>(rohf_convergence_matrices);
-      scf_algorithm_->solve_fock_eigenproblem(
-          effective_fock, S_, X_, C_, eigenvalues_, P_, nelec_,
-          num_atomic_orbitals_, num_molecular_orbitals_, 0);
+      Eigen::Map<RowMajorMatrix> C_spin(C_.data(), num_atomic_orbitals_,
+                                        num_molecular_orbitals_);
+      const auto F_up =
+          F_.block(0, 0, num_atomic_orbitals_, num_atomic_orbitals_);
+      const auto F_dn = F_.block(num_atomic_orbitals_, 0, num_atomic_orbitals_,
+                                 num_atomic_orbitals_);
+      RowMajorMatrix F_avg = 0.5 * (F_up + F_dn);
+      RowMajorMatrix F_mo = C_spin.transpose() * F_avg * C_spin;
+      F_mo = 0.5 * (F_mo + F_mo.transpose().eval());
+      double* eval_row = eigenvalues_.data();
+      const int n_closed = nelec_[1];
+      const int n_open = nelec_[0] - nelec_[1];
+      const int n_virtual = num_molecular_orbitals_ - nelec_[0];
+      diagonalize_mo_block(F_mo, C_spin, eval_row, 0, n_closed);
+      diagonalize_mo_block(F_mo, C_spin, eval_row, n_closed, n_open);
+      diagonalize_mo_block(F_mo, C_spin, eval_row, nelec_[0], n_virtual);
     } else {
       for (int i = 0; i < num_orbital_spin_blocks_; ++i) {
-        scf_algorithm_->solve_fock_eigenproblem(
-            F_, S_, X_, C_, eigenvalues_, P_, nelec_, num_atomic_orbitals_,
-            num_molecular_orbitals_, i);
+        Eigen::Map<RowMajorMatrix> C_spin(
+            C_.data() + i * num_atomic_orbitals_ * num_molecular_orbitals_,
+            num_atomic_orbitals_, num_molecular_orbitals_);
+        Eigen::Map<const RowMajorMatrix> F_spin(
+            F_.data() + i * num_atomic_orbitals_ * num_atomic_orbitals_,
+            num_atomic_orbitals_, num_atomic_orbitals_);
+        RowMajorMatrix F_mo = C_spin.transpose() * F_spin * C_spin;
+        F_mo = 0.5 * (F_mo + F_mo.transpose().eval());
+        double* eval_row = eigenvalues_.data() + i * num_molecular_orbitals_;
+        const int n_occ = nelec_[i];
+        const int n_virtual = num_molecular_orbitals_ - n_occ;
+        diagonalize_mo_block(F_mo, C_spin, eval_row, 0, n_occ);
+        diagonalize_mo_block(F_mo, C_spin, eval_row, n_occ, n_virtual);
       }
     }
-    scf_algorithm_->update_density_matrix(
-        P_, C_, ctx_.cfg->scf_orbital_type == SCFOrbitalType::Unrestricted,
-        nelec_[0], nelec_[1]);
+  };
+
+  // Re-evaluate Fock and energy whenever the final iteration updated P_.
+  int8_t density_changed = 0;
+  if (cfg->mpi.world_rank == 0) {
+    if (cfg->scf_algorithm.enable_damping &&
+        (ctx_.cfg->scf_algorithm.method == SCFAlgorithmName::DIIS ||
+         ctx_.cfg->scf_algorithm.method == SCFAlgorithmName::DIIS_GDM)) {
+      // Damping blends P_ without changing C_; rebuild P_ from C_ so the
+      // returned energy and Fock matrix match the orbitals (skipping ASAHF's
+      // fractional occupations).
+      scf_algorithm_->update_density_matrix(
+          P_, C_, ctx_.cfg->scf_orbital_type == SCFOrbitalType::Unrestricted,
+          nelec_[0], nelec_[1]);
+    }
+    density_changed = (P_ != P_last) ? 1 : 0;
+  }
+#ifdef QDK_CHEMISTRY_ENABLE_MPI
+  TIMEIT(MPI_Bcast(&density_changed, 1, MPI_INT8_T, 0, MPI_COMM_WORLD),
+         "MPI_Bcast(density_changed)");
+#endif
+  if (density_changed) {
+    rebuild_fock_and_energy();
+  }
+
+  // Populate eigenvalues for GDM/DIIS_GDM via occupation-preserving
+  // pseudo-canonicalization, keeping the converged density and energy intact.
+  // If C_ was never populated (e.g. pure GDM with zero virtual orbitals), fall
+  // back to a full eigensolve and rebuild Fock/energy for that density.
+  if (ctx_.cfg->scf_algorithm.method == SCFAlgorithmName::GDM ||
+      ctx_.cfg->scf_algorithm.method == SCFAlgorithmName::DIIS_GDM) {
+    int8_t uninitialized_orbitals = 0;
+    if (cfg->mpi.world_rank == 0) {
+      if (C_.isZero()) {
+        if (ctx_.cfg->scf_orbital_type == SCFOrbitalType::RestrictedOpenShell) {
+          const auto rohf_convergence_matrices =
+              scf_algorithm_->build_rohf_convergence_matrices(*this);
+          const auto& effective_fock = std::get<0>(rohf_convergence_matrices);
+          scf_algorithm_->solve_fock_eigenproblem(
+              effective_fock, S_, X_, C_, eigenvalues_, P_, nelec_,
+              num_atomic_orbitals_, num_molecular_orbitals_, 0);
+        } else {
+          for (int i = 0; i < num_orbital_spin_blocks_; ++i) {
+            scf_algorithm_->solve_fock_eigenproblem(
+                F_, S_, X_, C_, eigenvalues_, P_, nelec_, num_atomic_orbitals_,
+                num_molecular_orbitals_, i);
+          }
+        }
+        scf_algorithm_->update_density_matrix(
+            P_, C_, ctx_.cfg->scf_orbital_type == SCFOrbitalType::Unrestricted,
+            nelec_[0], nelec_[1]);
+        uninitialized_orbitals = 1;
+      } else {
+        pseudo_canonicalize_orbitals();
+      }
+    }
+#ifdef QDK_CHEMISTRY_ENABLE_MPI
+    TIMEIT(MPI_Bcast(&uninitialized_orbitals, 1, MPI_INT8_T, 0, MPI_COMM_WORLD),
+           "MPI_Bcast(uninitialized_orbitals)");
+#endif
+    if (uninitialized_orbitals) {
+      rebuild_fock_and_energy();
+    }
   }
 }
 
