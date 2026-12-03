@@ -301,8 +301,7 @@ jobs:
           -DQDK_ENABLE_OPENMP=${{ runner.os == 'Linux' && 'ON' || 'OFF' }} \
           -DQDK_CHEMISTRY_ENABLE_COVERAGE=${{ matrix.enable-coverage && 'ON' || 'OFF' }} \
           -DBUILD_TESTING=ON \
-          -DMACIS_ENABLE_TESTS=ON \
-          -DQDK_ADDONS_DIR=${{ matrix.build-test-addon && format('{0}/cpp/tests/addon', github.workspace) || '' }}
+          -DMACIS_ENABLE_TESTS=ON
 
     - name: Build C++ library
       run: cmake --build "$BUILD_DIR"
@@ -331,6 +330,21 @@ jobs:
           echo "Exit code: $CTEST_EXIT_CODE"
           exit $CTEST_EXIT_CODE
         fi
+
+    # The test add-on is compiled into the library, so it gets a build that no
+    # other test uses.
+    - name: Build and run C++ plugin test
+      if: matrix.build-test-addon
+      run: |
+        cmake -S cpp -B "$BUILD_DIR-addon" \
+          -GNinja \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DQDK_UARCH="$QDK_UARCH" \
+          -DQDK_ALLOW_DEPENDENCY_FETCH=OFF \
+          -DBUILD_TESTING=ON \
+          -DQDK_ADDONS_DIR="${{ github.workspace }}/cpp/tests/addon"
+        cmake --build "$BUILD_DIR-addon" --target test_plugins
+        "$BUILD_DIR-addon/tests/test_plugins"
 
     - name: Install C++ library
       run: |

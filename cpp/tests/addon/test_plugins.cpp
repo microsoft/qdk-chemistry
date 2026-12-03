@@ -17,20 +17,9 @@
 
 using namespace qdk::chemistry;
 
-// The plugin of the test add-on (CMakeLists.txt) runs on the first use of an
+// The plugins of the test add-on (CMakeLists.txt) run on the first use of an
 // algorithm factory, which must be the first in the process.
 TEST(PluginTest, PluginsLoadAfterBuiltInImplementations) {
-  // Creating the SCF solver initializes the J/K builder registry first. The
-  // plugin registers "test_addon" only if the built-in SCF solver is
-  // registered.
-  EXPECT_NE(algorithms::ScfSolverFactory::create(), nullptr);
-  const auto available = algorithms::JKBuilderFactory::available();
-  EXPECT_NE(std::find(available.begin(), available.end(), "test_addon"),
-            available.end());
-}
-
-// A plugin that throws is reported as a warning, and later plugins still run.
-TEST(PluginTest, ThrowingPluginsAreReported) {
   std::ostringstream messages;
   auto logger = utils::Logger::get();
   struct LoggerGuard {
@@ -46,21 +35,19 @@ TEST(PluginTest, ThrowingPluginsAreReported) {
       std::make_shared<spdlog::sinks::ostream_sink_mt>(messages));
   utils::Logger::set_global_level(utils::LogLevel::warn);
 
-  static bool last_ran = false;
-  algorithms::detail::run_plugins(
-      {{"duplicate",
-        [] {
-          algorithms::JKBuilderFactory::register_instance(
-              [] { return algorithms::JKBuilderFactory::create("qdk"); });
-        }},
-       {"non_standard", [] { throw 42; }},
-       {"last", [] { last_ran = true; }}});
+  // Creating the SCF solver initializes the J/K builder registry first.
+  EXPECT_NE(algorithms::ScfSolverFactory::create(), nullptr);
+  const auto available = algorithms::JKBuilderFactory::available();
+  EXPECT_NE(std::find(available.begin(), available.end(), "test_addon"),
+            available.end());
 
   const std::string log = messages.str();
-  EXPECT_NE(log.find("Failed to load QDK/Chemistry plugin 'duplicate': "),
+  EXPECT_NE(log.find("Failed to load QDK/Chemistry plugin "
+                     "'qdk_test_addon::register_duplicate': "),
             std::string::npos);
   EXPECT_NE(log.find("already exists in registry"), std::string::npos);
-  EXPECT_NE(log.find("Failed to load QDK/Chemistry plugin 'non_standard'"),
+  EXPECT_NE(log.find("Failed to load QDK/Chemistry plugin "
+                     "'qdk_test_addon::throw_non_standard'"),
             std::string::npos);
-  EXPECT_TRUE(last_ran);
+  EXPECT_EQ(log.find("'qdk_test_addon::register_plugin'"), std::string::npos);
 }
