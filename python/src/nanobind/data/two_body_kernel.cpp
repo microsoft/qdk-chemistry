@@ -21,7 +21,8 @@ Interaction kernel :math:`g(r_{12})` of a two-electron operator.
 
 The integrals of a kernel are
 :math:`(mn|g|ls) = \int \phi_m(1) \phi_n(1) g(r_{12}) \phi_l(2) \phi_s(2)`.
-Kernels are immutable; the loaders return the kernel of the serialized type.
+Kernels are immutable; the loaders return the kernel of the serialized type,
+which must be one defined in QDK/Chemistry.
 )")
       .def_static("data_type_name", &TwoBodyKernel::data_type_name, R"(
 Return the wire-format identifier for two-body kernels.

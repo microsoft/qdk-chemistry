@@ -104,6 +104,7 @@ JKBuilder::_run_impl(
     std::shared_ptr<const data::TwoBodyKernel> j_kernel,
     std::shared_ptr<const data::TwoBodyKernel> k_kernel,
     std::shared_ptr<const data::SymmetryBlockedTensor<2>> densities) const {
+  const std::lock_guard lock(_mutex);
   utils::microsoft::initialize_backend();
   const size_t n = basis_set->get_num_atomic_orbitals();
   const bool restricted = detail::is_restricted(*densities);
@@ -167,6 +168,7 @@ JKGradientBuilder::_run_impl(
     std::shared_ptr<const data::TwoBodyKernel> j_kernel,
     std::shared_ptr<const data::TwoBodyKernel> k_kernel,
     std::shared_ptr<const data::SymmetryBlockedTensor<2>> densities) const {
+  const std::lock_guard lock(_mutex);
   utils::microsoft::initialize_backend();
   const size_t n = basis_set->get_num_atomic_orbitals();
   const bool restricted = detail::is_restricted(*densities);

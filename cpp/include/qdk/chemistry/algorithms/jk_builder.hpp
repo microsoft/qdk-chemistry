@@ -68,8 +68,8 @@ class JKBuilder
    * each contracted shell normalized, index the matrices
    * @param j_kernel Kernel g_J of J, or null to skip J
    * @param k_kernel Kernel g_K of K, or null to skip K
-   * @param densities Symmetric density matrices P_alpha and P_beta, the
-   * alpha-alpha and beta-beta blocks of a rank-2 spin-diagonal tensor
+   * @param densities Density matrices P_alpha and P_beta, the alpha-alpha and
+   * beta-beta blocks of a rank-2 spin-diagonal tensor
    * \endcond
    * @return J[P_s] and K[P_s] in the spin structure of the densities, each
    * null if skipped
@@ -117,7 +117,7 @@ class JKBuilder
  *
  * Derivatives with respect to the nuclear coordinates, at fixed density
  * matrices, of E_J = 1/2 Tr(P J[P]) for P = P_alpha + P_beta and of
- * E_K = -1/2 sum_s Tr(P_s K[P_s]), with J and K of the kernels g_J and g_K
+ * E_K = -1/2 sum_s Tr(P_s^T K[P_s]), with J and K of the kernels g_J and g_K
  * as in JKBuilder. The "qdk" ScfSolver builds its analytic gradients with the
  * builder named by its "jk_gradient_builder" setting.
  */

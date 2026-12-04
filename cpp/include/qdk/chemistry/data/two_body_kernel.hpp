@@ -16,7 +16,8 @@ namespace qdk::chemistry::data {
  *
  * The integrals of a kernel are
  * (mn|g|ls) = int phi_m(1) phi_n(1) g(r_12) phi_l(2) phi_s(2). Kernels are
- * immutable and serialized with their type and parameters.
+ * immutable and serialized with their type and parameters; the loaders read
+ * only the kernels defined in QDK/Chemistry.
  */
 class TwoBodyKernel : public DataClass,
                       public std::enable_shared_from_this<TwoBodyKernel> {

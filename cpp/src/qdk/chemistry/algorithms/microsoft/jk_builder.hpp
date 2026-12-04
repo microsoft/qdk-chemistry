@@ -6,6 +6,7 @@
 
 #include <map>
 #include <memory>
+#include <mutex>
 #include <qdk/chemistry/algorithms/jk_builder.hpp>
 #include <qdk/chemistry/data/settings.hpp>
 #include <string>
@@ -118,6 +119,8 @@ class JKBuilder : public algorithms::JKBuilder {
       const override;
 
  private:
+  /// Serializes runs, which update the cached basis set and engines
+  mutable std::mutex _mutex;
   /// Basis set of the cached integral engine
   mutable std::shared_ptr<data::BasisSet> _basis_set;
   /// The cached basis set in the format of the integral engine
@@ -178,6 +181,8 @@ class JKGradientBuilder : public algorithms::JKGradientBuilder {
       const override;
 
  private:
+  /// Serializes runs, which update the cached basis set and engines
+  mutable std::mutex _mutex;
   /// Basis set of the cached integral engine
   mutable std::shared_ptr<data::BasisSet> _basis_set;
   /// The cached basis set in the format of the integral engine

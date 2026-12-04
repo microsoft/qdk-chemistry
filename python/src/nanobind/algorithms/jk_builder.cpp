@@ -103,7 +103,7 @@ Args:
     basis_set (qdk_chemistry.data.BasisSet): Basis set whose atomic orbitals, in their order and with each contracted shell normalized, index the matrices.
     j_kernel (qdk_chemistry.data.TwoBodyKernel | None): Kernel of J, or ``None`` to skip J.
     k_kernel (qdk_chemistry.data.TwoBodyKernel | None): Kernel of K, or ``None`` to skip K.
-    densities (qdk_chemistry.data.symmetry.SymmetryBlockedTensorRank2): Symmetric density matrices, the alpha-alpha and beta-beta blocks of a spin-diagonal tensor.
+    densities (qdk_chemistry.data.symmetry.SymmetryBlockedTensorRank2): Density matrices, the alpha-alpha and beta-beta blocks of a spin-diagonal tensor.
 
 Returns:
     tuple[qdk_chemistry.data.symmetry.SymmetryBlockedTensorRank2 | None, qdk_chemistry.data.symmetry.SymmetryBlockedTensorRank2 | None]: J and K of each density matrix, in the spin structure of ``densities``, each ``None`` if skipped.
@@ -192,7 +192,7 @@ A J/K gradient builder builds the nuclear gradients, at fixed density matrices
 :math:`P_s`, of the mean-field Coulomb energy
 :math:`E_J = \tfrac{1}{2} \operatorname{Tr}(P J[P])` with
 :math:`P = P_\alpha + P_\beta` and of the exchange energy
-:math:`E_K = -\tfrac{1}{2} \sum_s \operatorname{Tr}(P_s K[P_s])`, with
+:math:`E_K = -\tfrac{1}{2} \sum_s \operatorname{Tr}(P_s^T K[P_s])`, with
 :math:`J` and :math:`K` of the kernels :math:`g_J` and :math:`g_K` as in
 :class:`JKBuilder`. The ``qdk`` SCF solver builds its analytic gradients with
 the builder named by its ``jk_gradient_builder`` setting.

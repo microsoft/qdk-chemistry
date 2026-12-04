@@ -34,7 +34,7 @@ A J/K gradient builder computes the derivatives with respect to the nuclear coor
 
    E_J = \tfrac{1}{2} \operatorname{Tr}(\mathbf{P} \mathbf{J}[\mathbf{P}]),
    \qquad
-   E_K = -\tfrac{1}{2} \sum_{s = \alpha, \beta} \operatorname{Tr}(\mathbf{P}^s \mathbf{K}[\mathbf{P}^s]),
+   E_K = -\tfrac{1}{2} \sum_{s = \alpha, \beta} \operatorname{Tr}((\mathbf{P}^s)^T \mathbf{K}[\mathbf{P}^s]),
 
 with :math:`\mathbf{P} = \mathbf{P}^\alpha + \mathbf{P}^\beta`.
 
@@ -57,7 +57,7 @@ Two-body kernels
    A builder raises an error for a kernel it does not support.
 
 Density matrices
-   Symmetric matrices in these atomic orbitals, the alpha-alpha and beta-beta blocks of a spin-diagonal :class:`~qdk_chemistry.data.symmetry.SymmetryBlockedTensorRank2`, which :func:`~qdk_chemistry.data.symmetry.make_spin_diagonal_rank2_sbt` builds.
+   Matrices in these atomic orbitals, the alpha-alpha and beta-beta blocks of a spin-diagonal :class:`~qdk_chemistry.data.symmetry.SymmetryBlockedTensorRank2`, which :func:`~qdk_chemistry.data.symmetry.make_spin_diagonal_rank2_sbt` builds.
    On a restricted spin axis the two blocks share storage, and the builders compute :math:`\mathbf{J}` and :math:`\mathbf{K}` once.
 
 .. rubric:: Using J/K builders in an SCF calculation
