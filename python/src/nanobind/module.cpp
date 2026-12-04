@@ -28,6 +28,7 @@ void bind_stability(nb::module_& m);
 void bind_stability_result(nb::module_& m);
 void bind_nuclear_gradients(nb::module_& m);
 void bind_nuclear_hessian(nb::module_& m);
+void bind_two_body_kernel(nb::module_& m);
 void bind_settings(nb::module_& m);
 void bind_structure(nb::module_& m);
 void bind_basis_set(nb::module_& m);
@@ -39,6 +40,7 @@ void bind_mcscf(nb::module_& m);
 void bind_hamiltonian_constructor(nb::module_& m);
 void bind_effective_hamiltonian_constructor(nb::module_& m);
 void bind_hamiltonian_factorization(nb::module_& m);
+void bind_jk_builder(nb::module_& m);
 void bind_double_factorization(nb::module_& m);
 void bind_scf(nb::module_& m);
 void bind_nuclear_derivative(nb::module_& m);
@@ -106,6 +108,7 @@ NB_MODULE(_core, m) {
   bind_stability_result(data);
   bind_nuclear_gradients(data);
   bind_nuclear_hessian(data);
+  bind_two_body_kernel(data);
   bind_pauli_operator(data);
   bind_majorana_mapping(
       data);  // Depends on SparsePauliWord from pauli_operator
@@ -118,6 +121,7 @@ NB_MODULE(_core, m) {
   bind_hamiltonian_constructor(algorithms);
   bind_effective_hamiltonian_constructor(algorithms);
   bind_hamiltonian_factorization(algorithms);
+  bind_jk_builder(algorithms);
   bind_double_factorization(algorithms);
   bind_scf(algorithms);
   bind_nuclear_derivative(algorithms);
