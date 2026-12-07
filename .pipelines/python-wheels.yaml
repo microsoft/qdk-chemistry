@@ -26,31 +26,11 @@ parameters:
 - name: matrix
   type: object
   default:
-  - name: linux_x86_64
-    os: linux
-    arch: x86_64
-    march: x86-64-v3
-    imageName: Ubuntu24.04Nightly
-  - name: linux_aarch64
-    os: linux
-    arch: aarch64
-    march: armv8-a
-    imageName: 1es-pt-azurelinux3-arm
-  - name: macos_arm64
-    os: macOS
-    arch: aarch64
-    march: armv8-a
-    imageName: ACES_VM_SharedPool_Tahoe
   - name: windows_x86_64
     os: windows
     arch: x86_64
     march: AVX2
     imageName: windows-2025-1espt
-  - name: windows_aarch64
-    os: windows
-    arch: aarch64
-    march: armv8.0
-    imageName: windows-2025-arm64-1espt
   displayName: Target platforms
 - name: pythonVersions
   type: stringList
