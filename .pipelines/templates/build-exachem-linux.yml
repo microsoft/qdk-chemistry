@@ -39,6 +39,7 @@ steps:
     echo "Building ExaChem (Linux $QDK_UARCH, BLIS+LibFLAME)..."
     docker run --rm \
       --platform linux/amd64 \
+      -e JOBS=24 \
       -v "$QDK_AGENT_BUILD_DIRECTORY:/workspace:rshared" \
       -w /workspace/qdk-chemistry \
       "$QDK_BUILD_IMAGE" \
