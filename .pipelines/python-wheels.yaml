@@ -26,11 +26,11 @@ parameters:
 - name: matrix
   type: object
   default:
-  - name: windows_aarch64
-    os: windows
-    arch: aarch64
-    march: armv8.0
-    imageName: windows-2025-arm64-1espt
+  - name: linux_x86_64
+    os: linux
+    arch: x86_64
+    march: x86-64-v3
+    imageName: Ubuntu24.04Nightly
   displayName: Target platforms
 - name: pythonVersions
   type: stringList
