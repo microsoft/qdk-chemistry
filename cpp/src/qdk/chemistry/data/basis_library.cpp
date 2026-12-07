@@ -65,10 +65,18 @@ get_basis_for_nuclear_charge(const double nuclear_charge,
   auto nuclear_charge_string = std::to_string(static_cast<int>(nuclear_charge));
 
   // get element specific data
-  auto element_data = data["elements"][nuclear_charge_string];
+  if (!data.contains("elements") ||
+      !data["elements"].contains(nuclear_charge_string)) {
+    return {shells, ecp_shells, num_ecp_elecs};
+  }
+  const auto& element_data = data["elements"].at(nuclear_charge_string);
+  if (!element_data.contains("electron_shells") ||
+      !element_data.at("electron_shells").is_array()) {
+    return {shells, ecp_shells, num_ecp_elecs};
+  }
 
   // iterate over electron shells
-  for (const auto& shell : element_data["electron_shells"]) {
+  for (const auto& shell : element_data.at("electron_shells")) {
     for (size_t i = 0; i < shell["coefficients"].size(); i++) {
       size_t am_size = shell["angular_momentum"].size();
       size_t momentum = shell["angular_momentum"][am_size > 1 ? i : 0];
@@ -91,9 +99,9 @@ get_basis_for_nuclear_charge(const double nuclear_charge,
 
   // handle ecps
   if (element_data.contains("ecp_electrons")) {
-    auto num_core_elec = element_data["ecp_electrons"].get<int>();
+    auto num_core_elec = element_data.at("ecp_electrons").get<int>();
     num_ecp_elecs = static_cast<size_t>(num_core_elec);
-    auto ecp_data = element_data["ecp_potentials"];
+    const auto& ecp_data = element_data.at("ecp_potentials");
     for (const auto& ecp_entry : ecp_data) {
       // only support scalar_ecp
       if (ecp_entry["ecp_type"].get<std::string>() != "scalar_ecp") {

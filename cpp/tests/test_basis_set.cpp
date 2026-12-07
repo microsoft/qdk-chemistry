@@ -1881,8 +1881,8 @@ TEST_F(BasisSetTest, FromElementMapInvalidECP) {
 TEST_F(BasisSetTest, FromIndexMapInvalidECP) {
   auto structure = testing::create_agh_structure();
   std::map<size_t, std::string> index_map;
-  index_map[0] = "cc-pvdz";
-  index_map[1] = "def2-svp";
+  index_map[0] = "def2-svp";
+  index_map[1] = "cc-pvdz";
   EXPECT_NO_THROW(BasisSet::from_index_map(index_map, structure));
 }
 
@@ -1931,6 +1931,26 @@ TEST_F(BasisSetTest, FromIndexMapInvalidBasisSet) {
   index_map[2] = "sto-3g";
   EXPECT_THROW(BasisSet::from_index_map(index_map, structure),
                std::invalid_argument);
+}
+
+// STO-3G only defines elements through Xe (Z=54), so Au (Z=79) has no entry in
+// the archive. Putting Au before a supported atom (C) verifies that all three
+// factories reject the missing element instead of silently emitting zero shells
+// for atom 0 while still reporting two atoms in the resulting BasisSet.
+TEST_F(BasisSetTest, FactoriesRejectUnsupportedElement) {
+  Eigen::MatrixXd coords(2, 3);
+  coords << 0.0, 0.0, 0.0, 0.0, 0.0, 4.0;
+  auto structure =
+      std::make_shared<Structure>(coords, std::vector<std::string>{"Au", "C"});
+
+  EXPECT_THROW(BasisSet::from_basis_name("sto-3g", structure),
+               std::invalid_argument);
+  EXPECT_THROW(BasisSet::from_element_map({{"Au", "sto-3g"}, {"C", "sto-3g"}},
+                                          structure),
+               std::invalid_argument);
+  EXPECT_THROW(
+      BasisSet::from_index_map({{0, "sto-3g"}, {1, "sto-3g"}}, structure),
+      std::invalid_argument);
 }
 
 // Test basis set name normalization for filesystem safety
