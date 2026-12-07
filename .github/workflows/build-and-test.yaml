@@ -35,6 +35,7 @@ permissions:
 
 jobs:
   coverage:
+    if: ${{ github.event_name != 'workflow_dispatch' }}
     name: ${{ matrix.os-name }} Build, Test, and Coverage Analysis
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -635,6 +636,7 @@ jobs:
         fail-on-error: false
 
   coverage-windows:
+    if: ${{ github.event_name != 'workflow_dispatch' }}
     name: ${{ matrix.compiler }} - Build & test (Windows)
     runs-on: [self-hosted, 1ES.Pool=1es-gh-Dads_v5-pool-wus2, 1ES.ImageOverride=windows-2025-1espt, 'JobId=qdk_chemistry-win-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_number }}-${{ github.run_attempt }}']
     timeout-minutes: 480
@@ -874,8 +876,6 @@ jobs:
         include:
         - compiler: msvc
           uarch: armv8.0
-        - compiler: clang-cl
-          uarch: armv8-a
     env:
       VCPKG_TRIPLET: arm64-windows-static-md
       # MSVC and clang-cl use different spellings for the ARMv8-A baseline.
@@ -925,7 +925,7 @@ jobs:
         # Limit concurrent compiles to avoid MSVC heap exhaustion.
         $cpu = [int]$env:NUMBER_OF_PROCESSORS
         $ramGB = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
-        $jobs = [math]::Min($cpu, [math]::Max(1, [math]::Floor($ramGB / 12)))
+        $jobs = [math]::Min($cpu, [math]::Max(1, [math]::Floor($ramGB / 16)))
         Write-Host "CPUs=$cpu RAM=${ramGB}GB -> CMAKE_BUILD_PARALLEL_LEVEL=$jobs"
         "CMAKE_BUILD_PARALLEL_LEVEL=$jobs" >> $env:GITHUB_ENV
         Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free
