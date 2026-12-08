@@ -469,14 +469,31 @@ TEST(DsrgPT2Test, PreservesModelOrbitals) {
   const auto expected = downfold(coefficients);
   const auto result = downfold(model);
   const auto restored = qcd::Hamiltonian::from_json(result->to_json());
+  const auto expect_same_index_set =
+      [](const std::shared_ptr<const qcd::SymmetryBlockedIndexSet>& actual,
+         const std::shared_ptr<const qcd::SymmetryBlockedIndexSet>& expected) {
+        ASSERT_NE(actual, nullptr);
+        ASSERT_NE(actual->symmetries(), nullptr);
+        EXPECT_EQ(*actual->symmetries(), *expected->symmetries());
+        EXPECT_EQ(actual->extents(), expected->extents());
+        EXPECT_EQ(actual->labels().size(), expected->labels().size());
+        for (const auto& label : expected->labels()) {
+          ASSERT_TRUE(actual->has(label));
+          const auto actual_idx = actual->indices(label);
+          const auto expected_idx = expected->indices(label);
+          EXPECT_EQ(
+              std::vector<std::uint32_t>(actual_idx.begin(), actual_idx.end()),
+              std::vector<std::uint32_t>(expected_idx.begin(),
+                                         expected_idx.end()));
+        }
+      };
   for (const auto& output : {result, restored}) {
     const auto orbitals = output->get_orbitals();
     ASSERT_NE(std::dynamic_pointer_cast<qcd::ModelOrbitals>(orbitals), nullptr);
     EXPECT_TRUE(orbitals->is_restricted());
     EXPECT_EQ(orbitals->get_num_molecular_orbitals(), norb);
-    EXPECT_EQ(orbitals->active_indices()->to_json(), p_indices->to_json());
-    EXPECT_EQ(orbitals->inactive_indices()->to_json(),
-              inactive_indices->to_json());
+    expect_same_index_set(orbitals->active_indices(), p_indices);
+    expect_same_index_set(orbitals->inactive_indices(), inactive_indices);
     EXPECT_NEAR(output->get_core_energy(), expected->get_core_energy(), 1e-12);
     EXPECT_LT(max_abs(std::get<0>(output->get_one_body_integrals()) -
                       std::get<0>(expected->get_one_body_integrals())),
