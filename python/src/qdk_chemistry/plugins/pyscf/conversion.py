@@ -32,6 +32,7 @@ Examples:
 # Licensed under the MIT License. See LICENSE.txt in the project root for license information.
 # --------------------------------------------------------------------------------------------
 
+import math
 from collections import Counter
 from collections.abc import Callable
 from typing import TypeVar
@@ -514,12 +515,12 @@ def orbitals_to_scf(
 
     # Fractional (e.g. natural-orbital) occupations sum to an integer only up to round-off.
     occupation_sums = (float(np.sum(occ_alpha)), float(np.sum(occ_beta)))
-    n_alpha, n_beta = (round(total) for total in occupation_sums)
-    if any(abs(total - count) > 1e-6 for total, count in zip(occupation_sums, (n_alpha, n_beta), strict=True)):
+    if not all(math.isclose(total, round(total)) for total in occupation_sums):
         raise ValueError(
             "Occupations must sum to an integer number of electrons per spin; "
             f"got alpha={occupation_sums[0]!r}, beta={occupation_sums[1]!r}."
         )
+    n_alpha, n_beta = (round(total) for total in occupation_sums)
     n_electrons = n_alpha + n_beta
     multiplicity = abs(n_alpha - n_beta) + 1
 
