@@ -15,13 +15,8 @@ from qdk.test_utils import dump_operation_on_state
 from qdk_chemistry.algorithms.circuit_mapper import SOSSAMapper
 from qdk_chemistry.algorithms.circuit_mapper.sossa_mapper import _compressed_givens_angles
 from qdk_chemistry.algorithms.hamiltonian_unitary_builder.block_encoding.sossa import SOSSABuilder
-from qdk_chemistry.data import AlgorithmRef, Circuit, DFTHCHamiltonianContainer, QubitOperator
+from qdk_chemistry.data import AlgorithmRef, Circuit, DFTHCHamiltonianContainer
 from qdk_chemistry.data.circuit import CircuitMetadata
-from qdk_chemistry.data.qubit_operator.containers.sum_of_squares import (
-    RotatedPaulis,
-    SumOfSquaresContainer,
-    SumOfSquaresMetadata,
-)
 from qdk_chemistry.data.unitary_representation.base import UnitaryRepresentation
 from qdk_chemistry.data.unitary_representation.containers.sossa import SOSSABlockEncodingContainer
 from qdk_chemistry.utils.qsharp import QSHARP_UTILS, get_qsharp_context, use_qsharp_context
@@ -508,82 +503,6 @@ class TestSOSSAMapper:
                 sf_data, dq_data, 2, 3, True, 1, dq_swap_bits, False
             )
 
-    @pytest.mark.parametrize("measure", [False, True], ids=["unitary", "measured"])
-    @pytest.mark.parametrize("swap_bits", [(1, 1), (2, 0)], ids=["K2K2", "K4K1"])
-    @pytest.mark.parametrize("run_adjoint", [False, True], ids=["forward", "adjoint"])
-    def test_amortized_sweep_holds_each_batch_and_returns_the_lenders(
-        self, qsharp_test_utils, measure: bool, swap_bits: tuple[int, int], run_adjoint: bool
-    ) -> None:
-        """Check amortized batches, lender restoration, and mutation detection."""
-        rng = np.random.default_rng(7)
-        width, num_batches = 2, 3
-        sf_tables = rng.integers(0, 2, (num_batches, 4, width)).astype(bool).tolist()
-        dq_tables = rng.integers(0, 2, (num_batches, 2, width)).astype(bool).tolist()
-        num_lenders = width * ((1 << max(swap_bits)) - 1)
-
-        def run(loaded_sf: list) -> bool:
-            """Load the supplied batches and erase the expected tables."""
-            return qsharp_test_utils.SOSSAWalkTests.TestAmortizedSweepRecordsEachBatch(
-                loaded_sf,
-                dq_tables,
-                sf_tables,
-                dq_tables,
-                [2, 1, 0],
-                *swap_bits,
-                num_lenders,
-                measure,
-                run_adjoint,
-                False,
-                [],
-            )
-
-        assert all(run(sf_tables) for _ in range(_ROUND_TRIP_TRIALS))
-        mutated = [[row[:] for row in table] for table in sf_tables]
-        for row in mutated[1]:
-            row[0] = not row[0]
-        assert not all(run(mutated) for _ in range(4 * _ROUND_TRIP_TRIALS))
-
-    @pytest.mark.parametrize("measure", [False, True])
-    @pytest.mark.parametrize("run_adjoint", [False, True])
-    def test_amortized_skew_sweep_repairs_out_of_box_phases(self, qsharp_test_utils, measure, run_adjoint):
-        """Check boxed amortized sweeps and reject a corrupted batch."""
-        rng = np.random.default_rng(19)
-        sf_tables = rng.integers(0, 2, (2, 12, 1)).astype(bool).tolist()
-        dq_tables = rng.integers(0, 2, (2, 2, 1)).astype(bool).tolist()
-        for corrupted in (False, True):
-            loaded = [[row[:] for row in table] for table in sf_tables]
-            if corrupted:
-                loaded[0][0][0] = not loaded[0][0][0]
-            returned = (
-                qsharp_test_utils.SOSSAWalkTests.TestAmortizedSweepRecordsEachBatch(
-                    loaded,
-                    dq_tables,
-                    sf_tables,
-                    dq_tables,
-                    [1, 0],
-                    0,
-                    0,
-                    0,
-                    measure,
-                    run_adjoint,
-                    True,
-                    [(2, 3), (2, 3)],
-                )
-                for _ in range(64 if corrupted else 16)
-            )
-            assert all(returned) != corrupted
-
-    def test_amortized_skew_lookup_uses_the_unpadded_box(self, qsharp_test_context, qsharp_test_utils):
-        """Check the amortized SF lookup costs one Toffoli per box node after the root."""
-        data = [[bool(i % 2)] for i in range(9 * 16)]
-        counts = [
-            qsharp_test_context.logical_counts(
-                qsharp_test_utils.SOSSAWalkTests.TestAmortizedLookupRoundResourceProbe, data, [(4, 9), (4, 9)], skew
-            )
-            for skew in (False, True)
-        ]
-        assert [count["cczCount"] + count["ccixCount"] for count in counts] == [143, 80]
-
     def test_signed_two_term_block_encoding_matches_hand_calculation(self):
         operator = factorized_hamiltonian_to_sossa_operator(create_random_factorized_hamiltonian(1, 1, 1, 1))
         sossa = operator.get_container()
@@ -704,11 +623,7 @@ class TestSelectFullFidelity:
         rotation_batch_size: int = 0,
         lookup_method: str = "select",
         max_swap_address_bits: int = -1,
-        amortize_batch_lookups: bool = False,
-        measure_angle_words: bool = False,
-        angle_words: str = "default",
-        givens_tree: bool = False,
-        givens_controlled_adder: bool = False,
+        angle_words: str = "compressed",
         one_hot: bool = False,
         one_hot_pairs: bool = False,
     ) -> dict:
@@ -723,14 +638,14 @@ class TestSelectFullFidelity:
         two_body = np.array([unit_angles() for _ in range(num_ranks * (num_bases + 1))])
         if angle_words == "compressed":
             # Mirrors SOSSAMapper._build_select: full-angle words reduce on the one-bit-finer grid.
-            grid_bits = rotation_bit_precision + int(givens_controlled_adder)
+            grid_bits = rotation_bit_precision + 1
             one_body = _compressed_givens_angles(one_body, grid_bits)
             two_body = _compressed_givens_angles(two_body, grid_bits)
         elif angle_words == "truncated":
-            # Negative control: keep the low rotation_bit_precision - 2 bits of each word without reducing the angle.
-            step = 4.0 * np.pi / 2**rotation_bit_precision
+            # Negative control: truncate full-angle words without propagating the sign.
+            step = 2.0 * np.pi / 2**rotation_bit_precision
             one_body, two_body = (
-                (np.round(t / step).astype(int) % (1 << (rotation_bit_precision - 2))) * step
+                (np.round(t / step).astype(int) % (1 << (rotation_bit_precision - 1))) * step
                 for t in (one_body, two_body)
             )
         num_sf_rows = num_ranks * num_bases
@@ -744,17 +659,11 @@ class TestSelectFullFidelity:
             # Indexed b * R + r, matching both BuildSFRotationBatch and the direct path.
             "TwoBodyRotationAngles": two_body.tolist(),
             "rotationBitPrecision": rotation_bit_precision,
-            "compressedAngleWords": angle_words != "default",
             "rotationBatchSize": rotation_batch_size,
             # Mirrors SOSSAMapper._run_impl: "select" is a swap network capped at width 0.
             "borrowDirty": lookup_method == "dirty_select_swap",
             "maxSwapBits": 0 if lookup_method == "select" else max_swap_address_bits,
-            "amortizeBatchLookups": amortize_batch_lookups,
-            "measureAngleWords": measure_angle_words,
             "useSkewTree": lookup_method == "skew_tree",
-            "recomputeOuterRegisters": False,
-            "givensTree": givens_tree,
-            "givensControlledAdder": givens_controlled_adder,
             "numFreeRiderBits": 2 + rank_bits,
             "signQubitIndex": -1,
             # One vector per row; the b == B rows get none since SELECT leaves the system alone there.
@@ -834,8 +743,7 @@ class TestSelectFullFidelity:
         )
 
     @pytest.mark.parametrize("lookup_method", ["select", "skew_tree"])
-    @pytest.mark.parametrize("controlled_adder", [False, True])
-    def test_one_hot_select_without_two_body_ranks(self, qsharp_test_context, lookup_method, controlled_adder):
+    def test_one_hot_select_without_two_body_ranks(self, qsharp_test_context, lookup_method):
         """Check one-body-only one-hot SELECT against direct rotations."""
         angles = list(np.random.default_rng(7).uniform(0.3, 2.8, size=8))
         data = self._select_data(
@@ -843,7 +751,6 @@ class TestSelectFullFidelity:
             5,
             num_ranks=0,
             lookup_method=lookup_method,
-            givens_controlled_adder=controlled_adder,
             one_hot=True,
         )
         reference = self._run_select(qsharp_test_context, data, system_angles=angles)
@@ -905,32 +812,13 @@ class TestSelectFullFidelity:
         ],
         ids=["N3R1B1", "N4R1B2"],
     )
-    @pytest.mark.parametrize(
-        ("lookup_method", "amortize", "measure"),
-        [
-            ("select", False, False),
-            ("select_swap", False, False),
-            ("dirty_select_swap", False, False),
-            ("select", False, True),
-            ("dirty_select_swap", False, True),
-            ("dirty_select_swap", True, False),
-            ("dirty_select_swap", True, True),
-            ("skew_tree", False, False),
-            ("skew_tree", False, True),
-            ("skew_tree", True, False),
-            ("skew_tree", True, True),
-            ("select", True, False),
-            ("select", True, True),
-        ],
-    )
+    @pytest.mark.parametrize("lookup_method", ["select", "select_swap", "dirty_select_swap", "skew_tree"])
     def test_streamed_rotation_angles_match_the_resident_register(
         self,
         qsharp_test_context,
         dims: tuple[int, int, int, int],
         bit_precision: int,
         lookup_method: str,
-        amortize: bool,
-        measure: bool,
     ):
         """Check streamed and resident angle loads preserve SELECT."""
         num_orbitals, num_ranks, num_bases, num_copies = dims
@@ -960,8 +848,6 @@ class TestSelectFullFidelity:
                             num_orbitals,
                             rotation_batch_size=batch,
                             lookup_method=lookup_method,
-                            amortize_batch_lookups=amortize,
-                            measure_angle_words=measure,
                             **kwargs,
                         ),
                         xo_value=xo_value,
@@ -971,7 +857,7 @@ class TestSelectFullFidelity:
                     # Erasure leaves an outcome-dependent global phase, so compare overlap magnitude.
                     fidelity = abs(np.vdot(reference, streamed))
                     assert fidelity == pytest.approx(1.0, abs=1e-9), (
-                        f"lambda={batch} lookup={lookup_method} amortize={amortize} measure={measure} "
+                        f"lambda={batch} lookup={lookup_method} "
                         f"xo={xo_value} b={b_value} disagrees with the resident register: fidelity={fidelity}"
                     )
 
@@ -1022,71 +908,6 @@ class TestSelectFullFidelity:
         return state
 
     @pytest.mark.parametrize(
-        ("dims", "num_positive", "gradient_lookup", "num_reference"),
-        [
-            ((2, 1, 1, 2), 1, None, 4),
-            ((3, 2, 2, 2), 2, None, 3),
-            ((3, 3, 1, 1), 1, {}, 2),
-            ((5, 2, 1, 1), 5, None, 0),
-            ((4, 3, 1, 2), 2, {"lookup_method": "skew_tree"}, 0),
-            (
-                (4, 3, 1, 2),
-                3,
-                {
-                    "lookup_method": "dirty_select_swap",
-                    "rotation_batch_size": 2,
-                    "amortize_batch_lookups": True,
-                    "measure_angle_words": True,
-                },
-                0,
-            ),
-        ],
-    )
-    def test_recomputed_outer_registers_match_the_loaded_free_rider(
-        self, qsharp_test_context, dims, num_positive, gradient_lookup, num_reference
-    ):
-        """Check recomputed SELECT matches free-rider SELECT and rejects corrupted thresholds or ordering."""
-        num_orbitals, num_ranks, num_bases, num_copies = dims
-        num_sf = num_ranks * num_copies
-        use_phase_gradient = gradient_lookup is not None
-        default = self._select_data(
-            num_orbitals,
-            rotation_bit_precision=5,
-            num_ranks=num_ranks,
-            num_bases=num_bases,
-            num_copies=num_copies,
-            **(gradient_lookup or {}),
-        )
-        default["numPositiveOneBody"] = num_positive
-        rank_span = 1 << (math.ceil(math.log2(num_ranks)) if num_ranks > 1 else 0)
-        sf_span = rank_span * num_copies
-        e2_order = [sf_span + a for a in range(num_orbitals)] + [
-            (row % num_copies) * rank_span + row // num_copies for row in range(num_sf)
-        ]
-        recompute = {**default, "recomputeOuterRegisters": True, "numFreeRiderBits": 0}
-        kwargs = {"use_phase_gradient": use_phase_gradient, "num_reference": num_reference}
-        reference = self._run_entangled_select(
-            qsharp_test_context,
-            default,
-            list(range(num_orbitals + num_sf)),
-            max(1, math.ceil(math.log2(num_orbitals + num_sf))),
-            **kwargs,
-        )
-        recompute_xo_bits = max(1, math.ceil(math.log2(sf_span + num_orbitals)))
-        cases = [
-            ("E2 order", recompute, e2_order),
-            ("default x_o order", recompute, list(range(num_orbitals + num_sf))),
-            ("Q1 threshold - 1", {**recompute, "numPositiveOneBody": num_positive - 1}, e2_order),
-        ]
-        fidelities = {}
-        for name, data, xo_of in cases:
-            state = self._run_entangled_select(qsharp_test_context, data, xo_of, recompute_xo_bits, **kwargs)
-            fidelities[name] = abs(np.vdot(reference, state)) / (np.linalg.norm(reference) * np.linalg.norm(state))
-        assert fidelities["E2 order"] == pytest.approx(1.0, abs=1e-9), fidelities
-        assert fidelities["default x_o order"] < 1 - 1e-6, fidelities
-        assert fidelities["Q1 threshold - 1"] < 1 - 1e-6, fidelities
-
-    @pytest.mark.parametrize(
         ("dims", "rotation_batch_size", "lookup_method"),
         [
             ((3, 1, 1, 1), 0, "select"),
@@ -1096,42 +917,49 @@ class TestSelectFullFidelity:
             ((4, 1, 2, 1), 1, "dirty_select_swap"),
         ],
     )
-    def test_compressed_angle_words_match_the_default_select(
+    def test_compressed_angle_words_match_direct_select(
         self, qsharp_test_context, dims: tuple[int, int, int, int], rotation_batch_size: int, lookup_method: str
     ):
-        """Check compressed SELECT agrees up to sign and detects truncation."""
+        """Check compressed SELECT against quantized direct rotations and detect truncation."""
         num_orbitals, num_ranks, num_bases, num_copies = dims
         fidelities, truncated_fidelities = [], []
         for xo_value in range(num_orbitals + num_ranks * num_copies):
             for b_value in range(num_bases + 1):
-                default, compressed, truncated = (
-                    self._run_select(
+                states = []
+                for angle_words in ("default", "compressed", "truncated"):
+                    data = self._select_data(
+                        num_orbitals,
+                        5,
+                        num_ranks=num_ranks,
+                        num_bases=num_bases,
+                        num_copies=num_copies,
+                        rotation_batch_size=rotation_batch_size,
+                        lookup_method=lookup_method,
+                        angle_words=angle_words,
+                    )
+                    if angle_words == "default":
+                        step = 2.0 * np.pi / 2**5
+                        for key in ("OneBodyRotationAngles", "TwoBodyRotationAngles"):
+                            scaled = np.asarray(data[key]) / step
+                            data[key] = (np.sign(scaled) * np.ceil(np.abs(scaled) - 0.5) * step).tolist()
+                    state = self._run_select(
                         qsharp_test_context,
-                        self._select_data(
-                            num_orbitals,
-                            5,
-                            num_ranks=num_ranks,
-                            num_bases=num_bases,
-                            num_copies=num_copies,
-                            rotation_batch_size=rotation_batch_size,
-                            lookup_method=lookup_method,
-                            angle_words=angle_words,
-                        ),
+                        data,
                         xo_value=xo_value,
                         b_value=b_value,
-                        use_phase_gradient=True,
+                        use_phase_gradient=angle_words != "default",
                     )
-                    for angle_words in ("default", "compressed", "truncated")
-                )
+                    states.append(state if angle_words == "default" else state[:: 1 << 5].copy())
+                default, compressed, truncated = states
                 fidelities.append(abs(np.vdot(default, compressed)))
                 truncated_fidelities.append(abs(np.vdot(default, truncated)))
         assert len(fidelities) == (num_orbitals + num_ranks * num_copies) * (num_bases + 1)
         assert min(fidelities) == pytest.approx(1.0, abs=1e-9), fidelities
         assert min(truncated_fidelities) < 0.99, "naive truncation was not caught, so this check proves nothing"
 
-    @pytest.mark.parametrize("N", [3, 4, 5, 6])
-    def test_givens_tree_and_controlled_adder_match_the_default_chain(self, qsharp_test_context, N):  # noqa: N803
-        """Check tree and controlled-adder SELECT equivalence and angle-mutation detection."""
+    @pytest.mark.parametrize("N", [3, 4])
+    def test_controlled_adder_matches_direct_rotations(self, qsharp_test_context, N):  # noqa: N803
+        """Check resident and batched Givens steps against direct rotations and detect angle mutations."""
         # Ry then Rz angles for an entangled system state over both spin blocks.
         angles = list(np.random.default_rng(7 * N).uniform(0.3, 2.8, size=4 * N))
 
@@ -1149,38 +977,18 @@ class TestSelectFullFidelity:
 
         checked = 0
         for xo_value, b_value in ((0, 0), (N, 0), (N, 1)):
-            tree = run(6, xo_value, b_value, use_phase_gradient=False, givens_tree=True)
-            sweep = run(6, xo_value, b_value, use_phase_gradient=False)
-            assert abs(np.vdot(sweep, tree)) == pytest.approx(1.0, abs=1e-9), (xo_value, b_value)
-            if N == 4:  # Tree words quantize differently on the phase gradient, so one size is checked loosely.
-                for batch, lookup_method in ((0, "select"), (1, "dirty_select_swap"), (2, "select")):
-                    streamed = run(
-                        6, xo_value, b_value, givens_tree=True, rotation_batch_size=batch, lookup_method=lookup_method
-                    )
-                    assert abs(np.vdot(tree, streamed)) == pytest.approx(1.0, abs=1e-2), (xo_value, b_value, batch)
-            for givens_tree in (False, True):
-                reference = run(4, xo_value, b_value, givens_tree=givens_tree)
-                for batch in (0, 1, 2):
-                    adder = run(
-                        3,
-                        xo_value,
-                        b_value,
-                        givens_tree=givens_tree,
-                        rotation_batch_size=batch,
-                        givens_controlled_adder=True,
-                    )
-                    # Measured erasure leaves an outcome-dependent global phase, so compare overlap magnitude.
-                    fidelity = abs(np.vdot(reference, adder))
-                    assert fidelity == pytest.approx(1.0, abs=1e-9), (givens_tree, batch, xo_value, b_value)
-                    checked += 1
-        assert checked == 18
+            reference = run(4, xo_value, b_value, use_phase_gradient=False)
+            for batch in (0, 1, 2):
+                adder = run(4, xo_value, b_value, rotation_batch_size=batch)
+                fidelity = abs(np.vdot(reference, adder))
+                assert fidelity == pytest.approx(1.0, abs=1e-9), (batch, xo_value, b_value)
+                checked += 1
+        assert checked == 9
 
-        # Negative controls: a different one-body vector, and a full-angle word read as a half-angle one.
-        perturbed = self._select_data(N, 6, num_ranks=2, givens_tree=True)
+        perturbed = self._select_data(N, 6, num_ranks=2)
         perturbed["OneBodyRotationAngles"][0] = perturbed["OneBodyRotationAngles"][1]
         wrong = self._run_select(qsharp_test_context, perturbed, system_angles=angles)
         assert abs(np.vdot(run(6, use_phase_gradient=False), wrong)) < 0.9
-        assert abs(np.vdot(run(3), run(3, rotation_batch_size=1, givens_controlled_adder=True))) < 0.99
 
     @pytest.mark.parametrize("lookup_method", ["select", "dirty_select_swap", "skew_tree"])
     def test_controlled_adder_matches_on_entangled_outer_indices(self, qsharp_test_context, lookup_method):
@@ -1196,14 +1004,14 @@ class TestSelectFullFidelity:
             )
             return state[:: 1 << bits].copy()
 
-        reference = run(self._select_data(num_orbitals, 4, **kwargs), 4)
-        configs: list[dict[str, Any]] = [
-            {"rotation_batch_size": batch, "measure_angle_words": measure}
-            for batch, measure in ((0, False), (1, False), (1, True), (2, False))
-        ] + [{"one_hot": True}, {"one_hot": True, "one_hot_pairs": True}]
+        reference = run(self._select_data(num_orbitals, 3, **kwargs), 3)
+        configs: list[dict[str, Any]] = [{"rotation_batch_size": batch} for batch in (0, 1, 2)] + [
+            {"one_hot": True},
+            {"one_hot": True, "one_hot_pairs": True},
+        ]
         checked = 0
         for config in configs:
-            data = self._select_data(num_orbitals, 3, givens_controlled_adder=True, **config, **kwargs)
+            data = self._select_data(num_orbitals, 3, **config, **kwargs)
             # Erasure outcomes differ between runs, so repeat each configuration.
             for _ in range(2):
                 assert abs(np.vdot(reference, run(data, 3))) == pytest.approx(1.0, abs=1e-9), config
@@ -1212,51 +1020,24 @@ class TestSelectFullFidelity:
             key = "oneHotAngles" if config.get("one_hot") else "OneBodyRotationAngles"
             data[key][0] = data[key][1]
             assert abs(np.vdot(reference, run(data, 3))) < 1 - 1e-6, config
-        assert checked == 12
+        assert checked == 10
 
     def test_one_hot_vector_pairing_halves_the_one_hot_register(self, qsharp_test_context):
         """Check paired-vector qubit savings and compressed-word Toffoli counts."""
         select = qsharp_test_context.code.QDKChemistry.TestUtils.SOSSAWalkTests.TestSelectOnSystemState
-        for angle_words in ("default", "compressed"):
-            counts = [
-                qsharp_test_context.logical_counts(
-                    select,
-                    self._select_data(
-                        5,
-                        4,
-                        num_ranks=3,
-                        num_bases=2,
-                        angle_words=angle_words,
-                        givens_controlled_adder=True,
-                        one_hot=True,
-                        one_hot_pairs=paired,
-                    ),
-                    0,
-                    0,
-                    True,
-                    [],
-                )
-                for paired in (False, True)
-            ]
-            assert counts[0]["numQubits"] - counts[1]["numQubits"] == 4
-            if angle_words == "compressed":
-                assert counts[1]["cczCount"] + counts[1]["ccixCount"] <= counts[0]["cczCount"] + counts[0]["ccixCount"]
-
-    @pytest.mark.parametrize("N", [2, 3, 5, 8, 20, 54])
-    def test_givens_tree_is_a_log_depth_spanning_tree(self, qsharp_test_context, N):  # noqa: N803
-        """Check tree coverage, disjoint spans, and logarithmic depth."""
-        pairs_fn = qsharp_test_context.code.QDKChemistry.Utils.SOSSAWalk.GivensRotationPairs
-        for tree, expected_depth in ((False, N - 1), (True, math.ceil(math.log2(N)))):
-            pairs = [tuple(pair) for pair in pairs_fn(N, tree)]
-            assert len(pairs) == N - 1
-            assert {c for _, c in pairs} == set(range(1, N))
-            assert all(p < c for p, c in pairs)
-            # Gates run from the last pair to the first; each touches its whole span p..c.
-            free_at = [0] * N
-            for p, c in reversed(pairs):
-                layer = max(free_at[p : c + 1]) + 1
-                free_at[p : c + 1] = [layer] * (c - p + 1)
-            assert max(free_at) == expected_depth
+        counts = [
+            qsharp_test_context.logical_counts(
+                select,
+                self._select_data(5, 4, num_ranks=3, num_bases=2, one_hot=True, one_hot_pairs=paired),
+                0,
+                0,
+                True,
+                [],
+            )
+            for paired in (False, True)
+        ]
+        assert counts[0]["numQubits"] - counts[1]["numQubits"] == 4
+        assert counts[1]["cczCount"] + counts[1]["ccixCount"] <= counts[0]["cczCount"] + counts[0]["ccixCount"]
 
     def test_a_mutated_decode_or_a_skipped_parity_pair_is_detected(self, qsharp_test_context):
         """Detect swapped one-hot rows and missing parity pairs."""
@@ -1285,31 +1066,33 @@ class TestOptInBlockEncodings:
             {"inner_prepare_algorithm": "one_hot"},
             {"select_algorithm": "one_hot"},
             {"spin_swap": "bell_parity"},
-            {"recompute_outer_registers": True},
-            {"compressed_angle_representation": True},
             {
-                "givens_step": "controlled_adder",
                 "select_algorithm": "one_hot",
                 "spin_swap": "bell_parity",
                 "lookup_method": "skew_tree",
-                "compressed_angle_representation": True,
             },
-            {"givens_step": "controlled_adder", "select_algorithm": "one_hot"},
+            {"select_algorithm": "direct"},
         ],
-        ids=["one_hot_inner", "one_hot_select", "bell_parity", "recompute", "compressed", "combined", "one_hot_pairs"],
+        ids=["one_hot_inner", "one_hot_select", "bell_parity", "combined", "direct"],
     )
     def test_block_matches_the_default_and_detects_corrupted_data(self, qsharp_test_context, settings):
         """Check opt-in block equivalence across erasure branches and detect corrupted data."""
         unitary = _build_sossa_unitary(num_orbitals=3, num_ranks=2, num_bases=2, num_copies=1)
         num_system_qubits = 6
+        # A common exact grid isolates the circuit changes from rotation quantization.
+        container = unitary.get_container()
+        for angles in (container.select.one_body_rotation_angles, container.select.two_body_rotation_angles):
+            angles.setflags(write=True)
+            scaled = angles * 2**6 / (2.0 * np.pi)
+            angles[...] = np.sign(scaled) * np.ceil(np.abs(scaled) - 0.5) * (2.0 * np.pi / 2**6)
 
         def block(settings):
-            # Exact PREPAREs keep the simulation small; the controlled adder's b - 1 bit words sit on the b-bit grid.
+            # Exact PREPAREs keep the simulation small.
             mapper = _make_sossa_mapper(
                 outer_algorithm="dense_pure_state",
                 inner_algorithm="direct",
                 coefficient_bit_precision=6,
-                rotation_bit_precision=5 if settings.get("givens_step") == "controlled_adder" else 6,
+                rotation_bit_precision=6,
             )
             for key, value in settings.items():
                 mapper.settings().set(key, value)
@@ -1345,7 +1128,6 @@ class TestOptInBlockEncodings:
         for _ in range(2):
             np.testing.assert_allclose(block(settings), expected, atol=2e-3)
 
-        container = unitary.get_container()
         if "inner_prepare_algorithm" in settings:
             corrupted, row = container.inner_prepare.conditional_coefficients, 3
         else:
@@ -1410,56 +1192,6 @@ class TestSOSSAWalkLogicalCounts:
             f"N={N},R={R},B={B},C={C}: qubits={actual_qubits} > max={min_qubits + select_ancilla + max_overhead}"
         )
 
-    @pytest.mark.parametrize(
-        ("setting", "value", "dims", "saved_qubits"),
-        [
-            ("recompute_outer_registers", True, (3, 2, 2, 1), 5),
-            ("recompute_outer_registers", True, (5, 3, 2, 2), 6),
-            ("compressed_angle_representation", True, (5, 3, 2, 2), 8),
-            ("givens_rotation_layout", "tree", (5, 2, 1, 1), 0),
-        ],
-    )
-    def test_opt_in_qubit_savings(self, setting, value, dims, saved_qubits):
-        """Check recomputation, compression, and tree resource counts."""
-        unitary = _build_sossa_unitary(*dims)
-        default = _logical_counts(_make_sossa_mapper(), unitary)
-        mapper = _make_sossa_mapper()
-        mapper.settings().set(setting, value)
-        counts = _logical_counts(mapper, unitary)
-        assert default["numQubits"] - counts["numQubits"] == saved_qubits
-        if saved_qubits == 0:
-            for key in ("cczCount", "ccixCount", "tCount", "rotationCount", "measurementCount"):
-                assert counts.get(key) == default.get(key), key
-
-    @pytest.mark.parametrize("batches", [1, 2])
-    def test_controlled_adder_one_bit_narrower_saves_resources(self, batches):
-        """Check controlled-adder savings at equal angle precision."""
-        unitary = _build_sossa_unitary(num_orbitals=4)
-        counts = {}
-        for step, bits in (("two_adders", 10), ("controlled_adder", 9)):
-            mapper = _make_sossa_mapper(rotation_bit_precision=bits)
-            mapper.settings().set("givens_step", step)
-            mapper.settings().set("max_givens_rotation_batches", batches)
-            counts[step] = _logical_counts(mapper, unitary)
-        default, adder = counts["two_adders"], counts["controlled_adder"]
-        assert adder["numQubits"] < default["numQubits"]
-        assert adder["rotationCount"] < default["rotationCount"]
-        if batches == 1:
-            assert adder["cczCount"] + adder["ccixCount"] < default["cczCount"] + default["ccixCount"]
-
-    def test_amortized_batch_lookups_run_on_a_plain_select(self):
-        """Check amortized lookup width and Toffoli counts."""
-        unitary = _build_sossa_unitary(num_orbitals=4)
-        counts = {}
-        for amortize in (False, True):
-            mapper = _make_sossa_mapper()
-            mapper.settings().set("lookup_method", "select")
-            mapper.settings().set("max_givens_rotation_batches", 2)
-            mapper.settings().set("angle_batch_streaming", "amortized" if amortize else "per_batch")
-            counts[amortize] = _logical_counts(mapper, unitary)
-        assert counts[True]["numQubits"] == counts[False]["numQubits"]
-        assert counts[True]["measurementCount"] < counts[False]["measurementCount"]
-
 
 class TestMaxGivensRotationBatchesSetting:
     """The ``max_givens_rotation_batches`` setting's one bound the settings range cannot see."""
@@ -1488,14 +1220,10 @@ class TestOptInSettingValidation:
                 {"select_algorithm": "one_hot", "max_givens_rotation_batches": 2},
                 r"select_algorithm 'one_hot'.*max_givens_rotation_batches must be 1",
             ),
+            ({"rotation_bit_precision": 1}, "needs rotation_bit_precision at least 2, got 1"),
             (
-                {"compressed_angle_representation": True, "select_algorithm": "direct"},
-                "needs the 'qrom_phase_gradient' or 'one_hot' SELECT",
-            ),
-            ({"compressed_angle_representation": True, "rotation_bit_precision": 2}, "needs at least 3, got 2"),
-            (
-                {"compressed_angle_representation": True, "givens_rotation_layout": "tree"},
-                "needs givens_rotation_layout 'sweep'",
+                {"select_algorithm": "one_hot", "rotation_bit_precision": 1},
+                "needs rotation_bit_precision at least 2, got 1",
             ),
         ],
     )
@@ -1507,21 +1235,14 @@ class TestOptInSettingValidation:
         with pytest.raises(ValueError, match=message):
             mapper.run(_build_sossa_unitary(num_orbitals=3))
 
-    def test_recompute_rejects_operators_without_spin_free_copies(self):
-        """Reject recomputation without a spin-free copy."""
-        operator = QubitOperator(
-            container=SumOfSquaresContainer(
-                RotatedPaulis(np.full((2, 1), 0.3), np.tile([0.2, 0.2j], (2, 1)), ("X", "Y")),
-                RotatedPaulis(np.zeros((3, 1)), np.zeros((0, 2)), ("Z",)),
-                "jordan-wigner",
-                "blocked",
-                SumOfSquaresMetadata(2, 3, 1, 0, 2, -1.5),
-            )
+    @pytest.mark.parametrize("select_algorithm", ["qrom_phase_gradient", "one_hot", "direct"])
+    def test_minimum_rotation_precision(self, select_algorithm):
+        """Accept the smallest stored angle word and retain one-bit direct SELECT."""
+        mapper = _make_sossa_mapper(
+            select_algorithm=select_algorithm,
+            rotation_bit_precision=1 if select_algorithm == "direct" else 2,
         )
-        mapper = _make_sossa_mapper(outer_algorithm="dense_pure_state", inner_algorithm="direct")
-        mapper.settings().set("recompute_outer_registers", True)
-        with pytest.raises(ValueError, match="needs at least one spin-free copy"):
-            mapper.run(SOSSABuilder().run(operator))
+        assert isinstance(mapper.run(_build_sossa_unitary()), Circuit)
 
 
 class TestMaxSwapAddressBitsSetting:

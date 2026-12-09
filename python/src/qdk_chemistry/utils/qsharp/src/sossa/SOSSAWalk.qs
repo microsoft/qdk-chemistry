@@ -15,9 +15,7 @@
 
 namespace QDKChemistry.Utils.SOSSAWalk {
 
-    import Std.Arrays.Mapped;
     import Std.Arrays.Zipped;
-    import Std.Canon.ApplyControlledOnInt;
     import Std.Canon.ApplyToEachA;
     import Std.Canon.ApplyToEachCA;
     import Std.Core.Length;
@@ -28,10 +26,6 @@ namespace QDKChemistry.Utils.SOSSAWalk {
     import Std.ResourceEstimation.BeginEstimateCaching;
     import Std.ResourceEstimation.EndEstimateCaching;
     import Std.ResourceEstimation.SingleVariant;
-    import Std.Arithmetic.ApplyIfLessOrEqualL;
-    import Std.Arithmetic.IncByLUsingIncByLE;
-    import Std.Arithmetic.RippleCarryCGIncByLE;
-    import Std.Convert.IntAsBigInt;
     import QDKChemistry.Utils.PhaseGradient.PreparePhaseGradientState;
     import QDKChemistry.Utils.PrepSelPrep.Reflect;
     import QDKChemistry.Utils.UnaryIteration.AddressQubits;
@@ -46,31 +40,16 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         OneBodyRotationAngles : Double[][],
         TwoBodyRotationAngles : Double[][],
         rotationBitPrecision : Int,
-        /// Whether every Givens angle is pre-reduced to [0, π), so its word drops the two always-zero top bits.
-        compressedAngleWords : Bool,
         /// Givens angles held at once (λ, :cite:`Low2026` E3); 0 or ≥ N-1 keeps them all resident.
         rotationBatchSize : Int,
         /// Whether streamed batches and inner alias tables borrow idle system qubits for swaps.
         borrowDirty : Bool,
         /// Cap on any walk QROAM's swap width: -1 lets each selector choose, 0 forces plain `Select`.
         maxSwapBits : Int,
-        /// Whether streamed batches share J + 1 telescoping lookups, borrowing `sysRegUp` when `borrowDirty` (:cite:`Low2026` E3).
-        amortizeBatchLookups : Bool,
-        /// Whether each streamed angle word is erased by measurement right after its rotation.
-        measureAngleWords : Bool,
         /// Whether unswapped Givens-angle loads use a box-restricted skew tree instead of `Select`.
         useSkewTree : Bool,
-        /// Whether x_o is ordered [SF at 2^nR·c + r | D1 | Q1] and SELECT recomputes the generator
-        /// type, rank, spin and b == B from it instead of keeping them live (:cite:`Low2026` E2).
-        recomputeOuterRegisters : Bool,
-        /// Whether the N-1 Givens rotations run as the log-depth binary tree (:cite:`Low2026` Eq. D6)
-        /// instead of the nearest-neighbour sweep; the rotation angles are always given as sweep angles.
-        givensTree : Bool,
-        /// Whether each phase-gradient Givens step is one controlled adder of a full-angle word
-        /// (:cite:`Low2026` FIG. 39, Lemma 6) instead of two uncontrolled adders of a half-angle word.
-        givensControlledAdder : Bool,
         /// Number of free-rider bits at the end of innerReg loaded by inner PREPARE QROM.
-        /// Must be at least 2 unless `recomputeOuterRegisters`, which reads none.
+        /// Must be at least 2.
         /// Layout: [sf_vs_dq(1), d_vs_q(1), r_bits(⌈log₂ R⌉)].
         /// SelectImpl reads isSF and dvsq from the first two bits.
         numFreeRiderBits : Int,
@@ -183,25 +162,11 @@ namespace QDKChemistry.Utils.SOSSAWalk {
     ) : Unit is Adj + Ctl {
         let N = params.numOrbitals;
         let numSF = params.numRanks * params.numCopies;
-        let recompute = params.recomputeOuterRegisters;
-        // E2 orders x_o as [SF at 2^nR·c + r | D1 | Q1], so SF spans [0, sfSpan) and r is its low nR bits.
-        let nR = if params.numRanks > 0 { AddressQubits(params.numRanks) } else { 0 };
-        let sfSpan = (1 <<< nR) * params.numCopies;
-        let Xo = if recompute { sfSpan + N } else { N + numSF };
+        let Xo = N + numSF;
         let xoBits = MaxI(1, AddressQubits(Xo));
         let numBp1 = params.numBases + 1;
         let bBits = MaxI(1, AddressQubits(numBp1));
         let numRotAngles = N - 1;
-        let rotationParams = if params.givensTree {
-            new SelectParams {
-                ...params,
-                OneBodyRotationAngles = Mapped(angles -> SweepToTreeAngles(N, angles), params.OneBodyRotationAngles),
-                TwoBodyRotationAngles = Mapped(angles -> SweepToTreeAngles(N, angles), params.TwoBodyRotationAngles),
-                oneHotAngles = Mapped(angles -> SweepToTreeAngles(N, angles), params.oneHotAngles)
-            }
-        } else {
-            params
-        };
 
         // Register slicing
         let xoReg = outerReg[0..xoBits - 1];
@@ -214,52 +179,34 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         // Free-rider data from inner PREPARE QROM: [sf_vs_dq(1), d_vs_q(1), r_bits...].
         // The two leading bits are read unconditionally below, so they are required rather
         // than optional: with nFR = 0 the reads below would run off the end of innerReg.
-        // Recomputing from x_o reads none of them.
         let nInner = Length(innerReg);
         let nFR = params.numFreeRiderBits;
-        Fact(recompute or nFR >= 2, "SelectImpl requires at least two free-rider bits (sf_vs_dq and d_vs_q)");
+        Fact(nFR >= 2, "SelectImpl requires at least two free-rider bits (sf_vs_dq and d_vs_q)");
 
-        // `spin` by default; the recomputed [x_o < sfSpan] flag when recomputing from x_o.
         use flag = Qubit();
-        use bEqBQubit = Qubit[if recompute { 0 } else { 1 }];
-        let isSF = if recompute { flag } else { innerReg[nInner - nFR] };
-        let rBits = if recompute { xoReg[0..nR - 1] } elif nFR > 2 { innerReg[nInner - nFR + 2..nInner - 1] } else { [] };
+        use bEqBQubit = Qubit[1];
+        let isSF = innerReg[nInner - nFR];
+        let rBits = if nFR > 2 { innerReg[nInner - nFR + 2..nInner - 1] } else { [] };
 
         // sign of the sampled (x_o, b) coefficient.
         if params.signQubitIndex >= 0 {
             Z(innerReg[params.signQubitIndex]);
         }
-        // Q1's a^dagger sign on the Majorana selector, which nothing below touches (:cite:`Low2026` Eq. E12).
-        if recompute and params.numPositiveOneBody < N {
-            ApplyIfLessOrEqualL(Z, IntAsBigInt(sfSpan + params.numPositiveOneBody), xoReg, spinSF);
-        }
 
         // The Majorana operator runs in the Givens-rotated basis, so it is passed into the
         // rotation step instead of being wrapped around it.
         let majoranaStep : (Unit => Unit is Adj + Ctl) = () => {
-            if recompute {
-                // SF: Z unless b == B, the identity term, applied as a multi-controlled Z.
-                Controlled Z([isSF], sysRegDown[0]);
-                ApplyControlledOnInt(params.numBases, Controlled Z([isSF], _), bReg, sysRegDown[0]);
-                within { X(isSF); } apply {
-                    CNOT(isSF, sysRegDown[0]);
-                    Controlled Z([isSF, spinSF], sysRegDown[0]);
-                }
-            } else {
-                MajoranaOp(isSF, innerReg[nInner - nFR + 1], bEqBQubit[0], flag, spinSF, sysRegDown[0]);
-            }
+            MajoranaOp(isSF, innerReg[nInner - nFR + 1], bEqBQubit[0], flag, spinSF, sysRegDown[0]);
         };
 
         // Givens rotations: basis change to localize amplitude on qubit 0, around the Majorana operator.
         let rotatedMajorana : (Unit => Unit is Adj + Ctl) = () => {
             if usePhaseGradient {
                 WithGivensRotationsQROM(
-                    rotationParams,
+                    params,
                     N,
-                    numSF,
                     numBp1,
                     numRotAngles,
-                    xoBits,
                     isSF,
                     xoReg,
                     bReg,
@@ -273,7 +220,7 @@ namespace QDKChemistry.Utils.SOSSAWalk {
             } else {
                 within {
                     ApplyMultiControlledRotations(
-                        rotationParams,
+                        params,
                         N,
                         numSF,
                         numBp1,
@@ -282,7 +229,6 @@ namespace QDKChemistry.Utils.SOSSAWalk {
                         isSF,
                         xoReg,
                         bReg,
-                        rBits,
                         sysRegDown,
                         bEqBQubit
                     );
@@ -293,45 +239,28 @@ namespace QDKChemistry.Utils.SOSSAWalk {
             }
         };
 
-        // Adding 2^(xoBits+1) - sfSpan sets the carry to [x_o < sfSpan], leaves r in the low
-        // nR bits of an SF index and turns a DQ index into its one-body index a; spinDQ then
-        // holds the active spin, and spinSF stays the DQ Majorana selector.
-        let recomputeSpins : (Unit => Unit is Adj + Ctl) = () => {
-            IncByLUsingIncByLE(RippleCarryCGIncByLE, IntAsBigInt((1 <<< (xoBits + 1)) - sfSpan), xoReg + [isSF]);
-            Controlled SWAP([isSF], (spinDQ, spinSF));
-        };
         if params.bellParitySpinSwap {
-            let activeSpin = if recompute { spinDQ } else { flag };
             within {
-                if recompute {
-                    recomputeSpins();
-                } else {
-                    SelectSpins(isSF, spinDQ, spinSF, flag, [], []);
-                }
+                SelectSpins(isSF, spinDQ, spinSF, flag, [], []);
             } apply {
                 use parity = Qubit();
                 within {
                     ComputeSpinParity(sysRegDown, sysRegUp, parity);
                 } apply {
-                    CZ(activeSpin, parity);
+                    CZ(flag, parity);
                 }
                 rotatedMajorana();
                 if not params.walkSharesSpinParity {
                     within {
                         ComputeSpinParity(sysRegDown, sysRegUp, parity);
                     } apply {
-                        CZ(activeSpin, parity);
+                        CZ(flag, parity);
                     }
                 }
             }
         } else {
             within {
-                if recompute {
-                    recomputeSpins();
-                    Controlled ApplyToEachCA([spinDQ], (SWAP, Zipped(sysRegDown, sysRegUp)));
-                } else {
-                    SelectSpins(isSF, spinDQ, spinSF, flag, sysRegDown, sysRegUp);
-                }
+                SelectSpins(isSF, spinDQ, spinSF, flag, sysRegDown, sysRegUp);
             } apply {
                 rotatedMajorana();
             }

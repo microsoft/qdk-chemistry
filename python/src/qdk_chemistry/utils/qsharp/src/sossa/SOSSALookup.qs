@@ -6,28 +6,19 @@
 
 namespace QDKChemistry.Utils.SOSSAWalk {
 
-    import Std.Arrays.All;
-    import Std.Arrays.Chunks;
     import Std.Arrays.Filtered;
     import Std.Arrays.Flattened;
-    import Std.Arrays.Fold;
     import Std.Arrays.ForEach;
     import Std.Arrays.IsEmpty;
     import Std.Arrays.Mapped;
     import Std.Arrays.MappedOverRange;
-    import Std.Arrays.Padded;
-    import Std.Arrays.Reversed;
-    import Std.Arrays.Partitioned;
     import Std.Arrays.Subarray;
     import Std.Arrays.Zipped;
     import Std.Canon.ApplyControlledOnInt;
     import Std.Convert.IntAsBoolArray;
-    import Std.Convert.IntAsDouble;
     import Std.Convert.ResultArrayAsBoolArray;
     import Std.Core.Length;
     import Std.Diagnostics.Fact;
-    import Std.Math.Ceiling;
-    import Std.Math.Lg;
     import Std.Math.MaxI;
     import Std.Math.MinI;
     import Std.Measurement.MResetX;
@@ -37,10 +28,6 @@ namespace QDKChemistry.Utils.SOSSAWalk {
     import QDKChemistry.Utils.SelectSwap.SelectSwapAliased;
     import QDKChemistry.Utils.SelectSwap.SelectSwapForwardCost;
     import QDKChemistry.Utils.SelectSwapDirty.SelectSwapDirtyCost1D;
-    import QDKChemistry.Utils.SelectSwap.AliasToAddressSpace;
-    import QDKChemistry.Utils.SelectSwap.DimensionsForSelect;
-    import QDKChemistry.Utils.SelectSwap.MaxSelectableSwapBits;
-    import QDKChemistry.Utils.SelectSwap.SwapDataOutputs;
     import QDKChemistry.Utils.SelectSwapDirty.ComputeOptimalDirtySwapBits;
     import QDKChemistry.Utils.SelectSwapDirty.SelectSwapDirty;
     import QDKChemistry.Utils.SkewTree.SkewTreeBoxSize;
@@ -68,8 +55,7 @@ namespace QDKChemistry.Utils.SOSSAWalk {
                             } else {
                                 0.0
                             },
-                            bRot,
-                            params.givensControlledAdder
+                            bRot
                         ),
                         wordBits
                     ),
@@ -123,8 +109,7 @@ namespace QDKChemistry.Utils.SOSSAWalk {
                             } else {
                                 0.0
                             },
-                            bRot,
-                            params.givensControlledAdder
+                            bRot
                         ),
                         wordBits
                     ),
@@ -262,13 +247,8 @@ namespace QDKChemistry.Utils.SOSSAWalk {
     /// Cost: each table is loaded once, by a controlled `Select` that fires only on its own
     /// branch, so the SF table contributes L_SF - 2 and the DQ table N - 1. Both are then erased
     /// together by a single measurement plus one phase fixup per branch, at O(sqrt(2*L_SF)) and
-    /// O(sqrt(2*N)). The rotations add 2*(N-1) uncontrolled
-    /// Adder(bRot) -- each Givens rotation is the neighbor-gated CRy(2θ) built as
-    /// Ry(θ)·CNOT·Ry(-θ)·CNOT from two uncontrolled Ry(θ) sharing one angle word, so it
-    /// preserves particle number (matching the direct path) without a controlled adder.
-    /// With `givensControlledAdder`, each rotation is instead one controlled Adder(bRot) on a
-    /// full-angle word (:cite:`Low2026` FIG. 39), costing 2*bRot - 1 Toffolis, or 3*bRot - 2 for
-    /// the first step of a streamed batch, which has no erased word to borrow as clean ancillas.
+    /// O(sqrt(2*N)). Each Givens step uses a controlled phase-gradient adder on a compressed
+    /// full-angle word (:cite:`Low2026` FIG. 39).
     ///
     /// L_SF is above the paper's R*B because `Select` pads whichever register addresses the
     /// low bits out to a power of two; `SFTableRankAddressedFirst` picks the cheaper of the
@@ -279,10 +259,8 @@ namespace QDKChemistry.Utils.SOSSAWalk {
     operation WithGivensRotationsQROM(
         params : SelectParams,
         N : Int,
-        numSF : Int,
         numBp1 : Int,
         numRotAngles : Int,
-        xoBits : Int,
         isSF : Qubit,
         xoReg : Qubit[],
         bReg : Qubit[],
@@ -294,9 +272,9 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         action : (Unit => Unit is Adj + Ctl),
     ) : Unit is Adj + Ctl {
         let bRot = params.rotationBitPrecision;
-        // Angles pre-reduced to [0, π) leave the top two bits of a half-angle word zero, or the top bit of a
-        // full-angle (controlled adder) word, so they are not stored.
-        let wordBits = if not params.compressedAngleWords { bRot } elif params.givensControlledAdder { bRot - 1 } else { bRot - 2 };
+        // Range reduction to [0, π) makes the full-angle word's top bit zero.
+        let wordBits = bRot - 1;
+        Fact(wordBits >= 1, "Compressed Givens words need at least two rotation bits");
         let bBits = Length(bReg);
         let R = params.numRanks;
         let nDQBits = MaxI(1, AddressQubits(N));
@@ -313,7 +291,6 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         };
 
         let batch = params.rotationBatchSize;
-        let pairs = GivensRotationPairs(N, params.givensTree);
 
         if Length(params.oneHotDQIndex) > 0 {
             // One-hot SELECT (arXiv:2611.09822): load one qubit per distinct angle vector plus the b == B
@@ -321,7 +298,6 @@ namespace QDKChemistry.Utils.SOSSAWalk {
             // for vectors 2q and 2q + 1 and one more qubit says which (:cite:`Shirobokov2026` Eq. 23).
             let numVectors = Length(params.oneHotAngles);
             let paired = params.oneHotPairedVectors;
-            Fact(not paired or params.givensControlledAdder, "Paired one-hot vectors need the controlled-adder Givens step");
             let numSlots = paired ? (numVectors + 1) / 2 | numVectors;
             let numSelect = paired ? 1 | 0;
             // The b == B flag rides on the SF row only when there is a flag qubit to receive it.
@@ -355,12 +331,12 @@ namespace QDKChemistry.Utils.SOSSAWalk {
                         let words = MappedOverRange(
                             v -> {
                                 let angles = params.oneHotAngles[v];
-                                IntAsBoolArray(QuantizeGivensAngle(j < Length(angles) ? angles[j] | 0.0, bRot, params.givensControlledAdder), wordBits)
+                                IntAsBoolArray(QuantizeGivensAngle(j < Length(angles) ? angles[j] | 0.0, bRot), wordBits)
                             },
                             0..numVectors - 1
                         );
                         if paired {
-                            let (p, c) = pairs[j];
+                            let (p, c) = (j, j + 1);
                             ApplyPairedOneHotGivensStep(
                                 p,
                                 c,
@@ -382,7 +358,7 @@ namespace QDKChemistry.Utils.SOSSAWalk {
                                     }
                                 }
                             } apply {
-                                ApplyGivensRotationWords(word, j, j, wordBits, pairs, sysRegDown, phaseGradientReg, params.givensControlledAdder);
+                                ApplyGivensRotationWords(word, j, j, wordBits, sysRegDown, phaseGradientReg);
                             }
                         }
                     }
@@ -409,51 +385,10 @@ namespace QDKChemistry.Utils.SOSSAWalk {
                     if withFlag {
                         CNOT(rotTarget[nRotBits], bEqBQubit[0]);
                     }
-                    ApplyGivensRotationWords(rotTarget, 0, numRotAngles - 1, wordBits, pairs, sysRegDown, phaseGradientReg, params.givensControlledAdder);
+                    ApplyGivensRotationWords(rotTarget, 0, numRotAngles - 1, wordBits, sysRegDown, phaseGradientReg);
                 } apply {
                     action();
                 }
-            }
-        } elif params.amortizeBatchLookups {
-            let numBatches = (numRotAngles + batch - 1) / batch;
-            let width = batch * wordBits;
-            let sfTables = MappedOverRange(
-                t -> PaddedRows(
-                    BuildSFRotationBatch(params, R, t * batch, MinI(t * batch + batch, numRotAngles) - 1, bRot, wordBits, bBits, Length(rBits), rankFirst, false),
-                    width
-                ),
-                0..numBatches - 1
-            );
-            let dqTables = MappedOverRange(
-                t -> PaddedRows(BuildDQRotationBatch(params, N, t * batch, MinI(t * batch + batch, numRotAngles) - 1, bRot, wordBits), width),
-                0..numBatches - 1
-            );
-            // Lenders must survive every batch's rotations, which touch all of sysRegDown.
-            let lenders = if params.borrowDirty { sysRegUp } else { [] };
-            let sfSwapBits = AmortizedDirtySwapBits(Length(sfTables[0]), width, Length(lenders), params.maxSwapBits);
-            let dqSwapBits = AmortizedDirtySwapBits(Length(dqTables[0]), width, Length(lenders), params.maxSwapBits);
-            within {
-                for flag in bEqBQubit {
-                    ApplyControlledOnInt(params.numBases, q => Controlled X([isSF], q), bReg, flag);
-                }
-                // Descending batches keep the resident path's high-to-low rotation order.
-                AmortizedRotationWordSweep(
-                    sfTables,
-                    dqTables,
-                    MappedOverRange(i -> numBatches - 1 - i, 0..numBatches - 1),
-                    sfSwapBits,
-                    dqSwapBits,
-                    params.useSkewTree,
-                    sfFields,
-                    sfAddress,
-                    dqAddress,
-                    isSF,
-                    lenders,
-                    params.measureAngleWords,
-                    (t, word) => ApplyGivensRotationWords(word, t * batch, MinI(t * batch + batch, numRotAngles) - 1, wordBits, pairs, sysRegDown, phaseGradientReg, params.givensControlledAdder)
-                );
-            } apply {
-                action();
             }
         } else {
             let numBatches = (numRotAngles + batch - 1) / batch;
@@ -470,9 +405,8 @@ namespace QDKChemistry.Utils.SOSSAWalk {
                     let dqData = BuildDQRotationBatch(params, N, first, last, bRot, wordBits);
                     let sfData = BuildSFRotationBatch(params, R, first, last, bRot, wordBits, bBits, Length(rBits), rankFirst, false);
 
-                    // Qubits outside every pair span [p, c] of this window are live but untouched, so they are lent (:cite:`Low2026` E3).
-                    let spans = MappedOverRange(e -> pairs[e], first..last);
-                    let untouchedModes = Filtered(i -> All((p, c) -> i < p or i > c, spans), MappedOverRange(i -> i, 0..N - 1));
+                    // Qubits outside this window's modes are untouched and can be lent (:cite:`Low2026` E3).
+                    let untouchedModes = Filtered(i -> i < first or i > last + 1, MappedOverRange(i -> i, 0..N - 1));
                     let untouched = Subarray(untouchedModes, sysRegDown);
                     let dirty = if params.borrowDirty { sysRegUp + untouched } else { [] };
                     // Size each table's swap width on its own word: the DQ word is only a prefix of the SF word.
@@ -483,65 +417,23 @@ namespace QDKChemistry.Utils.SOSSAWalk {
                     let dqSwapBits = RotationSwapWidth(Length(dqData), Length(dqData[0]), Length(dirty), params.maxSwapBits, dqSkewCost);
 
                     // Only this window's angles are resident; the enclosing `within` looks them up again to unwind.
-                    if params.givensControlledAdder {
-                        // Its words are erased by measurement right after their steps, whatever measureAngleWords says.
-                        ApplyStreamedControlledAdderBatch(
-                            sfData,
-                            dqData,
-                            sfSwapBits,
-                            dqSwapBits,
-                            params.useSkewTree,
-                            sfFields,
-                            sfAddress,
-                            dqAddress,
-                            isSF,
-                            dirty,
-                            first,
-                            last,
-                            wordBits,
-                            pairs,
-                            sysRegDown,
-                            phaseGradientReg
-                        );
-                    } elif params.measureAngleWords {
-                        MeasuredRotationWordBatch(
-                            sfData,
-                            dqData,
-                            sfSwapBits,
-                            dqSwapBits,
-                            params.useSkewTree,
-                            sfFields,
-                            sfAddress,
-                            dqAddress,
-                            isSF,
-                            dirty,
-                            first,
-                            last,
-                            wordBits,
-                            pairs,
-                            sysRegDown,
-                            phaseGradientReg
-                        );
-                    } else {
-                        use rotTarget = Qubit[(last - first + 1) * wordBits];
-                        within {
-                            ControlledSelectWithUnlookup(
-                                sfData,
-                                dqData,
-                                sfSwapBits,
-                                dqSwapBits,
-                                params.useSkewTree,
-                                sfFields,
-                                sfAddress,
-                                dqAddress,
-                                isSF,
-                                dirty,
-                                rotTarget
-                            );
-                        } apply {
-                            ApplyGivensRotationWords(rotTarget, first, last, wordBits, pairs, sysRegDown, phaseGradientReg, false);
-                        }
-                    }
+                    ApplyStreamedControlledAdderBatch(
+                        sfData,
+                        dqData,
+                        sfSwapBits,
+                        dqSwapBits,
+                        params.useSkewTree,
+                        sfFields,
+                        sfAddress,
+                        dqAddress,
+                        isSF,
+                        dirty,
+                        first,
+                        last,
+                        wordBits,
+                        sysRegDown,
+                        phaseGradientReg
+                    );
                 }
             } apply {
                 action();
@@ -566,15 +458,14 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         first : Int,
         last : Int,
         wordBits : Int,
-        pairs : (Int, Int)[],
         sysRegDown : Qubit[],
         phaseGradientReg : Qubit[],
     ) : Unit is Adj {
         body (...) {
-            StreamControlledAdderBatch(sfData, dqData, sfSwapBits, dqSwapBits, useSkewTree, sfFields, sfAddress, dqAddress, isSF, dirty, first, last, wordBits, pairs, sysRegDown, phaseGradientReg, true);
+            StreamControlledAdderBatch(sfData, dqData, sfSwapBits, dqSwapBits, useSkewTree, sfFields, sfAddress, dqAddress, isSF, dirty, first, last, wordBits, sysRegDown, phaseGradientReg, true);
         }
         adjoint (...) {
-            StreamControlledAdderBatch(sfData, dqData, sfSwapBits, dqSwapBits, useSkewTree, sfFields, sfAddress, dqAddress, isSF, dirty, first, last, wordBits, pairs, sysRegDown, phaseGradientReg, false);
+            StreamControlledAdderBatch(sfData, dqData, sfSwapBits, dqSwapBits, useSkewTree, sfFields, sfAddress, dqAddress, isSF, dirty, first, last, wordBits, sysRegDown, phaseGradientReg, false);
         }
     }
 
@@ -594,7 +485,6 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         first : Int,
         last : Int,
         wordBits : Int,
-        pairs : (Int, Int)[],
         sysRegDown : Qubit[],
         phaseGradientReg : Qubit[],
         forward : Bool,
@@ -607,7 +497,7 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         for j in order {
             let offset = (j - first) * wordBits;
             let word = rotTarget[offset..offset + wordBits - 1];
-            let (p, c) = pairs[j];
+            let (p, c) = (j, j + 1);
             if forward {
                 ApplyControlledAdderGivensStep(p, c, sysRegDown, word, phaseGradientReg, clean);
             } else {
@@ -626,295 +516,4 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         ApplyRotationWordFixup(measured, sfData, dqData, sfSwapBits, dqSwapBits, useSkewTree, sfFields, sfAddress, dqAddress, isSF);
     }
 
-    /// Pads every row of `table` with false bits out to `width`.
-    internal function PaddedRows(table : Bool[][], width : Int) : Bool[][] {
-        MappedOverRange(i -> Padded(-width, false, table[i]), 0..Length(table) - 1)
-    }
-
-    /// Row-wise XOR of two equally shaped tables.
-    internal function XorTables(a : Bool[][], b : Bool[][]) : Bool[][] {
-        MappedOverRange(i -> MappedOverRange(c -> a[i][c] != b[i][c], 0..Length(a[i]) - 1), 0..Length(a) - 1)
-    }
-
-    /// Table XORed in by round `step` of an amortized sweep over `tables` taken in `order`.
-    /// Unitary rounds load `θ_k ⊕ θ_{k-1}` so the sweep telescopes back to zero; measured rounds
-    /// load `θ_k` and finish with `⊕_k θ_k`, which restores the lenders (:cite:`Low2026` E14).
-    internal function AmortizedRoundTable(tables : Bool[][][], order : Int[], step : Int, measure : Bool) : Bool[][] {
-        let numBatches = Length(order);
-        let zero = XorTables(tables[0], tables[0]);
-        if measure {
-            if step < numBatches { tables[order[step]] } else { Fold(XorTables, zero, tables) }
-        } else {
-            let current = if step < numBatches { tables[order[step]] } else { zero };
-            let previous = if step > 0 { tables[order[step - 1]] } else { zero };
-            XorTables(current, previous)
-        }
-    }
-
-    /// Toffoli cost of one amortized round: `ceil(d/K) - 1` for the controlled `Select` plus
-    /// `2*b*(K-1)` for the swap network and its inverse (:cite:`Low2026` E13).
-    internal function AmortizedDirtyRoundCost(numSwapBits : Int, numData : Int, numBits : Int) : Int {
-        let blockSize = 1 <<< numSwapBits;
-        (numData + blockSize - 1) / blockSize - 1 + 2 * numBits * (blockSize - 1)
-    }
-
-    /// Best amortized swap width whose `b*(K-1)` lenders fit in `availableDirty`; 0 means plain `Select`.
-    internal function AmortizedDirtySwapBits(numData : Int, numBits : Int, availableDirty : Int, maxSwapBits : Int) : Int {
-        let maxK = MaxSelectableSwapBits(Ceiling(Lg(IntAsDouble(numData))), maxSwapBits);
-        mutable best = AmortizedDirtyRoundCost(0, numData, numBits);
-        mutable bestBits = 0;
-        for swapBits in 1..maxK {
-            if numBits * ((1 <<< swapBits) - 1) <= availableDirty {
-                let cost = AmortizedDirtyRoundCost(swapBits, numData, numBits);
-                if cost < best {
-                    set best = cost;
-                    set bestBits = swapBits;
-                }
-            }
-        }
-        bestBits
-    }
-
-    /// XORs `data[address]` into `output` when `control` is set, with `output` as swap slot 0
-    /// and `dirty` lending the other `K - 1` slots, which keep the rest of the row.
-    internal operation AmortizedLookupRound(
-        data : Bool[][],
-        numSwapBits : Int,
-        useSkewTree : Bool,
-        fields : (Int, Int)[],
-        address : Qubit[],
-        control : Qubit,
-        dirty : Qubit[],
-        output : Qubit[],
-    ) : Unit {
-        if numSwapBits == 0 and useSkewTree {
-            Controlled SkewTreeLookup([control], (data, fields, address, output));
-        } elif numSwapBits == 0 {
-            Controlled Select([control], (data, address, output));
-        } else {
-            let m = Length(output);
-            let blockSize = 1 <<< numSwapBits;
-            let nRequired = DimensionsForSelect(data, address);
-            Fact(numSwapBits <= nRequired, "Too many bits for SWAP network");
-            let slots = [output] + Chunks(m, dirty[...m * (blockSize - 1) - 1]);
-            let parts = Partitioned([numSwapBits, nRequired - numSwapBits], address[...nRequired - 1]);
-            let aliased = AliasToAddressSpace(data, nRequired);
-            let rows = MappedOverRange(
-                s -> Flattened(aliased[s * blockSize..(s + 1) * blockSize - 1]),
-                0..(Length(data) + blockSize - 1) / blockSize - 1
-            );
-            // The inverse butterfly parks `output` in slot `address mod K`, which the row fills with `data[address]`.
-            within {
-                Adjoint SwapDataOutputs(parts[0], slots);
-            } apply {
-                Controlled Select([control], (rows, parts[1], Flattened(slots)));
-            }
-        }
-    }
-
-    /// Streams the batch words of both branches through one shared word in `Length(order) + 1`
-    /// lookups (`Length(order)` when measured without lenders), running `visit(t, word)` with
-    /// batch `t` resident (:cite:`Low2026` E13/E14).
-    /// The adjoint replays the batches in reverse with `Adjoint visit`; neither direction runs a
-    /// lookup backwards, because `Adjoint Select` would measure a word that holds lender garbage.
-    internal operation AmortizedRotationWordSweep(
-        sfTables : Bool[][][],
-        dqTables : Bool[][][],
-        order : Int[],
-        sfSwapBits : Int,
-        dqSwapBits : Int,
-        useSkewTree : Bool,
-        sfFields : (Int, Int)[],
-        sfAddress : Qubit[],
-        dqAddress : Qubit[],
-        isSF : Qubit,
-        lenders : Qubit[],
-        measure : Bool,
-        visit : ((Int, Qubit[]) => Unit is Adj),
-    ) : Unit is Adj {
-        body (...) {
-            AmortizedRotationWordSweepImpl(sfTables, dqTables, order, sfSwapBits, dqSwapBits, useSkewTree, sfFields, sfAddress, dqAddress, isSF, lenders, measure, visit, false);
-        }
-        adjoint (...) {
-            AmortizedRotationWordSweepImpl(sfTables, dqTables, Reversed(order), sfSwapBits, dqSwapBits, useSkewTree, sfFields, sfAddress, dqAddress, isSF, lenders, measure, visit, true);
-        }
-    }
-
-    internal operation AmortizedRotationWordSweepImpl(
-        sfTables : Bool[][][],
-        dqTables : Bool[][][],
-        order : Int[],
-        sfSwapBits : Int,
-        dqSwapBits : Int,
-        useSkewTree : Bool,
-        sfFields : (Int, Int)[],
-        sfAddress : Qubit[],
-        dqAddress : Qubit[],
-        isSF : Qubit,
-        lenders : Qubit[],
-        measure : Bool,
-        visit : ((Int, Qubit[]) => Unit is Adj),
-        adjointVisit : Bool,
-    ) : Unit {
-        let numBatches = Length(order);
-        // A measured sweep without lenders has nothing to restore, so it skips the closing round.
-        let lastStep = if measure and sfSwapBits == 0 and dqSwapBits == 0 { numBatches - 1 } else { numBatches };
-        let sfRounds = MappedOverRange(step -> AmortizedRoundTable(sfTables, order, step, measure), 0..lastStep);
-        let dqRounds = MappedOverRange(step -> AmortizedRoundTable(dqTables, order, step, measure), 0..lastStep);
-        use word = Qubit[Length(sfTables[0][0])];
-        mutable measured : Bool[] = [];
-        for step in 0..lastStep {
-            AmortizedLookupRound(sfRounds[step], sfSwapBits, useSkewTree, sfFields, sfAddress, isSF, lenders, word);
-            within { X(isSF); } apply {
-                AmortizedLookupRound(dqRounds[step], dqSwapBits, useSkewTree, [], dqAddress, isSF, lenders, word);
-            }
-            if step < numBatches {
-                if adjointVisit { Adjoint visit(order[step], word); } else { visit(order[step], word); }
-            }
-            if measure {
-                // In place: `word` is slot 0 of the next round's butterfly, so it cannot be released early.
-                set measured += ResultArrayAsBoolArray(ForEach(MResetX, word));
-            }
-        }
-        if measure {
-            // Each round's X outcomes leave a parity against the word it held; one fixup per branch repairs them all.
-            let sfAll = MappedOverRange(i -> Flattened(MappedOverRange(step -> sfRounds[step][i], 0..lastStep)), 0..Length(sfTables[0]) - 1);
-            let dqAll = MappedOverRange(i -> Flattened(MappedOverRange(step -> dqRounds[step][i], 0..lastStep)), 0..Length(dqTables[0]) - 1);
-            ApplyRotationWordFixup(measured, sfAll, dqAll, sfSwapBits, dqSwapBits, useSkewTree, sfFields, sfAddress, dqAddress, isSF);
-        }
-    }
-
-    /// Loads one batch of angle words like `ControlledSelectWithUnlookup`, but erases each word by
-    /// measurement right after its rotation and releases it, so later words reuse its qubits.
-    internal operation MeasuredRotationWordBatch(
-        sfData : Bool[][],
-        dqData : Bool[][],
-        sfSwapBits : Int,
-        dqSwapBits : Int,
-        useSkewTree : Bool,
-        sfFields : (Int, Int)[],
-        sfAddress : Qubit[],
-        dqAddress : Qubit[],
-        isSF : Qubit,
-        dirty : Qubit[],
-        first : Int,
-        last : Int,
-        bRot : Int,
-        pairs : (Int, Int)[],
-        sysRegDown : Qubit[],
-        phaseGradientReg : Qubit[],
-    ) : Unit is Adj {
-        body (...) {
-            MeasuredRotationWordBatchImpl(sfData, dqData, sfSwapBits, dqSwapBits, useSkewTree, sfFields, sfAddress, dqAddress, isSF, dirty, first, last, bRot, pairs, sysRegDown, phaseGradientReg, false);
-        }
-        adjoint (...) {
-            MeasuredRotationWordBatchImpl(sfData, dqData, sfSwapBits, dqSwapBits, useSkewTree, sfFields, sfAddress, dqAddress, isSF, dirty, first, last, bRot, pairs, sysRegDown, phaseGradientReg, true);
-        }
-    }
-
-    internal operation MeasuredRotationWordBatchImpl(
-        sfData : Bool[][],
-        dqData : Bool[][],
-        sfSwapBits : Int,
-        dqSwapBits : Int,
-        useSkewTree : Bool,
-        sfFields : (Int, Int)[],
-        sfAddress : Qubit[],
-        dqAddress : Qubit[],
-        isSF : Qubit,
-        dirty : Qubit[],
-        first : Int,
-        last : Int,
-        bRot : Int,
-        pairs : (Int, Int)[],
-        sysRegDown : Qubit[],
-        phaseGradientReg : Qubit[],
-        reverse : Bool,
-    ) : Unit {
-        let numWords = last - first + 1;
-        // The word rotated first is allocated innermost: highest index forward, lowest in reverse.
-        let allocationOrder = if reverse { MappedOverRange(i -> numWords - 1 - i, 0..numWords - 1) } else { MappedOverRange(i -> i, 0..numWords - 1) };
-        let outcomes = LoadRotateAndMeasureWords(
-            allocationOrder,
-            [],
-            sfData,
-            dqData,
-            sfSwapBits,
-            dqSwapBits,
-            useSkewTree,
-            sfFields,
-            sfAddress,
-            dqAddress,
-            isSF,
-            dirty,
-            first,
-            bRot,
-            pairs,
-            sysRegDown,
-            phaseGradientReg,
-            reverse
-        );
-        // Outcomes come back innermost first, i.e. reversed allocation order, so this restores index order.
-        let measured = Flattened(if reverse { outcomes } else { Reversed(outcomes) });
-        ApplyRotationWordFixup(measured, sfData, dqData, sfSwapBits, dqSwapBits, useSkewTree, sfFields, sfAddress, dqAddress, isSF);
-    }
-
-    /// Allocates the words in `pending` one scope each, loads the batch once all exist, then
-    /// rotates, measures and releases them innermost first; returns the X outcomes innermost first.
-    internal operation LoadRotateAndMeasureWords(
-        pending : Int[],
-        allocated : Qubit[][],
-        sfData : Bool[][],
-        dqData : Bool[][],
-        sfSwapBits : Int,
-        dqSwapBits : Int,
-        useSkewTree : Bool,
-        sfFields : (Int, Int)[],
-        sfAddress : Qubit[],
-        dqAddress : Qubit[],
-        isSF : Qubit,
-        dirty : Qubit[],
-        first : Int,
-        bRot : Int,
-        pairs : (Int, Int)[],
-        sysRegDown : Qubit[],
-        phaseGradientReg : Qubit[],
-        reverse : Bool,
-    ) : Bool[][] {
-        if IsEmpty(pending) {
-            // Words are allocated in index order forward and reverse index order backward.
-            let target = Flattened(if reverse { Reversed(allocated) } else { allocated });
-            ControlledSelectWithUnlookup(sfData, dqData, sfSwapBits, dqSwapBits, useSkewTree, sfFields, sfAddress, dqAddress, isSF, dirty, target);
-            return [];
-        }
-        let j = pending[0];
-        use word = Qubit[bRot];
-        let inner = LoadRotateAndMeasureWords(
-            pending[1...],
-            allocated + [word],
-            sfData,
-            dqData,
-            sfSwapBits,
-            dqSwapBits,
-            useSkewTree,
-            sfFields,
-            sfAddress,
-            dqAddress,
-            isSF,
-            dirty,
-            first,
-            bRot,
-            pairs,
-            sysRegDown,
-            phaseGradientReg,
-            reverse
-        );
-        if reverse {
-            Adjoint ApplyGivensRotationWords(word, first + j, first + j, bRot, pairs, sysRegDown, phaseGradientReg, false);
-        } else {
-            ApplyGivensRotationWords(word, first + j, first + j, bRot, pairs, sysRegDown, phaseGradientReg, false);
-        }
-        let bits = ResultArrayAsBoolArray(ForEach(MResetX, word));
-        return inner + [bits];
-    }
 }

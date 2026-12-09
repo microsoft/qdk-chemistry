@@ -22,10 +22,6 @@ namespace QDKChemistry.TestUtils.SOSSAWalkTests {
     import Std.TableLookup.Select;
     import QDKChemistry.Utils.PhaseGradient.PreparePhaseGradientState;
     import QDKChemistry.Utils.SelectSwapDirty.SelectSwapDirtyBorrowedQubits;
-    import QDKChemistry.Utils.SkewTree.SkewTreeOutputTable;
-    import QDKChemistry.Utils.SOSSAWalk.AmortizedLookupRound;
-    import QDKChemistry.Utils.SOSSAWalk.AmortizedRotationWordSweep;
-    import QDKChemistry.Utils.SOSSAWalk.ApplyGivensRotationWords;
     import QDKChemistry.Utils.SOSSAWalk.ComputeSpinParity;
     import QDKChemistry.Utils.SOSSAWalk.ControlledSelectWithUnlookup;
     import QDKChemistry.Utils.SOSSAWalk.LoadRotationWord;
@@ -255,66 +251,6 @@ namespace QDKChemistry.TestUtils.SOSSAWalkTests {
         ResetAll(target);
     }
 
-    /// Runs the amortized sweep with `loaded` tables on Bell-paired lenders, copying each batch
-    /// word into its own record, then erases the records with `expected`; true when all returns to zero.
-    operation TestAmortizedSweepRecordsEachBatch(
-        loadedSF : Bool[][][],
-        loadedDQ : Bool[][][],
-        expectedSF : Bool[][][],
-        expectedDQ : Bool[][][],
-        order : Int[],
-        sfSwapBits : Int,
-        dqSwapBits : Int,
-        numLenders : Int,
-        measure : Bool,
-        runAdjoint : Bool,
-        useSkewTree : Bool,
-        sfFields : (Int, Int)[],
-    ) : Bool {
-        let width = Length(loadedSF[0][0]);
-        let numBatches = Length(loadedSF);
-        use isSF = Qubit();
-        use sfAddress = Qubit[AddressQubits(Length(loadedSF[0]))];
-        use dqAddress = Qubit[AddressQubits(Length(loadedDQ[0]))];
-        use lenders = Qubit[numLenders];
-        use references = Qubit[numLenders];
-        use records = Qubit[numBatches * width];
-        let conjugated = [isSF] + sfAddress + dqAddress + references;
-
-        ApplyToEachCA(H, conjugated);
-        // Bell pairs expose any lender left flipped or phased once the pairing is undone.
-        ApplyToEachCA(CNOT, Zipped(references, lenders));
-        let copy = (t, word) => ApplyToEachCA(CNOT, Zipped(word, records[t * width..(t + 1) * width - 1]));
-        if runAdjoint {
-            Adjoint AmortizedRotationWordSweep(loadedSF, loadedDQ, order, sfSwapBits, dqSwapBits, useSkewTree, sfFields, sfAddress, dqAddress, isSF, lenders, measure, copy);
-        } else {
-            AmortizedRotationWordSweep(loadedSF, loadedDQ, order, sfSwapBits, dqSwapBits, useSkewTree, sfFields, sfAddress, dqAddress, isSF, lenders, measure, copy);
-        }
-        for t in 0..numBatches - 1 {
-            let record = records[t * width..(t + 1) * width - 1];
-            let sfExpected = if useSkewTree { SkewTreeOutputTable(expectedSF[t], sfFields, Length(sfAddress)) } else { expectedSF[t] };
-            Controlled Select([isSF], (sfExpected, sfAddress, record));
-            within { X(isSF); } apply {
-                Controlled Select([isSF], (expectedDQ[t], dqAddress, record));
-            }
-        }
-        ApplyToEachCA(CNOT, Zipped(references, lenders));
-        ApplyToEachCA(H, conjugated);
-
-        let results = MeasureEachZ(conjugated + lenders + records);
-        ResetAll(conjugated + lenders + records);
-        All(result -> result == Zero, results)
-    }
-
-    /// Counts a single amortized lookup round with or without box-restricted skew routing.
-    operation TestAmortizedLookupRoundResourceProbe(data : Bool[][], fields : (Int, Int)[], useSkewTree : Bool) : Unit {
-        use control = Qubit();
-        use address = Qubit[AddressQubits(Length(data))];
-        use output = Qubit[Length(data[0])];
-        AmortizedLookupRound(data, 0, useSkewTree, fields, address, control, [], output);
-        ResetAll(output);
-    }
-
     /// Applies SELECT to unequal superpositions of every valid (x_o, b) and both spins, with the system Choi-entangled to a reference.
     operation TestSelectOnEntangledState(selectData : SelectParams) : Unit {
         let numOrbitals = selectData.numOrbitals;
@@ -409,7 +345,9 @@ namespace QDKChemistry.TestUtils.SOSSAWalkTests {
         }
         H(control);
         within {
-            PreparePhaseGradientState(qs[numQubits - numGradientQubits...]);
+            if numGradientQubits > 0 {
+                PreparePhaseGradientState(qs[numQubits - numGradientQubits...]);
+            }
         } apply {
             op(control, qs);
         }

@@ -787,16 +787,7 @@ These settings apply to both ``circuit_mapper`` / ``sossa`` and
      - Alias-sampling coefficient precision, from 1 through 30. Default: 10.
    * - ``rotation_bit_precision``
      - int
-     - Givens-rotation angle precision, from 1 through 30. Default: 10.
-   * - ``compressed_angle_representation``
-     - bool
-     - Range-reduce angle words; requires non-direct SELECT, ``"sweep"`` layout, and at least 3 rotation bits (2 with ``"controlled_adder"``). Default: ``False``.
-   * - ``givens_rotation_layout``
-     - str
-     - ``["sweep", "tree"]``. Default: ``"sweep"``.
-   * - ``givens_step``
-     - str
-     - ``["two_adders", "controlled_adder"]``. Default: ``"two_adders"``.
+     - Phase-gradient width, from 2 through 30 for angle-word SELECT (1 through 30 for ``"direct"``). Default: 10.
    * - ``max_givens_rotation_batches``
      - int
      - Maximum Givens rotation batches, from 1 through 4096 and at most ``N - 1`` for ``N > 1``; ignored by ``"direct"``. Default: 1.
@@ -806,12 +797,9 @@ These settings apply to both ``circuit_mapper`` / ``sossa`` and
    * - ``max_swap_address_bits``
      - int
      - Maximum QROAM swap-address bits (-1: automatic, 0: no swaps), up to 30. Default: -1.
-   * - ``recompute_outer_registers``
-     - bool
-     - Recompute free-rider registers from the outer index; requires a spin-free copy. Default: ``False``.
-   * - ``angle_batch_streaming``
-     - str
-     - ``["per_batch", "per_word", "amortized", "amortized_measured"]``. Default: ``"per_batch"``.
+
+Angle-word SELECT always uses range-reduced words, controlled-adder Givens steps, and measurement-based lookup erasure.
+At width ``b``, each stored word has ``b - 1`` bits on an angular grid of :math:`2\pi / 2^b`.
 
 ``"skew_tree"`` applies to eligible Givens-angle loads; inner alias tables retain clean select-swap routing.
 Outer PREPARE uses its own settings.

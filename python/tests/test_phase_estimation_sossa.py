@@ -876,18 +876,14 @@ class TestControlledSOSSAMapper:
 
 
 @pytest.mark.parametrize(
-    ("select_algorithm", "prepare_consumes_gradient", "recompute_outer_registers"),
+    ("select_algorithm", "prepare_consumes_gradient"),
     [
-        pytest.param("qrom_phase_gradient", False, False, id="gradient_walk"),
-        pytest.param("qrom_phase_gradient", True, False, id="gradient_walk_and_prep"),
-        pytest.param("direct", False, False, id="gradient_free_walk"),
-        pytest.param("direct", False, True, id="gradient_free_walk_recomputed_from_xo"),
-        pytest.param("qrom_phase_gradient", False, True, id="gradient_walk_recomputed_from_xo"),
+        pytest.param("qrom_phase_gradient", False, id="gradient_walk"),
+        pytest.param("qrom_phase_gradient", True, id="gradient_walk_and_prep"),
+        pytest.param("direct", False, id="gradient_free_walk"),
     ],
 )
-def test_controlled_walk_qpe_measures_the_walk_phase(
-    select_algorithm, prepare_consumes_gradient, recompute_outer_registers
-):
+def test_controlled_walk_qpe_measures_the_walk_phase(select_algorithm, prepare_consumes_gradient):
     """Standard QPE through the controlled SOSSA walk measures phi or 1 - phi exactly."""
     walk = {
         "unitary_builder": AlgorithmRef("hamiltonian_unitary_builder", "sossa"),
@@ -898,7 +894,6 @@ def test_controlled_walk_qpe_measures_the_walk_phase(
             inner_prepare_algorithm="direct",
             select_algorithm=select_algorithm,
             rotation_bit_precision=_EXACT_PHASE_ROTATION_BITS,
-            recompute_outer_registers=recompute_outer_registers,
         ),
     }
     three_eighths = _exact_walk_phase_problem(3.0 / 8.0, prepare_consumes_gradient)
@@ -1114,19 +1109,19 @@ class TestSOSSAResourceEstimation:
         num_qubits, toffoli_count = self._fe2s2_logical_counts()
 
         assert toffoli_count == pytest.approx(41_715_063, rel=0.01)
-        assert num_qubits == 486
+        assert num_qubits == 467
 
     def test_fe2s2_streamed_logical_resource_estimate(self):
         """Pin the streamed Fe2S2 cost with the default ``select_swap`` lookup."""
-        # Fewest passes reaching the 379-qubit PREPARE floor, which needs lambda <= 19 - ceil((486 - 379) / 15) = 11.
+        # Two passes reach the 379-qubit PREPARE floor.
         num_qubits, toffoli_count = self._fe2s2_logical_counts(max_givens_rotation_batches=2)
 
         assert num_qubits == 379
-        assert toffoli_count == pytest.approx(59_498_563, rel=0.01)
+        assert toffoli_count == pytest.approx(60_636_707, rel=0.01)
 
     def test_fe2s2_streamed_select_logical_resource_estimate(self):
         """Pin the streamed Fe2S2 cost with the plain ``select`` lookup, as the example runs it."""
         num_qubits, toffoli_count = self._fe2s2_logical_counts(max_givens_rotation_batches=2, lookup_method="select")
 
-        assert num_qubits == 350
-        assert toffoli_count == pytest.approx(79_954_669, rel=0.01)
+        assert num_qubits == 340
+        assert toffoli_count == pytest.approx(81_092_813, rel=0.01)

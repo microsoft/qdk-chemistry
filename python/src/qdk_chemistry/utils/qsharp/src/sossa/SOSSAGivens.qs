@@ -27,9 +27,6 @@ namespace QDKChemistry.Utils.SOSSAWalk {
     ///
     /// DQ rotations: controlled on xoReg ∈ [0, N) and the neighbor target[j+1], unconditional on b.
     /// SF rotations: controlled on (xoReg, bReg) and the neighbor target[j+1] jointly.
-    /// When recomputing from x_o, xoReg holds a (DQ) or r in its low bits (SF) beside `isSF`,
-    /// and `bEqBQubit` is empty.
-    /// With `params.givensTree` the pair (j, j+1) becomes the tree edge `GivensRotationPairs` gives.
     operation ApplyMultiControlledRotations(
         params : SelectParams,
         N : Int,
@@ -40,83 +37,45 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         isSF : Qubit,
         xoReg : Qubit[],
         bReg : Qubit[],
-        rBits : Qubit[],
         sysRegDown : Qubit[],
         bEqBQubit : Qubit[]
     ) : Unit is Adj + Ctl {
-        let recompute = params.recomputeOuterRegisters;
-        let nR = Length(rBits);
         let bBits = Length(bReg);
-        let pairs = GivensRotationPairs(N, params.givensTree);
         for j in numRotAngles - 1..-1..0 {
-            let (p, c) = pairs[j];
-            // Tree pairs need not be adjacent; the CZ string keeps each gate a fermionic Givens rotation.
-            for s in p + 1..c - 1 {
-                CZ(sysRegDown[s], sysRegDown[c]);
-            }
+            let (p, c) = (j, j + 1);
             CNOT(sysRegDown[p], sysRegDown[c]);
 
             // DQ rotations: x_o in [0, N)
             for a in 0..N - 1 {
                 let angle = params.OneBodyRotationAngles[a][j];
-                if recompute {
-                    ApplyControlledOnInt(
-                        a + (1 <<< (xoBits + 1)),
-                        Ry(2.0 * angle, _),
-                        xoReg + [isSF, sysRegDown[c]],
-                        sysRegDown[p]
-                    );
-                } else {
-                    ApplyControlledOnInt(
-                        a + (1 <<< xoBits),
-                        Ry(2.0 * angle, _),
-                        xoReg + [sysRegDown[c]],
-                        sysRegDown[p]
-                    );
-                }
+                ApplyControlledOnInt(
+                    a + (1 <<< xoBits),
+                    Ry(2.0 * angle, _),
+                    xoReg + [sysRegDown[c]],
+                    sysRegDown[p]
+                );
             }
 
-            if recompute {
-                // SF rotations depend on (r, b) only, so the copies c share one rotation.
-                for r in 0..params.numRanks - 1 {
-                    for b in 0..numBp1 - 1 {
-                        let angleIdx = b * params.numRanks + r;
-                        if angleIdx < Length(params.TwoBodyRotationAngles) and j < Length(params.TwoBodyRotationAngles[angleIdx]) {
-                            let condValue = r + (b <<< nR) + (1 <<< (nR + bBits)) + (1 <<< (nR + bBits + 1));
-                            ApplyControlledOnInt(
-                                condValue,
-                                Ry(2.0 * params.TwoBodyRotationAngles[angleIdx][j], _),
-                                rBits + bReg + [isSF, sysRegDown[c]],
-                                sysRegDown[p]
-                            );
-                        }
-                    }
-                }
-            } else {
-                // SF rotations: x_o in [N, N+numSF), conditioned on b
-                for xoIdx in 0..numSF - 1 {
-                    let xo = N + xoIdx;
-                    let r = xoIdx / params.numCopies;
-                    for b in 0..numBp1 - 1 {
-                        let angleIdx = b * params.numRanks + r;
-                        if angleIdx < Length(params.TwoBodyRotationAngles) and j < Length(params.TwoBodyRotationAngles[angleIdx]) {
-                            let angle = params.TwoBodyRotationAngles[angleIdx][j];
-                            let condValue = xo + b * (1 <<< xoBits) + (1 <<< (xoBits + bBits));
-                            ApplyControlledOnInt(
-                                condValue,
-                                Ry(2.0 * angle, _),
-                                xoReg + bReg + [sysRegDown[c]],
-                                sysRegDown[p]
-                            );
-                        }
+            // SF rotations: x_o in [N, N+numSF), conditioned on b
+            for xoIdx in 0..numSF - 1 {
+                let xo = N + xoIdx;
+                let r = xoIdx / params.numCopies;
+                for b in 0..numBp1 - 1 {
+                    let angleIdx = b * params.numRanks + r;
+                    if angleIdx < Length(params.TwoBodyRotationAngles) and j < Length(params.TwoBodyRotationAngles[angleIdx]) {
+                        let angle = params.TwoBodyRotationAngles[angleIdx][j];
+                        let condValue = xo + b * (1 <<< xoBits) + (1 <<< (xoBits + bBits));
+                        ApplyControlledOnInt(
+                            condValue,
+                            Ry(2.0 * angle, _),
+                            xoReg + bReg + [sysRegDown[c]],
+                            sysRegDown[p]
+                        );
                     }
                 }
             }
 
             CNOT(sysRegDown[p], sysRegDown[c]);
-            for s in p + 1..c - 1 {
-                CZ(sysRegDown[s], sysRegDown[c]);
-            }
         }
         // Set bEqB flag: 1 when (isSF AND b == B)
         for flag in bEqBQubit {
