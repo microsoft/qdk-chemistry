@@ -107,7 +107,8 @@ struct SpinBlockedOperator {
  * @param target_space Space key of residual operator indices (empty if
  *        scalar-only).
  * @param spin_free Whether alpha and beta spaces and leaf tensors are
- *        spin-flip invariant.
+ *        invariant under spin rotations, so that the skipped same-spin
+ *        residual blocks follow from the alpha-beta block.
  * @param provide_leaves Callback populating every requested leaf block.
  * @return The scalar, one-body and two-body spin-blocked coefficients.
  * @throws std::invalid_argument If the expression, extents, or `spin_free`
