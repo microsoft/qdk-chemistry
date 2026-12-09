@@ -13,11 +13,13 @@
 #include <SeQuant/core/eval/backends/btas/result.hpp>
 #include <SeQuant/core/eval/eval.hpp>
 #include <SeQuant/core/expr.hpp>
+#include <SeQuant/core/expressions/result_expr.hpp>
 #include <SeQuant/core/expressions/tensor.hpp>
 #include <SeQuant/core/expressions/variable.hpp>
 #include <SeQuant/core/op.hpp>
 #include <SeQuant/core/optimize/optimize.hpp>
 #include <SeQuant/core/utility/indices.hpp>
+#include <SeQuant/core/utility/permutation.hpp>
 #include <SeQuant/domain/mbpt/convention.hpp>
 #include <SeQuant/domain/mbpt/spin.hpp>
 #include <algorithm>
@@ -26,8 +28,10 @@
 #include <condition_variable>
 #include <cstdint>
 #include <exception>
+#include <limits>
 #include <map>
 #include <mutex>
+#include <numeric>
 #include <optional>
 #include <qdk/chemistry/utils/tensor_index.hpp>
 #include <range/v3/range/conversion.hpp>
@@ -44,12 +48,15 @@
 
 namespace qdk::chemistry::algorithms::microsoft::sequant_evaluation {
 
+using utils::index4;
 using utils::tensor_size;
 
 namespace {
 
 using namespace sequant;
 using BTensor = btas::Tensor<double>;
+using RowMatrix =
+    Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
 
 constexpr std::size_t terms_ahead_per_worker = 4;
 
@@ -562,6 +569,22 @@ TermResult evaluate_term(const PreparedContraction& term,
   return result;
 }
 
+/// Adds `weight` times the row-major block `values` to `target`, element
+/// (i_0, ..., i_k) at offsets[0][i_0] + ... + offsets[k][i_k].
+void scatter_add(const double* values, double* target, double weight,
+                 const std::vector<std::vector<std::size_t>>& offsets) {
+  const auto add = [&](const auto& self, std::size_t axis,
+                       std::size_t base) -> void {
+    if (axis + 1 == offsets.size()) {
+      for (const auto offset : offsets[axis])
+        target[base + offset] += weight * *values++;
+      return;
+    }
+    for (const auto offset : offsets[axis]) self(self, axis + 1, base + offset);
+  };
+  add(add, 0, 0);
+}
+
 void accumulate(const TermResult& result, const IndexRanges& index_ranges,
                 std::size_t n, NormalOrderedOperator& total) {
   total.scalar += result.scalar;
@@ -571,18 +594,7 @@ void accumulate(const TermResult& result, const IndexRanges& index_ranges,
     for (std::size_t axis = slots.size(), stride = 1; axis-- > 0; stride *= n)
       for (const auto position : index_ranges.positions(slots[axis]))
         offsets[axis].push_back(position * stride);
-    const auto* value = block.data();
-    const auto add = [&](const auto& self, std::size_t axis,
-                         std::size_t base) -> void {
-      if (axis + 1 == offsets.size()) {
-        for (const auto offset : offsets[axis])
-          target[base + offset] += *value++;
-        return;
-      }
-      for (const auto offset : offsets[axis])
-        self(self, axis + 1, base + offset);
-    };
-    add(add, 0, 0);
+    scatter_add(block.data(), target.data(), 1.0, offsets);
   }
 }
 
@@ -602,9 +614,10 @@ TermLeaves leaves_of(const PreparedContraction& term, LeafStore& store) {
 
 /// Hands out term indices in order and adds finished terms in the same order,
 /// with at most `lookahead` terms handed out but not yet added.
+template <typename Result>
 class OrderedReduction {
  public:
-  using Add = std::function<void(const TermResult&)>;
+  using Add = std::function<void(Result)>;
 
   OrderedReduction(std::size_t count, std::size_t lookahead, Add add)
       : _count(count), _lookahead(lookahead), _add(std::move(add)) {}
@@ -618,7 +631,7 @@ class OrderedReduction {
     return _next++;
   }
 
-  void submit(std::size_t index, TermResult result) {
+  void submit(std::size_t index, Result result) {
     std::unique_lock lock(_mutex);
     _finished.emplace(index, std::move(result));
     if (_adding) return;
@@ -626,10 +639,10 @@ class OrderedReduction {
     // Term-order reduction is identical for serial and parallel evaluation.
     while (!_failed && !_finished.empty() &&
            _finished.begin()->first == _added) {
-      const auto next = std::move(_finished.begin()->second);
+      auto next = std::move(_finished.begin()->second);
       _finished.erase(_finished.begin());
       lock.unlock();
-      _add(next);
+      _add(std::move(next));
       lock.lock();
       ++_added;
       _progress.notify_all();
@@ -650,10 +663,48 @@ class OrderedReduction {
   const Add _add;
   std::mutex _mutex;
   std::condition_variable _progress;
-  std::map<std::size_t, TermResult> _finished;
+  std::map<std::size_t, Result> _finished;
   std::size_t _next = 0, _added = 0;
   bool _adding = false, _failed = false;
 };
+
+/// Calls work(index), possibly concurrently, for every index below `count`
+/// under `context` and passes the results to `add` in index order, with at
+/// most `max_lookahead` of them pending; rethrows the first exception.
+template <typename Result, typename Work>
+void run_ordered(std::size_t count, std::size_t max_lookahead,
+                 const Context& context, const Work& work,
+                 typename OrderedReduction<Result>::Add add) {
+  std::size_t workers = 1;
+#ifdef _OPENMP
+  workers = static_cast<std::size_t>(omp_get_max_threads());
+#endif
+  workers = std::max<std::size_t>(1, std::min(workers, count));
+  const scf::util::ScopedBlasThreads blas_threads;
+  OrderedReduction<Result> reduction(
+      count, std::min(max_lookahead, terms_ahead_per_worker * workers),
+      std::move(add));
+  std::exception_ptr failure;
+#ifdef _OPENMP
+#pragma omp parallel if (workers > 1) num_threads(workers)
+#endif
+  {
+    const auto scope = set_scoped_default_context(context);
+    try {
+      while (const auto index = reduction.take())
+        reduction.submit(*index, work(*index));
+    } catch (...) {
+      reduction.fail();
+#ifdef _OPENMP
+#pragma omp critical(sequant_evaluation_failure)
+#endif
+      {
+        if (!failure) failure = std::current_exception();
+      }
+    }
+  }
+  if (failure) std::rethrow_exception(failure);
+}
 
 }  // namespace
 
@@ -671,40 +722,537 @@ NormalOrderedOperator evaluate(const sequant::ExprPtr& expression,
       terms.push_back(term);
   } else
     terms.push_back(expression);
-  std::size_t workers = 1;
-#ifdef _OPENMP
-  workers = static_cast<std::size_t>(omp_get_max_threads());
-#endif
-  workers = std::max<std::size_t>(1, std::min(workers, terms.size()));
-  const scf::util::ScopedBlasThreads blas_threads;
   LeafStore store(index_ranges, leaf);
-  OrderedReduction reduction(terms.size(), terms_ahead_per_worker * workers,
-                             [&](const TermResult& result) {
-                               accumulate(result, index_ranges, n, total);
-                             });
-  std::exception_ptr failure;
-#ifdef _OPENMP
-#pragma omp parallel if (workers > 1) num_threads(workers)
-#endif
-  {
-    const auto scope =
-        sequant::set_scoped_default_context(evaluation_context());
-    try {
-      while (const auto index = reduction.take()) {
-        const auto term = prepare(terms[*index], index_ranges);
-        reduction.submit(*index, evaluate_term(term, leaves_of(term, store)));
+  run_ordered<TermResult>(
+      terms.size(), std::numeric_limits<std::size_t>::max(),
+      evaluation_context(),
+      [&](std::size_t index) {
+        const auto term = prepare(terms[index], index_ranges);
+        return evaluate_term(term, leaves_of(term, store));
+      },
+      [&](const TermResult& result) {
+        accumulate(result, index_ranges, n, total);
+      });
+  return total;
+}
+
+namespace {
+
+constexpr std::size_t lookahead_element_budget = std::size_t{1} << 25;
+
+struct BlockedSlot {
+  std::wstring space;
+  int spin = 0;
+  auto operator<=>(const BlockedSlot&) const = default;
+};
+
+struct BlockedLeafKey {
+  std::wstring label;
+  std::vector<BlockedSlot> slots;
+  auto operator<=>(const BlockedLeafKey&) const = default;
+};
+
+struct BlockedAssignment {
+  std::size_t plan_index = 0;
+  double weight = 1.0;
+  std::vector<int> spins;
+};
+
+struct BlockedPlan {
+  EvalNodeBTAS tree;
+  std::vector<std::size_t> free_of_canon;
+};
+
+struct PreparedBlockedTerm {
+  container::svector<Index> free;
+  IndexGraph graph;
+  std::vector<BlockedPlan> plans;
+  std::vector<BlockedAssignment> assignments;
+};
+
+struct BlockedItemResult {
+  std::size_t term_index = 0, assignment_index = 0;
+  double scalar = 0.0;
+  ResultPtr tensor;
+};
+
+std::wstring base_space(const Index& index) {
+  return std::wstring(index.space().base_key());
+}
+
+std::size_t space_extent(const SpaceExtents& extents, const std::wstring& space,
+                         int spin) {
+  const auto found = extents.find(space);
+  if (found == extents.end())
+    throw std::invalid_argument(
+        "Expression index space is missing from extents.");
+  return found->second[spin];
+}
+
+std::pair<std::vector<std::size_t>, int> sort_slots(
+    const std::vector<BlockedSlot>& slots, bool track_parity) {
+  std::vector<std::size_t> perm(slots.size());
+  std::iota(perm.begin(), perm.end(), std::size_t{0});
+  std::stable_sort(perm.begin(), perm.end(), [&](std::size_t i, std::size_t j) {
+    return slots[i] < slots[j];
+  });
+  const int sign =
+      track_parity ? permutation_parity(std::span(perm), /*restore=*/true) : 1;
+  return {std::move(perm), sign};
+}
+
+std::tuple<std::vector<std::size_t>, std::vector<std::size_t>, int>
+canonicalize_leaf(const Tensor& tensor, const std::vector<int>& spins,
+                  const IndexGraph& graph, bool spin_free) {
+  const auto make_slots = [&](const auto& indices) {
+    std::vector<BlockedSlot> out;
+    out.reserve(indices.size());
+    for (const auto& idx : indices)
+      out.push_back({base_space(idx), spins[graph.positions.at(idx)]});
+    return out;
+  };
+  const auto bra_s = make_slots(tensor.bra());
+  const auto ket_s = make_slots(tensor.ket());
+  const auto aux_s = make_slots(tensor.aux());
+  const auto symm = tensor.symmetry();
+  const bool reorder = symm == Symmetry::Antisymm || symm == Symmetry::Symm;
+  const bool antisymm = symm == Symmetry::Antisymm;
+
+  const auto build = [&](bool flip) {
+    auto b = bra_s, k = ket_s, a = aux_s;
+    if (flip) {
+      for (auto& s : b) s.spin = 1 - s.spin;
+      for (auto& s : k) s.spin = 1 - s.spin;
+      for (auto& s : a) s.spin = 1 - s.spin;
+    }
+    std::vector<std::size_t> bp(b.size()), kp(k.size());
+    int sign = 1;
+    if (reorder) {
+      int bs = 1, ks = 1;
+      std::tie(bp, bs) = sort_slots(b, antisymm);
+      std::tie(kp, ks) = sort_slots(k, antisymm);
+      sign = bs * ks;
+    } else {
+      std::iota(bp.begin(), bp.end(), std::size_t{0});
+      std::iota(kp.begin(), kp.end(), std::size_t{0});
+    }
+    std::vector<BlockedSlot> key;
+    key.reserve(b.size() + k.size() + a.size());
+    for (const auto p : bp) key.push_back(b[p]);
+    for (const auto p : kp) key.push_back(k[p]);
+    for (const auto& s : a) key.push_back(s);
+    return std::tuple{std::move(bp), std::move(kp), sign, std::move(key)};
+  };
+
+  auto best = build(false);
+  if (spin_free) {
+    auto flipped = build(true);
+    if (std::get<3>(flipped) < std::get<3>(best)) best = std::move(flipped);
+  }
+  return {std::move(std::get<0>(best)), std::move(std::get<1>(best)),
+          std::get<2>(best)};
+}
+
+BlockedLeafKey blocked_leaf_key(const EvalExprBTAS& node,
+                                const BlockedAssignment& assignment,
+                                const IndexGraph& graph, bool spin_free) {
+  const auto& tensor = node.expr()->as<Tensor>();
+  BlockedLeafKey key{std::wstring(tensor.label()), {}};
+  for (const auto& index : tensor.const_indices())
+    key.slots.push_back(
+        {base_space(index), assignment.spins[graph.positions.at(index)]});
+  if (spin_free) {
+    auto flipped = key.slots;
+    for (auto& s : flipped) s.spin = 1 - s.spin;
+    if (flipped < key.slots) key.slots = std::move(flipped);
+  }
+  return key;
+}
+
+// Returns the spin-flip multiplicity factor (0 = skip, 1 = self-conjugate or
+// fixed free spin, 2 = represents both this orbit and its spin-flipped image).
+int spin_free_factor(const IndexGraph& graph,
+                     const container::svector<Index>& free,
+                     const std::vector<int>& spins, bool spin_free) {
+  if (!spin_free) return 1;
+  if (free.empty()) {
+    std::vector<int> flipped(spins.size());
+    for (std::size_t i = 0; i < spins.size(); ++i) flipped[i] = 1 - spins[i];
+    for (const auto& group : graph.equivalent) {
+      std::size_t beta = 0;
+      for (const auto i : group) beta += static_cast<std::size_t>(flipped[i]);
+      const std::size_t alpha = group.size() - beta;
+      for (std::size_t k = 0; k < group.size(); ++k)
+        flipped[group[k]] = k < alpha ? 0 : 1;
+    }
+    return flipped < spins ? 0 : (flipped > spins ? 2 : 1);
+  }
+  if (free.size() == 2) return spins[graph.positions.at(free[0])] == 0 ? 1 : 0;
+  return spins[graph.positions.at(free[0])] == 0 &&
+                 spins[graph.positions.at(free[1])] == 1
+             ? 1
+             : 0;
+}
+
+PreparedBlockedTerm prepare_blocked(const ExprPtr& term,
+                                    const SpaceExtents& extents,
+                                    std::wstring_view target_space,
+                                    bool spin_free) {
+  PreparedBlockedTerm result;
+  ExprPtr coefficient;
+  std::tie(coefficient, result.free) = split_term(term);
+  for (const auto& idx : result.free)
+    if (base_space(idx) != target_space)
+      throw std::invalid_argument(
+          "Residual operator index does not belong to the target space.");
+  result.graph = index_graph(coefficient, result.free);
+
+  std::size_t tensor_count = 0;
+  for (const auto& factor : coefficient.as<Product>().factors())
+    if (factor.is<Tensor>()) ++tensor_count;
+
+  using LeafOrders = std::vector<
+      std::pair<std::vector<std::size_t>, std::vector<std::size_t>>>;
+  struct ExtentGroup {
+    ResultExpr optimized;
+    std::vector<std::pair<LeafOrders, std::vector<BlockedAssignment>>> groups;
+  };
+  std::map<std::vector<std::size_t>, std::size_t> extent_to_group;
+  std::vector<ExtentGroup> extent_groups;
+
+  enumerate_spins(result.graph, [&](const std::vector<int>& spins) {
+    const int factor =
+        spin_free_factor(result.graph, result.free, spins, spin_free);
+    if (factor == 0) return;
+    std::vector<std::size_t> dims;
+    dims.reserve(result.graph.indices.size());
+    for (std::size_t i = 0; i < result.graph.indices.size(); ++i) {
+      const auto ext =
+          space_extent(extents, base_space(result.graph.indices[i]), spins[i]);
+      if (ext == 0) return;
+      dims.push_back(ext);
+    }
+    auto found = extent_to_group.find(dims);
+    if (found == extent_to_group.end()) {
+      found = extent_to_group.emplace(dims, extent_groups.size()).first;
+      auto rhs =
+          tensor_count == 0 ? simplify(coefficient->clone()) : coefficient;
+      ResultExpr base =
+          result.free.empty()
+              ? ResultExpr(Variable(L"E"), rhs->clone())
+              : ResultExpr(
+                    Tensor(L"R",
+                           bra(container::svector<Index>(
+                               result.free.begin(),
+                               result.free.begin() + result.free.size() / 2)),
+                           ket(container::svector<Index>(
+                               result.free.begin() + result.free.size() / 2,
+                               result.free.end())),
+                           TensorSymmetries{
+                               .perm = Symmetry::Nonsymm,
+                               .hermiticity = Hermiticity::NonHermitian,
+                               .column = ColumnSymmetry::Nonsymm}),
+                    rhs->clone());
+      if (tensor_count > 2) {
+        OptimizeOptions options;
+        options.objective_function = ObjectiveFunction::DenseTimeSpace;
+        options.idx_to_extent = [&](const Index& index) {
+          return dims[result.graph.positions.at(index)];
+        };
+        sequant::optimize(base, options);
       }
-    } catch (...) {
-      reduction.fail();
-#ifdef _OPENMP
-#pragma omp critical(sequant_evaluation_failure)
-#endif
-      {
-        if (!failure) failure = std::current_exception();
+      extent_groups.push_back({std::move(base), {}});
+    }
+    auto& eg = extent_groups[found->second];
+    LeafOrders orders;
+    int sign = 1;
+    eg.optimized.expression()->visit(
+        [&](const ExprPtr& node) {
+          if (!node->is<Tensor>()) return;
+          auto [bp, kp, phase] = canonicalize_leaf(node->as<Tensor>(), spins,
+                                                   result.graph, spin_free);
+          sign *= phase;
+          orders.emplace_back(std::move(bp), std::move(kp));
+        },
+        true);
+    const double weight =
+        static_cast<double>(factor * sign) *
+        static_cast<double>(multiplicity(result.graph, spins));
+    auto lg =
+        std::find_if(eg.groups.begin(), eg.groups.end(),
+                     [&](const auto& entry) { return entry.first == orders; });
+    if (lg == eg.groups.end())
+      eg.groups.push_back({std::move(orders), {{0, weight, spins}}});
+    else
+      lg->second.push_back({0, weight, spins});
+  });
+
+  for (auto& eg : extent_groups) {
+    for (std::size_t g = 0; g < eg.groups.size(); ++g) {
+      auto& [orders, assignments] = eg.groups[g];
+      auto expr = g + 1 == eg.groups.size() ? std::move(eg.optimized)
+                                            : eg.optimized.clone();
+      std::size_t leaf_idx = 0;
+      expr.expression()->visit(
+          [&](ExprPtr& node) {
+            if (!node->is<Tensor>()) return;
+            const auto& leaf = node->as<Tensor>();
+            const auto& [bp, kp] = orders[leaf_idx++];
+            container::svector<Index> new_bra, new_ket, new_aux;
+            for (const auto p : bp) new_bra.push_back(leaf.bra()[p]);
+            for (const auto p : kp) new_ket.push_back(leaf.ket()[p]);
+            new_aux.assign(leaf.aux().begin(), leaf.aux().end());
+            node = ex<Tensor>(
+                leaf.label(), bra(new_bra), ket(new_ket), aux(new_aux),
+                TensorSymmetries{.perm = Symmetry::Nonsymm,
+                                 .hermiticity = Hermiticity::NonHermitian,
+                                 .column = ColumnSymmetry::Nonsymm});
+          },
+          true);
+      auto tree = binarize<EvalExprBTAS>(expr);
+      std::vector<std::size_t> free_of_canon;
+      if (!result.free.empty()) {
+        for (const auto& idx : tree->canon_indices())
+          free_of_canon.push_back(static_cast<std::size_t>(
+              std::find(result.free.begin(), result.free.end(), idx) -
+              result.free.begin()));
+      }
+      const auto plan_index = result.plans.size();
+      result.plans.push_back({std::move(tree), std::move(free_of_canon)});
+      for (auto& assignment : assignments) {
+        assignment.plan_index = plan_index;
+        result.assignments.push_back(std::move(assignment));
       }
     }
   }
-  if (failure) std::rethrow_exception(failure);
+  return result;
+}
+
+std::map<BlockedLeafKey, ResultPtr> materialize_leaves(
+    const std::vector<PreparedBlockedTerm>& prepared,
+    const SpaceExtents& extents, bool spin_free,
+    const LeafBlockProvider& provide_leaves) {
+  std::map<BlockedLeafKey, std::size_t> key_to_index;
+  std::vector<BlockedLeafKey> keys;
+  for (const auto& term : prepared)
+    for (const auto& assignment : term.assignments)
+      term.plans[assignment.plan_index].tree.visit_leaf(
+          [&](const EvalNodeBTAS& node) {
+            if (node->result_type() != ResultType::Tensor) return;
+            auto key =
+                blocked_leaf_key(*node, assignment, term.graph, spin_free);
+            if (key_to_index.emplace(key, keys.size()).second)
+              keys.push_back(std::move(key));
+          });
+  if (keys.empty()) return {};
+
+  std::vector<LeafBlock> blocks;
+  blocks.reserve(keys.size());
+  for (const auto& key : keys) {
+    LeafBlock block{key.label, {}, {}, {}};
+    for (const auto& s : key.slots) {
+      block.spaces.push_back(s.space);
+      block.spins.push_back(s.spin);
+      block.extents.push_back(space_extent(extents, s.space, s.spin));
+    }
+    tensor_size(block.extents);
+    blocks.push_back(std::move(block));
+  }
+
+  std::vector<BTensor> tensors(blocks.size());
+  std::vector<bool> allocated(blocks.size(), false);
+  const LeafAllocator allocate = [&](std::size_t index) -> std::span<double> {
+    if (index >= blocks.size())
+      throw std::out_of_range("Leaf block index out of range.");
+    if (!allocated[index]) {
+      tensors[index] = BTensor{btas::Range{blocks[index].extents}};
+      allocated[index] = true;
+    }
+    return {tensors[index].data(), tensors[index].size()};
+  };
+  provide_leaves(blocks, allocate);
+
+  std::map<BlockedLeafKey, ResultPtr> leaves;
+  for (std::size_t i = 0; i < blocks.size(); ++i) {
+    if (!allocated[i])
+      throw std::invalid_argument(
+          "LeafBlockProvider did not allocate every requested leaf block.");
+    leaves.emplace(std::move(keys[i]), eval_result<ResultTensorBTAS<BTensor>>(
+                                           std::move(tensors[i])));
+  }
+  return leaves;
+}
+
+void antisymmetrize_same_spin_in_place(Eigen::VectorXd& block, std::size_t m) {
+  for (std::size_t p = 0; p < m; ++p)
+    for (std::size_t q = 0; q < m; ++q) {
+      if (p == q) {
+        for (std::size_t r = 0; r < m; ++r)
+          for (std::size_t s = 0; s < m; ++s)
+            block[index4(p, q, r, s, m)] = 0.0;
+        continue;
+      }
+      if (p > q) continue;
+      for (std::size_t r = 0; r < m; ++r) {
+        block[index4(p, q, r, r, m)] = 0.0;
+        block[index4(q, p, r, r, m)] = 0.0;
+        for (std::size_t s = r + 1; s < m; ++s) {
+          const auto i0 = index4(p, q, r, s, m), i1 = index4(q, p, r, s, m),
+                     i2 = index4(p, q, s, r, m), i3 = index4(q, p, s, r, m);
+          const double v = block[i0] - block[i1] - block[i2] + block[i3];
+          block[i0] = v;
+          block[i1] = -v;
+          block[i2] = -v;
+          block[i3] = v;
+        }
+      }
+    }
+}
+
+// Adds v(qpsr) to every element v(pqrs) of the spin-free alpha-beta block.
+void complete_spin_free_ab_in_place(Eigen::VectorXd& block, std::size_t m) {
+  const auto n = static_cast<Eigen::Index>(m);
+  std::vector<Eigen::Index> swapped;
+  for (Eigen::Index p = 0; p < n; ++p)
+    for (Eigen::Index q = 0; q < n; ++q) swapped.push_back(q * n + p);
+  Eigen::Map<RowMatrix> pairs(block.data(), n * n, n * n);
+  pairs = (pairs + pairs(swapped, swapped)).eval();
+}
+
+// Adds one evaluated term and spin assignment to `total`.
+void add_blocked_result(const BlockedItemResult& item,
+                        const std::vector<PreparedBlockedTerm>& prepared,
+                        std::size_t m, SpinBlockedOperator& total) {
+  const auto& term = prepared[item.term_index];
+  const auto& assignment = term.assignments[item.assignment_index];
+  if (term.free.empty()) {
+    total.scalar += item.scalar;
+    return;
+  }
+  const auto spin = [&](std::size_t k) {
+    return assignment.spins[term.graph.positions.at(term.free[k])];
+  };
+  // Strides of the residual creators then annihilators in the target block.
+  std::vector<std::size_t> strides{1, m};
+  double weight = assignment.weight;
+  double* target = total.one_body[spin(0)].data();
+  if (term.free.size() == 4) {
+    strides = {m * m * m, m * m, m, 1};
+    int channel = 2 * spin(0);
+    if (spin(0) != spin(1)) {
+      channel = 1;
+      if (spin(0) == 1) {
+        std::swap(strides[0], strides[1]);
+        weight = -weight;
+      }
+      if (spin(2) == 1) {
+        std::swap(strides[2], strides[3]);
+        weight = -weight;
+      }
+    }
+    target = total.two_body[channel].data();
+  }
+  const auto& plan = term.plans[assignment.plan_index];
+  std::vector<std::vector<std::size_t>> offsets(strides.size());
+  for (std::size_t axis = 0; axis < strides.size(); ++axis)
+    for (std::size_t i = 0; i < m; ++i)
+      offsets[axis].push_back(i * strides[plan.free_of_canon[axis]]);
+  scatter_add(item.tensor->get<BTensor>().data(), target, weight, offsets);
+}
+
+}  // namespace
+
+SpinBlockedOperator evaluate(const sequant::ExprPtr& expression,
+                             const SpaceExtents& extents,
+                             std::wstring_view target_space, bool spin_free,
+                             const LeafBlockProvider& provide_leaves) {
+  if (spin_free)
+    for (const auto& [name, counts] : extents)
+      if (counts[0] != counts[1])
+        throw std::invalid_argument(
+            "Spin-free evaluation requires equal alpha and beta extents.");
+  std::size_t m = 0;
+  if (!target_space.empty()) {
+    const auto found = extents.find(std::wstring(target_space));
+    if (found == extents.end())
+      throw std::invalid_argument("Target space is missing from extents.");
+    if (found->second[0] != found->second[1])
+      throw std::invalid_argument(
+          "Spin-blocked operator requires equal alpha and beta target "
+          "extents.");
+    m = found->second[0];
+  }
+  const auto m4 = tensor_size({m, m, m, m});
+  const auto mi = static_cast<Eigen::Index>(m);
+  SpinBlockedOperator total;
+  for (auto& one_body : total.one_body)
+    one_body = Eigen::MatrixXd::Zero(mi, mi);
+  for (const int channel : {0, 1, 2})
+    if (!spin_free || channel == 1)
+      total.two_body[channel] =
+          Eigen::VectorXd::Zero(static_cast<Eigen::Index>(m4));
+
+  std::vector<ExprPtr> terms;
+  if (expression.is<Sum>()) {
+    for (const auto& term : expression.as<Sum>().summands())
+      if (!term->is_zero()) terms.push_back(term);
+  } else if (!expression->is_zero()) {
+    terms.push_back(expression);
+  }
+  const auto ctx = get_default_context_snapshot();
+  std::vector<PreparedBlockedTerm> prepared;
+  prepared.reserve(terms.size());
+  run_ordered<PreparedBlockedTerm>(
+      terms.size(), std::numeric_limits<std::size_t>::max(), ctx,
+      [&](std::size_t index) {
+        return prepare_blocked(terms[index], extents, target_space, spin_free);
+      },
+      [&](PreparedBlockedTerm term) { prepared.push_back(std::move(term)); });
+
+  std::vector<std::pair<std::size_t, std::size_t>> items;
+  for (std::size_t t = 0; t < prepared.size(); ++t)
+    for (std::size_t a = 0; a < prepared[t].assignments.size(); ++a)
+      items.emplace_back(t, a);
+  const auto leaves =
+      materialize_leaves(prepared, extents, spin_free, provide_leaves);
+
+  run_ordered<BlockedItemResult>(
+      items.size(),
+      std::max<std::size_t>(
+          1, lookahead_element_budget / std::max<std::size_t>(1, m4)),
+      ctx,
+      [&](std::size_t index) {
+        const auto [t, a] = items[index];
+        const auto& term = prepared[t];
+        const auto& assignment = term.assignments[a];
+        const auto& plan = term.plans[assignment.plan_index];
+        const auto leaf_fn = [&](const EvalNodeBTAS& node) -> ResultPtr {
+          if (node->result_type() != ResultType::Tensor)
+            return eval_result<ResultScalar<double>>(
+                node->as_constant().value<double>());
+          const auto& block = leaves.at(
+              blocked_leaf_key(*node, assignment, term.graph, spin_free));
+          return node->canon_phase() == -1 ? block->mult_by_phase(-1) : block;
+        };
+        BlockedItemResult result{t, a, 0.0, {}};
+        if (term.free.empty())
+          result.scalar = assignment.weight *
+                          sequant::evaluate(plan.tree, leaf_fn)->get<double>();
+        else
+          result.tensor = sequant::evaluate(plan.tree, leaf_fn);
+        return result;
+      },
+      [&](const BlockedItemResult& item) {
+        add_blocked_result(item, prepared, m, total);
+      });
+
+  if (spin_free) {
+    total.one_body[1] = total.one_body[0];
+    complete_spin_free_ab_in_place(total.two_body[1], m);
+  } else {
+    antisymmetrize_same_spin_in_place(total.two_body[0], m);
+    antisymmetrize_same_spin_in_place(total.two_body[2], m);
+  }
   return total;
 }
 

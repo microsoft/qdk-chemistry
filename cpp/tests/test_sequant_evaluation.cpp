@@ -244,4 +244,243 @@ TEST(SeQuantEvaluationTest, LeafErrorsPropagateFromEveryWorker) {
 #endif
 }
 
+TEST(SeQuantEvaluationTest, SpinBlockedMatchesSpinFreeAndAntisymmetrizes) {
+  const auto mr_scope = set_scoped_default_context(
+      {.index_basis_registry_shared_ptr = mbpt::make_mr_spaces(),
+       .vacuum = Vacuum::MultiProduct});
+  const Index i1{L"i_1"}, i2{L"i_2"}, u1{L"u_1"}, u2{L"u_2"}, u3{L"u_3"},
+      u4{L"u_4"}, a1{L"a_1"}, a2{L"a_2"};
+  const auto antisymm = TensorSymmetries{.perm = Symmetry::Antisymm,
+                                         .column = ColumnSymmetry::Symm};
+  const auto expr = ex<Constant>(rational{3, 2}) +
+                    ex<Constant>(rational{1, 4}) *
+                        ex<Tensor>(L"H", bra{i1, i2}, ket{a1, a2}, antisymm) *
+                        ex<Tensor>(L"T", bra{a1, a2}, ket{i1, i2}, antisymm) +
+                    ex<Tensor>(L"H", bra{u1}, ket{i1}) *
+                        ex<Tensor>(L"T", bra{i1}, ket{u2}) *
+                        ex<FNOperator>(cre{u1}, ann{u2}) +
+                    ex<Tensor>(L"H", bra{u1, u2}, ket{u3, a1}, antisymm) *
+                        ex<Tensor>(L"T", bra{a1}, ket{u4}) *
+                        ex<FNOperator>(cre{u1, u2}, ann{u3, u4});
+
+  const evaluation::SpaceExtents extents{
+      {L"i", {2, 2}}, {L"u", {3, 3}}, {L"a", {2, 2}}};
+  const auto space_offset = [](std::wstring_view sp) -> std::size_t {
+    return sp == L"i" ? 0 : sp == L"u" ? 2 : 5;
+  };
+  const auto pair_val = [](std::size_t p, std::size_t q) {
+    return 0.25 + 0.13 * static_cast<double>(p) - 0.07 * static_cast<double>(q);
+  };
+  const auto fill_leaves = [&](std::span<const evaluation::LeafBlock> blocks,
+                               const evaluation::LeafAllocator& allocate) {
+    for (std::size_t idx = 0; idx < blocks.size(); ++idx) {
+      const auto& blk = blocks[idx];
+      auto out = allocate(idx);
+      const auto rank = blk.extents.size();
+      if (rank == 2) {
+        const auto o0 = space_offset(blk.spaces[0]);
+        const auto o1 = space_offset(blk.spaces[1]);
+        const double scale = blk.label == L"H" ? 1.0 : -0.4;
+        for (std::size_t p = 0; p < blk.extents[0]; ++p)
+          for (std::size_t q = 0; q < blk.extents[1]; ++q)
+            out[p * blk.extents[1] + q] = scale * pair_val(o0 + p, o1 + q);
+      } else {
+        const auto o0 = space_offset(blk.spaces[0]);
+        const auto o1 = space_offset(blk.spaces[1]);
+        const auto o2 = space_offset(blk.spaces[2]);
+        const auto o3 = space_offset(blk.spaces[3]);
+        const double scale = blk.label == L"H" ? 0.8 : -0.3;
+        const auto e0 = blk.extents[0], e1 = blk.extents[1],
+                   e2 = blk.extents[2], e3 = blk.extents[3];
+        for (std::size_t p = 0; p < e0; ++p)
+          for (std::size_t q = 0; q < e1; ++q)
+            for (std::size_t r = 0; r < e2; ++r)
+              for (std::size_t s = 0; s < e3; ++s) {
+                double val = 0.0;
+                if (blk.spins[0] == blk.spins[2] &&
+                    blk.spins[1] == blk.spins[3])
+                  val += pair_val(o0 + p, o2 + r) * pair_val(o1 + q, o3 + s);
+                if (blk.spins[0] == blk.spins[3] &&
+                    blk.spins[1] == blk.spins[2])
+                  val -= pair_val(o0 + p, o3 + s) * pair_val(o1 + q, o2 + r);
+                out[((p * e1 + q) * e2 + r) * e3 + s] = scale * val;
+              }
+      }
+    }
+  };
+
+  const auto full = evaluation::evaluate(expr, extents, L"u",
+                                         /*spin_free=*/false, fill_leaves);
+  const auto sf = evaluation::evaluate(expr, extents, L"u", /*spin_free=*/true,
+                                       fill_leaves);
+
+  EXPECT_NEAR(sf.scalar, full.scalar, 1e-12);
+  EXPECT_NE(sf.scalar, 1.5);
+  ASSERT_EQ(sf.one_body[0].size(), full.one_body[0].size());
+  EXPECT_LT((sf.one_body[0] - full.one_body[0]).cwiseAbs().maxCoeff(), 1e-12);
+  EXPECT_LT((sf.one_body[1] - full.one_body[1]).cwiseAbs().maxCoeff(), 1e-12);
+  EXPECT_EQ(sf.two_body[0].size(), 0);
+  EXPECT_EQ(sf.two_body[2].size(), 0);
+  const std::size_t m = 3;
+  ASSERT_EQ(static_cast<std::size_t>(sf.two_body[1].size()), m * m * m * m);
+  for (std::size_t p = 0; p < m; ++p)
+    for (std::size_t q = 0; q < m; ++q)
+      for (std::size_t r = 0; r < m; ++r)
+        for (std::size_t s = 0; s < m; ++s) {
+          const auto ij = index4(p, q, r, s, m);
+          EXPECT_NEAR(sf.two_body[1][ij], full.two_body[1][ij], 1e-12);
+          EXPECT_NEAR(
+              full.two_body[0][ij],
+              sf.two_body[1][ij] - sf.two_body[1][index4(p, q, s, r, m)],
+              1e-12);
+          EXPECT_NEAR(full.two_body[2][ij], full.two_body[0][ij], 1e-12);
+        }
+}
+
+TEST(SeQuantEvaluationTest, CanonicalizesAntisymmetricRankThreeLeaves) {
+  const auto mr_scope = set_scoped_default_context(
+      {.index_basis_registry_shared_ptr = mbpt::make_mr_spaces(),
+       .vacuum = Vacuum::MultiProduct});
+  const Index u1{L"u_1"}, u2{L"u_2"}, u3{L"u_3"}, u4{L"u_4"}, u5{L"u_5"},
+      u6{L"u_6"};
+  const auto antisymm = TensorSymmetries{.perm = Symmetry::Antisymm,
+                                         .column = ColumnSymmetry::Symm};
+  const auto expr =
+      ex<Tensor>(L"K", bra{u1, u2, u3}, ket{u4, u5, u6}, antisymm) *
+      ex<Tensor>(L"H", bra{u4, u5}, ket{u1, u2}, antisymm) *
+      ex<FNOperator>(cre{u3}, ann{u6});
+
+  constexpr std::size_t m = 3;
+  const evaluation::SpaceExtents extents{{L"u", {m, m}}};
+  const auto f = [](std::size_t p, std::size_t q) {
+    return 0.2 + 0.17 * static_cast<double>(p) - 0.11 * static_cast<double>(q);
+  };
+  const auto k3_elem = [&](std::array<std::size_t, 3> b,
+                           std::array<std::size_t, 3> k, std::array<int, 3> sb,
+                           std::array<int, 3> sk) {
+    constexpr std::array<std::array<std::size_t, 3>, 6> perms{
+        {{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}}};
+    constexpr std::array<double, 6> signs{1.0, -1.0, -1.0, 1.0, 1.0, -1.0};
+    double sum = 0.0;
+    for (std::size_t p = 0; p < 6; ++p) {
+      const auto& perm = perms[p];
+      if (sb[0] == sk[perm[0]] && sb[1] == sk[perm[1]] && sb[2] == sk[perm[2]])
+        sum += signs[p] * f(b[0], k[perm[0]]) * f(b[1], k[perm[1]]) *
+               f(b[2], k[perm[2]]);
+    }
+    return sum;
+  };
+  const auto h2_elem = [&](std::size_t p, std::size_t q, std::size_t r,
+                           std::size_t s, int sp, int sq, int sr, int ss) {
+    double val = 0.0;
+    if (sp == sr && sq == ss) val += f(p, r) * f(q, s);
+    if (sp == ss && sq == sr) val -= f(p, s) * f(q, r);
+    return val;
+  };
+
+  std::vector<std::vector<int>> requested_k_spins;
+  const auto fill = [&](std::span<const evaluation::LeafBlock> blocks,
+                        const evaluation::LeafAllocator& allocate) {
+    for (std::size_t idx = 0; idx < blocks.size(); ++idx) {
+      const auto& blk = blocks[idx];
+      auto out = allocate(idx);
+      if (blk.label == L"K") {
+        requested_k_spins.push_back(blk.spins);
+        // Every antisymmetric leaf must be canonical alpha-before-beta.
+        EXPECT_TRUE(std::is_sorted(blk.spins.begin(), blk.spins.begin() + 3));
+        EXPECT_TRUE(std::is_sorted(blk.spins.begin() + 3, blk.spins.end()));
+        const std::array<int, 3> sb{blk.spins[0], blk.spins[1], blk.spins[2]};
+        const std::array<int, 3> sk{blk.spins[3], blk.spins[4], blk.spins[5]};
+        std::size_t flat = 0;
+        for (std::size_t p = 0; p < m; ++p)
+          for (std::size_t q = 0; q < m; ++q)
+            for (std::size_t r = 0; r < m; ++r)
+              for (std::size_t s = 0; s < m; ++s)
+                for (std::size_t t = 0; t < m; ++t)
+                  for (std::size_t u = 0; u < m; ++u)
+                    out[flat++] = k3_elem({p, q, r}, {s, t, u}, sb, sk);
+      } else {
+        std::size_t flat = 0;
+        for (std::size_t p = 0; p < m; ++p)
+          for (std::size_t q = 0; q < m; ++q)
+            for (std::size_t r = 0; r < m; ++r)
+              for (std::size_t s = 0; s < m; ++s)
+                out[flat++] = h2_elem(p, q, r, s, blk.spins[0], blk.spins[1],
+                                      blk.spins[2], blk.spins[3]);
+      }
+    }
+  };
+
+  const auto sf =
+      evaluation::evaluate(expr, extents, L"u", /*spin_free=*/true, fill);
+  EXPECT_EQ(requested_k_spins.size(), 2u);
+  requested_k_spins.clear();
+  const auto full =
+      evaluation::evaluate(expr, extents, L"u", /*spin_free=*/false, fill);
+  EXPECT_EQ(requested_k_spins.size(), 4u);
+
+  for (std::size_t u3_i = 0; u3_i < m; ++u3_i) {
+    for (std::size_t u6_i = 0; u6_i < m; ++u6_i) {
+      double expected = 0.0;
+      for (int s1 : {0, 1})
+        for (int s2 : {0, 1})
+          for (int s4 : {0, 1})
+            for (int s5 : {0, 1})
+              for (std::size_t p1 = 0; p1 < m; ++p1)
+                for (std::size_t p2 = 0; p2 < m; ++p2)
+                  for (std::size_t p4 = 0; p4 < m; ++p4)
+                    for (std::size_t p5 = 0; p5 < m; ++p5)
+                      expected += k3_elem({p1, p2, u3_i}, {p4, p5, u6_i},
+                                          {s1, s2, 0}, {s4, s5, 0}) *
+                                  h2_elem(p4, p5, p1, p2, s4, s5, s1, s2);
+      EXPECT_NEAR(sf.one_body[0](u3_i, u6_i), expected, 1e-12);
+      EXPECT_NEAR(full.one_body[0](u3_i, u6_i), expected, 1e-12);
+    }
+  }
+}
+
+TEST(SeQuantEvaluationTest, SpinBlockedHandlesZeroExtentsAndValidatesInputs) {
+  const auto mr_scope = set_scoped_default_context(
+      {.index_basis_registry_shared_ptr = mbpt::make_mr_spaces(),
+       .vacuum = Vacuum::MultiProduct});
+  const Index i1{L"i_1"}, u1{L"u_1"}, u2{L"u_2"}, a1{L"a_1"};
+  const auto expr =
+      ex<Tensor>(L"H", bra{u1}, ket{i1}) * ex<Tensor>(L"T", bra{i1}, ket{u2}) *
+          ex<FNOperator>(cre{u1}, ann{u2}) +
+      ex<Tensor>(L"H", bra{u1}, ket{a1}) * ex<Tensor>(L"T", bra{a1}, ket{u2}) *
+          ex<FNOperator>(cre{u1}, ann{u2});
+  const auto ones = [](std::span<const evaluation::LeafBlock> blocks,
+                       const evaluation::LeafAllocator& allocate) {
+    for (std::size_t i = 0; i < blocks.size(); ++i) {
+      auto buf = allocate(i);
+      std::fill(buf.begin(), buf.end(), 1.0);
+    }
+  };
+  const evaluation::SpaceExtents zero_core{
+      {L"i", {0, 0}}, {L"u", {2, 2}}, {L"a", {3, 3}}};
+  const auto result =
+      evaluation::evaluate(expr, zero_core, L"u", /*spin_free=*/true, ones);
+  for (const double v : result.one_body[0].reshaped())
+    EXPECT_NEAR(v, 3.0, 1e-12);
+
+  // Mismatched extents under spin_free.
+  EXPECT_THROW(evaluation::evaluate(
+                   expr, {{L"i", {1, 2}}, {L"u", {2, 2}}, {L"a", {1, 1}}}, L"u",
+                   /*spin_free=*/true, ones),
+               std::invalid_argument);
+  // Missing space in extents.
+  EXPECT_THROW(evaluation::evaluate(expr, {{L"u", {2, 2}}, {L"a", {1, 1}}},
+                                    L"u", /*spin_free=*/true, ones),
+               std::invalid_argument);
+  // Residual index outside target_space.
+  EXPECT_THROW(
+      evaluation::evaluate(expr, zero_core, L"a", /*spin_free=*/true, ones),
+      std::invalid_argument);
+  // LeafBlockProvider leaves a requested block unallocated.
+  EXPECT_THROW(evaluation::evaluate(expr, zero_core, L"u", /*spin_free=*/true,
+                                    [](std::span<const evaluation::LeafBlock>,
+                                       const evaluation::LeafAllocator&) {}),
+               std::invalid_argument);
+}
+
 }  // namespace

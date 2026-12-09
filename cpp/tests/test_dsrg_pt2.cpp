@@ -29,6 +29,7 @@
 #include <qdk/chemistry/data/hamiltonian_containers/canonical_four_center.hpp>
 #include <qdk/chemistry/data/orbitals.hpp>
 #include <qdk/chemistry/data/two_body_symmetry.hpp>
+#include <qdk/chemistry/data/wavefunction_containers/mps_wavefunction.hpp>
 #include <qdk/chemistry/data/wavefunction_containers/state_vector.hpp>
 #include <qdk/chemistry/utils/logger.hpp>
 #include <sstream>
@@ -37,8 +38,8 @@
 #include <vector>
 
 #include "qdk/chemistry/algorithms/microsoft/effective_hamiltonian/dsrg_pt2_kernel.hpp"
-#include "qdk/chemistry/algorithms/microsoft/reference_rdms.hpp"
 #include "qdk/chemistry/utils/mo_transforms.hpp"
+#include "qdk/chemistry/utils/rdm_utils.hpp"
 #include "qdk/chemistry/utils/tensor_index.hpp"
 #include "ut_common.hpp"
 
@@ -55,7 +56,6 @@ using qdk::chemistry::algorithms::LocalizerFactory;
 using qdk::chemistry::algorithms::MultiConfigurationCalculatorFactory;
 using qdk::chemistry::algorithms::ScfSolverFactory;
 namespace dsrg = qdk::chemistry::algorithms::microsoft::dsrg_pt2::detail;
-namespace rdm_ns = qdk::chemistry::algorithms::microsoft::reference_rdms;
 namespace qcd = qdk::chemistry::data;
 namespace qcu = qdk::chemistry::utils;
 
@@ -64,15 +64,118 @@ double max_abs(const Eigen::MatrixBase<Derived>& value) {
   return value.cwiseAbs().maxCoeff();
 }
 
-// Per-spin one-body and chemist aa, ab and bb two-body integrals.
-struct SpinIntegrals {
-  std::array<Eigen::MatrixXd, 2> one_body;
-  std::array<Eigen::VectorXd, 3> two_body;
+// Test helper: exact spin-dependent 1- and 2-RDMs (QDK chemist order) of a
+// small real CI expansion (<= 32 spatial orbitals).
+struct TestRdms {
+  Eigen::MatrixXd one_a, one_b;
+  Eigen::VectorXd two_aa, two_ab, two_bb;
 
-  qcu::TwoBodyBlocks blocks() const {
-    return {std::cref(two_body[0]), std::cref(two_body[1]),
-            std::cref(two_body[2])};
+  qcd::SymmetryBlockedTensor<2> one_sbt(bool restricted) const {
+    return qcd::make_spin_diagonal_rank2_sbt(one_a, one_b, restricted);
   }
+  qcd::SymmetryBlockedTensor<4> two_sbt(bool restricted) const {
+    return qcd::make_spin_diagonal_rank4_sbt(two_aa, two_ab, two_bb,
+                                             restricted);
+  }
+};
+
+// Applies a creator (`create`) or an annihilator to spin orbital `bit` of
+// `mask`, flipping `sign` by its fermionic parity; empty if the orbital is
+// already filled or empty.
+std::optional<std::uint64_t> apply_ladder(std::uint64_t mask, std::size_t bit,
+                                          bool create, int& sign) {
+  const bool occ = ((mask >> bit) & 1u) != 0;
+  if (create == occ) return std::nullopt;
+  if (std::popcount(mask & ((std::uint64_t{1} << bit) - 1)) % 2 != 0)
+    sign = -sign;
+  return mask ^ (std::uint64_t{1} << bit);
+}
+
+TestRdms compute_ci_rdms(const Eigen::VectorXd& coeffs,
+                         const std::vector<qcd::Configuration>& dets,
+                         std::size_t n) {
+  const auto ni = static_cast<Eigen::Index>(n);
+  TestRdms out{Eigen::MatrixXd::Zero(ni, ni), Eigen::MatrixXd::Zero(ni, ni),
+               Eigen::VectorXd::Zero(dsrg::n4(ni)),
+               Eigen::VectorXd::Zero(dsrg::n4(ni)),
+               Eigen::VectorXd::Zero(dsrg::n4(ni))};
+  // Pack alpha in low n bits, beta in high n bits (matching FCI convention).
+  std::vector<std::uint64_t> masks(dets.size(), 0);
+  for (std::size_t k = 0; k < dets.size(); ++k)
+    for (std::size_t p = 0; p < n; ++p) {
+      const std::uint8_t mode = dets[k].get_mode_state(p);
+      if (mode & 1u) masks[k] |= std::uint64_t{1} << p;
+      if (mode & 2u) masks[k] |= std::uint64_t{1} << (n + p);
+    }
+  std::map<std::uint64_t, double> ket;
+  for (std::size_t k = 0; k < dets.size(); ++k) ket[masks[k]] = coeffs[k];
+
+  for (std::size_t k = 0; k < dets.size(); ++k) {
+    const double ck = coeffs[k];
+    if (ck == 0.0) continue;
+    for (int s1 = 0; s1 < 2; ++s1)
+      for (std::size_t q = 0; q < n; ++q) {
+        int f1 = 1;
+        const auto m1 = apply_ladder(masks[k], s1 * n + q, false, f1);
+        if (!m1) continue;
+        for (std::size_t p = 0; p < n; ++p) {
+          int f2 = f1;
+          const auto m2 = apply_ladder(*m1, s1 * n + p, true, f2);
+          if (!m2) continue;
+          if (const auto it = ket.find(*m2); it != ket.end()) {
+            (s1 == 0 ? out.one_a : out.one_b)(p, q) += it->second * ck * f2;
+          }
+        }
+        for (int s2 = 0; s2 < 2; ++s2)
+          for (std::size_t s = 0; s < n; ++s) {
+            int f2 = f1;
+            const auto m2 = apply_ladder(*m1, s2 * n + s, false, f2);
+            if (!m2) continue;
+            for (std::size_t r = 0; r < n; ++r) {
+              int f3 = f2;
+              const auto m3 = apply_ladder(*m2, s2 * n + r, true, f3);
+              if (!m3) continue;
+              for (std::size_t p = 0; p < n; ++p) {
+                int f4 = f3;
+                const auto m4 = apply_ladder(*m3, s1 * n + p, true, f4);
+                if (!m4) continue;
+                const auto it = ket.find(*m4);
+                if (it == ket.end()) continue;
+                const double val = it->second * ck * f4;
+                if (s1 == 0 && s2 == 0)
+                  out.two_aa(qcu::index4(p, q, r, s, n)) += val;
+                else if (s1 == 0 && s2 == 1)
+                  out.two_ab(qcu::index4(p, q, r, s, n)) += val;
+                else if (s1 == 1 && s2 == 1)
+                  out.two_bb(qcu::index4(p, q, r, s, n)) += val;
+              }
+            }
+          }
+      }
+  }
+  return out;
+}
+
+std::shared_ptr<qcd::Wavefunction> make_ci_wavefunction(
+    const Eigen::VectorXd& coeffs, const std::vector<qcd::Configuration>& dets,
+    std::shared_ptr<qcd::Orbitals> orbitals) {
+  const auto active =
+      orbitals->active_indices()->indices(qcd::axes::alpha()).size();
+  const auto rdms = compute_ci_rdms(coeffs, dets, active);
+  using MV = qcd::StateVectorContainer::MatrixVariant;
+  using VV = qcd::StateVectorContainer::VectorVariant;
+  return std::make_shared<qcd::Wavefunction>(
+      std::make_unique<qcd::StateVectorContainer>(
+          coeffs, dets, std::move(orbitals), std::nullopt,
+          std::optional<MV>{rdms.one_a}, std::optional<MV>{rdms.one_b},
+          std::nullopt, std::optional<VV>{rdms.two_aa},
+          std::optional<VV>{rdms.two_ab}, std::optional<VV>{rdms.two_bb}));
+}
+
+// Per-spin one-body and chemist two-body integrals.
+struct SpinIntegrals {
+  qcd::SymmetryBlockedTensor<2> one_body;
+  qcd::SymmetryBlockedTensor<4> two_body;
 };
 
 // Core, four active and virtual orbitals with ascending energies, eightfold
@@ -82,23 +185,29 @@ struct Window {
   Eigen::MatrixXd one_body;
   Eigen::VectorXd two_body;
   dsrg::Roles roles;
-  rdm_ns::ReferenceRdms reference;
+  std::optional<qcd::SymmetryBlockedTensor<2>> one_rdm;
+  std::optional<qcd::SymmetryBlockedTensor<4>> two_rdm;
 
   SpinIntegrals restricted() const {
-    return {{one_body, one_body}, {two_body, two_body, two_body}};
+    return {qcd::make_spin_diagonal_rank2_sbt(one_body, one_body, true),
+            qcd::make_spin_diagonal_rank4_sbt(two_body)};
   }
   SpinIntegrals rotated(const Eigen::MatrixXd& alpha,
                         const Eigen::MatrixXd& beta) const {
-    return {{qcu::rotate_one_body(one_body, alpha),
-             qcu::rotate_one_body(one_body, beta)},
-            {qcu::rotate_two_body(two_body, alpha, alpha, norb),
-             qcu::rotate_two_body(two_body, alpha, beta, norb),
-             qcu::rotate_two_body(two_body, beta, beta, norb)}};
+    const auto base = restricted();
+    const auto rotation = qcd::make_spin_diagonal_rank2_sbt(alpha, beta, false);
+    return {qcu::transform_one_body(base.one_body, rotation),
+            qcu::transform_two_body(base.two_body, rotation)};
   }
   dsrg::Operator downfold(const SpinIntegrals& integrals, bool spin_free,
                           double flow = 0.5) const {
-    return dsrg::downfold(integrals.one_body, integrals.blocks(), 0.3,
-                          reference, roles, flow, spin_free)
+    if (flow == 0.0) {
+      return dsrg::downfold(integrals.one_body, integrals.two_body, 0.3,
+                            std::nullopt, roles, flow, spin_free)
+          .op;
+    }
+    return dsrg::downfold(integrals.one_body, integrals.two_body, 0.3,
+                          std::pair{*one_rdm, *two_rdm}, roles, flow, spin_free)
         .op;
   }
 };
@@ -110,7 +219,8 @@ Window make_window(int core, int virtuals) {
                 Eigen::MatrixXd(norb, norb),
                 Eigen::VectorXd(dsrg::n4(norb)),
                 {},
-                {}};
+                std::nullopt,
+                std::nullopt};
   for (int p = 0; p < norb; ++p) {
     for (int q = 0; q < norb; ++q)
       window.one_body(p, q) =
@@ -137,14 +247,10 @@ Window make_window(int core, int virtuals) {
         qcd::Configuration::from_spin_half_string(occupations));
   Eigen::VectorXd coefficients(determinants.size());
   coefficients << 0.9, -0.25, 0.2, 0.15, -0.1, 0.05;
-  const std::vector<std::size_t> modes = {0, 1, 2, 3};
-  window.reference = rdm_ns::prepare_reference_rdms(
-      rdm_ns::remap_reference(
-          qcd::StateVectorContainer(
-              coefficients.normalized(), determinants,
-              testing::create_test_orbitals(active, active)),
-          modes, modes, {}),
-      false);
+  const auto rdms =
+      compute_ci_rdms(coefficients.normalized(), determinants, active);
+  window.one_rdm = rdms.one_sbt(true);
+  window.two_rdm = rdms.two_sbt(true);
   return window;
 }
 
@@ -172,16 +278,16 @@ TEST(DsrgPT2Test, CoreAndVirtualRotationsLeaveOperatorUnchanged) {
   const auto restricted = window.restricted();
   const auto expected = window.downfold(restricted, true);
   const auto bare = window.downfold(restricted, true, 0.0);
-  EXPECT_GT(max_abs(expected.two[1] - bare.two[1]), 1e-4);
+  EXPECT_GT(max_abs(expected.two_body[1] - bare.two_body[1]), 1e-4);
   const auto rotated =
       window.downfold(window.rotated(external_rotation(window, 0.4),
                                      external_rotation(window, 1.1)),
                       false);
   EXPECT_NEAR(rotated.scalar, expected.scalar, 1e-12);
   for (int spin = 0; spin < 2; ++spin)
-    EXPECT_LT(max_abs(rotated.one[spin] - expected.one[spin]), 1e-12);
-  EXPECT_LT(max_abs(rotated.two[1] - expected.two[1]), 1e-12);
-  EXPECT_LT(max_abs(rotated.two[0] - rotated.two[2]), 1e-12);
+    EXPECT_LT(max_abs(rotated.one_body[spin] - expected.one_body[spin]), 1e-12);
+  EXPECT_LT(max_abs(rotated.two_body[1] - expected.two_body[1]), 1e-12);
+  EXPECT_LT(max_abs(rotated.two_body[0] - rotated.two_body[2]), 1e-12);
 }
 
 TEST(DsrgPT2Test, ThreadCountDoesNotChangeResults) {
@@ -201,16 +307,19 @@ TEST(DsrgPT2Test, ThreadCountDoesNotChangeResults) {
     omp_set_num_threads(threads);
     EXPECT_EQ(serial.scalar, parallel.scalar);
     for (int spin = 0; spin < 2; ++spin)
-      EXPECT_TRUE(serial.one[spin] == parallel.one[spin]);
+      EXPECT_TRUE(serial.one_body[spin] == parallel.one_body[spin]);
     for (int block = 0; block < 3; ++block)
-      EXPECT_TRUE(serial.two[block] == parallel.two[block]);
+      EXPECT_TRUE(serial.two_body[block] == parallel.two_body[block]);
   };
   // Correlated CAS(4,4) exercises the cumulant and plan loops; a 16-orbital
-  // active space (16^4 = 65536 = min_parallel_work) exercises the Fock,
-  // bare_operator, add_projection and operand loops.
+  // active space exercises the larger Fock, rotation, and operand loops.
   const auto correlated = make_window(2, 12);
-  Window large{
-      22, Eigen::MatrixXd(22, 22), Eigen::VectorXd(dsrg::n4(22)), {}, {}};
+  Window large{22,
+               Eigen::MatrixXd(22, 22),
+               Eigen::VectorXd(dsrg::n4(22)),
+               {},
+               std::nullopt,
+               std::nullopt};
   for (int p = 0; p < 22; ++p) {
     for (int q = 0; q < 22; ++q)
       large.one_body(p, q) =
@@ -230,15 +339,11 @@ TEST(DsrgPT2Test, ThreadCountDoesNotChangeResults) {
               0.02 * std::cos(0.37 * std::min(left, right) +
                               0.11 * std::max(left, right));
         }
-  std::vector<std::size_t> large_modes(16);
-  std::iota(large_modes.begin(), large_modes.end(), std::size_t{0});
-  large.reference = rdm_ns::prepare_reference_rdms(
-      rdm_ns::remap_reference(
-          qcd::StateVectorContainer(
-              qcd::Configuration::from_spin_half_string("2222222200000000"),
-              testing::create_test_orbitals(16, 16)),
-          large_modes, large_modes, {}),
-      false);
+  const auto large_rdms = compute_ci_rdms(
+      Eigen::VectorXd::Ones(1),
+      {qcd::Configuration::from_spin_half_string("2222222200000000")}, 16);
+  large.one_rdm = large_rdms.one_sbt(true);
+  large.two_rdm = large_rdms.two_sbt(true);
   for (const bool spin_free : {true, false}) {
     SCOPED_TRACE(spin_free ? "spin-free" : "per spin");
     check_determinism(correlated, spin_free);
@@ -256,19 +361,6 @@ TEST(DsrgPT2Test, RestoresCallerContext) {
        .vacuum = sequant::Vacuum::Physical,
        .first_dummy_index_ordinal = 2});
   const auto original = sequant::get_default_context();
-  std::vector<qcd::Configuration> determinants = {
-      qcd::Configuration::from_spin_half_string("20"),
-      qcd::Configuration::from_spin_half_string("02")};
-  Eigen::VectorXd coefficients(2);
-  coefficients << 0.8, -0.6;
-  const std::vector<std::size_t> modes = {0, 1};
-  EXPECT_NO_THROW(rdm_ns::prepare_reference_rdms(
-      rdm_ns::remap_reference(
-          qcd::StateVectorContainer(coefficients, determinants,
-                                    testing::create_test_orbitals(2, 2)),
-          modes, modes, {}),
-      false));
-  EXPECT_EQ(sequant::get_default_context(), original);
   const auto first = window.downfold(integrals, true);
   EXPECT_EQ(sequant::get_default_context(), original);
   auto alternate_scope = sequant::set_scoped_default_context(
@@ -281,8 +373,8 @@ TEST(DsrgPT2Test, RestoresCallerContext) {
   EXPECT_EQ(sequant::get_default_context(), alternate);
   EXPECT_NEAR(second.scalar, first.scalar, 1e-14);
   for (int spin = 0; spin < 2; ++spin)
-    EXPECT_LT(max_abs(second.one[spin] - first.one[spin]), 1e-14);
-  EXPECT_LT(max_abs(second.two[1] - first.two[1]), 1e-14);
+    EXPECT_LT(max_abs(second.one_body[spin] - first.one_body[spin]), 1e-14);
+  EXPECT_LT(max_abs(second.two_body[1] - first.two_body[1]), 1e-14);
 }
 
 // Downfold of a two-orbital CAS with one core and one virtual orbital, with
@@ -314,10 +406,9 @@ std::shared_ptr<qcd::Hamiltonian> downfold_scaled_model(double scale) {
   Eigen::VectorXd coefficients(2);
   coefficients << 0.9, -0.43588989435406733;
   coefficients.normalize();
-  auto reference = std::make_shared<qcd::Wavefunction>(
-      std::make_unique<qcd::StateVectorContainer>(
-          coefficients, determinants,
-          std::make_shared<qcd::ModelOrbitals>(p_indices, core_indices)));
+  auto reference = make_ci_wavefunction(
+      coefficients, determinants,
+      std::make_shared<qcd::ModelOrbitals>(p_indices, core_indices));
   auto window = std::make_shared<qcd::Hamiltonian>(
       std::make_unique<qcd::CanonicalFourCenterHamiltonianContainer>(
           scale * one_body, scale * two_body,
@@ -396,18 +487,16 @@ TEST(DsrgPT2Test, DiagnosticsSkipRoundoffCouplings) {
   Eigen::VectorXd coeffs(2);
   coeffs << 0.9, -0.43588989435406733;
   coeffs.normalize();
-  const auto rdms = rdm_ns::prepare_reference_rdms(
-      rdm_ns::remap_reference(
-          qcd::StateVectorContainer(
-              coeffs,
-              {qcd::Configuration::from_spin_half_string("20"),
-               qcd::Configuration::from_spin_half_string("02")},
-              testing::create_test_orbitals(2, 2)),
-          {0, 1}, {0, 1}, {}),
-      true);
+  const auto rdms =
+      compute_ci_rdms(coeffs,
+                      {qcd::Configuration::from_spin_half_string("20"),
+                       qcd::Configuration::from_spin_half_string("02")},
+                      2);
   const auto down =
-      dsrg::downfold({h1, h1}, {std::cref(g2), std::cref(g2), std::cref(g2)},
-                     0.0, rdms, {{{0}, {1, 2}, {3}}}, 0.5, true);
+      dsrg::downfold(qcd::make_spin_diagonal_rank2_sbt(h1, h1, true),
+                     qcd::make_spin_diagonal_rank4_sbt(g2), 0.0,
+                     std::pair{rdms.one_sbt(true), rdms.two_sbt(true)},
+                     {{{0}, {1, 2}, {3}}}, 0.5, true);
   EXPECT_NEAR(down.diagnostics.min_gap, 6.5, 1e-12);
   EXPECT_NEAR(down.diagnostics.max_amplitude,
               0.08 * (1.0 - std::exp(-0.5 * 6.5 * 6.5)) / 6.5, 1e-12);
@@ -421,11 +510,11 @@ TEST(DsrgPT2Test, RepeatedCallsAgreeAcrossEmptyWindowRoles) {
   const auto repeated = core_only.downfold(core_only.restricted(), true);
   EXPECT_EQ(first.scalar, repeated.scalar);
   for (int spin = 0; spin < 2; ++spin) {
-    EXPECT_TRUE(first.one[spin] == repeated.one[spin]);
-    EXPECT_TRUE(second.one[spin].allFinite());
+    EXPECT_TRUE(first.one_body[spin] == repeated.one_body[spin]);
+    EXPECT_TRUE(second.one_body[spin].allFinite());
   }
-  EXPECT_TRUE(first.two[1] == repeated.two[1]);
-  EXPECT_TRUE(second.two[1].allFinite());
+  EXPECT_TRUE(first.two_body[1] == repeated.two_body[1]);
+  EXPECT_TRUE(second.two_body[1].allFinite());
 }
 
 TEST(DsrgPT2Test, PreservesModelOrbitals) {
@@ -753,7 +842,7 @@ TEST(DsrgPT2Test, DownfoldsFullWindowHfReferenceDirectly) {
             1e-12);
 }
 
-TEST(DsrgPT2Test, RemapsAndEmbedsInterleavedOrbitalsWithExactFermiSign) {
+TEST(DsrgPT2Test, EmbedsAndFoldsInterleavedOrbitals) {
   // Correlated state on {1, 3} with single excitations ("20" + "du" + "ud" +
   // "02"), so moving an occupied orbital at index 2 between 1 and 3 flips the
   // relative sign of "du" and "ud".
@@ -798,30 +887,28 @@ TEST(DsrgPT2Test, RemapsAndEmbedsInterleavedOrbitalsWithExactFermiSign) {
   const auto large_p = testing::restricted_index_set(norb, {1, 2, 3, 4});
   const auto large_core = testing::restricted_index_set(norb, {0});
 
-  auto ref_small = std::make_shared<qcd::Wavefunction>(
-      std::make_unique<qcd::StateVectorContainer>(
-          ci,
-          std::vector<qcd::Configuration>{
-              qcd::Configuration::from_spin_half_string("20"),
-              qcd::Configuration::from_spin_half_string("du"),
-              qcd::Configuration::from_spin_half_string("ud"),
-              qcd::Configuration::from_spin_half_string("02")},
-          std::make_shared<qcd::ModelOrbitals>(small_active, small_core)));
+  auto ref_small = make_ci_wavefunction(
+      ci,
+      std::vector<qcd::Configuration>{
+          qcd::Configuration::from_spin_half_string("20"),
+          qcd::Configuration::from_spin_half_string("du"),
+          qcd::Configuration::from_spin_half_string("ud"),
+          qcd::Configuration::from_spin_half_string("02")},
+      std::make_shared<qcd::ModelOrbitals>(small_active, small_core));
 
   // Equivalent explicitly embedded reference on {1, 2, 3, 4} with core {0}:
   // inserting orbital 2 past orbital 1 negates "du" (1 beta below 2) and "ud"
   // (1 alpha below 2), while "20" (1+1=2) and "02" (0+0=0) keep +1.
   Eigen::VectorXd ci_embedded(4);
   ci_embedded << ci[0], -ci[1], -ci[2], ci[3];
-  auto ref_large = std::make_shared<qcd::Wavefunction>(
-      std::make_unique<qcd::StateVectorContainer>(
-          ci_embedded,
-          std::vector<qcd::Configuration>{
-              qcd::Configuration::from_spin_half_string("2200"),
-              qcd::Configuration::from_spin_half_string("d2u0"),
-              qcd::Configuration::from_spin_half_string("u2d0"),
-              qcd::Configuration::from_spin_half_string("0220")},
-          std::make_shared<qcd::ModelOrbitals>(large_p, large_core)));
+  auto ref_large = make_ci_wavefunction(
+      ci_embedded,
+      std::vector<qcd::Configuration>{
+          qcd::Configuration::from_spin_half_string("2200"),
+          qcd::Configuration::from_spin_half_string("d2u0"),
+          qcd::Configuration::from_spin_half_string("u2d0"),
+          qcd::Configuration::from_spin_half_string("0220")},
+      std::make_shared<qcd::ModelOrbitals>(large_p, large_core));
 
   // 1) Superset A_ref ⊂ P: ref_small -> large_p matches ref_large -> large_p.
   auto embedded_eff =
@@ -868,15 +955,14 @@ TEST(DsrgPT2Test, RemapsAndEmbedsInterleavedOrbitalsWithExactFermiSign) {
   // drops unentangled core 2 & virtual 4 while embedding core 0 & virtual 5.
   const auto mixed_p = testing::restricted_index_set(norb, {0, 1, 3, 5});
   const auto mixed_core = testing::restricted_index_set(norb, {2});
-  auto ref_mixed = std::make_shared<qcd::Wavefunction>(
-      std::make_unique<qcd::StateVectorContainer>(
-          ci,
-          std::vector<qcd::Configuration>{
-              qcd::Configuration::from_spin_half_string("2200"),
-              qcd::Configuration::from_spin_half_string("2du0"),
-              qcd::Configuration::from_spin_half_string("2ud0"),
-              qcd::Configuration::from_spin_half_string("2020")},
-          std::make_shared<qcd::ModelOrbitals>(mixed_p, mixed_core)));
+  auto ref_mixed = make_ci_wavefunction(
+      ci,
+      std::vector<qcd::Configuration>{
+          qcd::Configuration::from_spin_half_string("2200"),
+          qcd::Configuration::from_spin_half_string("2du0"),
+          qcd::Configuration::from_spin_half_string("2ud0"),
+          qcd::Configuration::from_spin_half_string("2020")},
+      std::make_shared<qcd::ModelOrbitals>(mixed_p, mixed_core));
   auto mixed_eff =
       EffectiveHamiltonianConstructorFactory::create("qdk_dsrg_pt2")
           ->run(ref_large, h_window, mixed_p);
@@ -912,13 +998,12 @@ TEST(DsrgPT2Test, RejectsFoldingCorrelatedOrSinglyOccupiedOrbitals) {
   // Correlated orbital 1 varies across determinants ("20" vs "02").
   Eigen::VectorXd ci(2);
   ci << 0.8, -0.6;
-  auto correlated_ref = std::make_shared<qcd::Wavefunction>(
-      std::make_unique<qcd::StateVectorContainer>(
-          ci,
-          std::vector<qcd::Configuration>{
-              qcd::Configuration::from_spin_half_string("20"),
-              qcd::Configuration::from_spin_half_string("02")},
-          std::make_shared<qcd::ModelOrbitals>(cas_indices, empty_indices)));
+  auto correlated_ref = make_ci_wavefunction(
+      ci,
+      std::vector<qcd::Configuration>{
+          qcd::Configuration::from_spin_half_string("20"),
+          qcd::Configuration::from_spin_half_string("02")},
+      std::make_shared<qcd::ModelOrbitals>(cas_indices, empty_indices));
   EXPECT_THROW(EffectiveHamiltonianConstructorFactory::create("qdk_dsrg_pt2")
                    ->run(correlated_ref, h_window, subset_p),
                std::invalid_argument);
@@ -953,9 +1038,6 @@ TEST(DsrgPT2Test, SettingsKnobs) {
   auto ctor = EffectiveHamiltonianConstructorFactory::create("qdk_dsrg_pt2");
   auto& settings = ctor->settings();
   EXPECT_DOUBLE_EQ(settings.get<double>("flow_parameter"), 0.5);
-  EXPECT_TRUE(settings.get<bool>("include_three_body_cumulant"));
-  settings.set("include_three_body_cumulant", false);
-  EXPECT_FALSE(settings.get<bool>("include_three_body_cumulant"));
   EXPECT_ANY_THROW(settings.set("flow_parameter", -1.0));
 
   auto invalid = EffectiveHamiltonianConstructorFactory::create("qdk_dsrg_pt2");
@@ -965,12 +1047,17 @@ TEST(DsrgPT2Test, SettingsKnobs) {
                std::invalid_argument);
 }
 
-TEST(DsrgPT2Test, IncludeThreeBodyCumulantSettingControlsLambda3) {
-  // On a correlated CAS(4,4) reference with nonzero lambda_3, neglecting
-  // lambda_3 shifts only the scalar of H_eff, leaving the one- and two-body
-  // blocks unchanged; a single-determinant reference is completely unchanged.
+TEST(DsrgPT2Test, AcceptsMpsContainerWithStoredRdms) {
+  // Any WavefunctionContainer supplying active 1- and 2-RDMs (such as an MPS
+  // from DMRG) gives the exact same effective Hamiltonian as a
+  // StateVectorContainer with the same RDMs.
   const auto window = make_window(1, 2);
   const int norb = window.norb;
+  const auto p_idx = testing::restricted_index_set(norb, {1, 2, 3, 4});
+  const auto core_idx = testing::restricted_index_set(norb, {0});
+  const auto win_idx =
+      testing::restricted_index_set(norb, {0, 1, 2, 3, 4, 5, 6});
+
   std::vector<qcd::Configuration> determinants;
   for (const auto* occupations :
        {"2200", "2020", "2002", "0220", "0202", "0022"})
@@ -980,74 +1067,54 @@ TEST(DsrgPT2Test, IncludeThreeBodyCumulantSettingControlsLambda3) {
   coeffs << 0.9, -0.25, 0.2, 0.15, -0.1, 0.05;
   coeffs.normalize();
 
-  for (const bool unrestricted : {false, true}) {
-    const auto idx = [&](const std::vector<std::size_t>& orbitals) {
-      return unrestricted
-                 ? testing::unrestricted_index_set(norb, orbitals, orbitals)
-                 : testing::restricted_index_set(norb, orbitals);
-    };
-    const auto p_idx = idx({1, 2, 3, 4});
-    const auto core_idx = idx({0});
-    const auto win_idx = idx({0, 1, 2, 3, 4, 5, 6});
-    auto ref = std::make_shared<qcd::Wavefunction>(
-        std::make_unique<qcd::StateVectorContainer>(
-            coeffs, determinants,
-            std::make_shared<qcd::ModelOrbitals>(p_idx, core_idx)));
-    auto det_ref = std::make_shared<qcd::Wavefunction>(
-        std::make_unique<qcd::StateVectorContainer>(
-            qcd::Configuration::from_spin_half_string("2200"),
-            std::make_shared<qcd::ModelOrbitals>(p_idx, core_idx)));
-    const Eigen::MatrixXd empty_fock = Eigen::MatrixXd::Zero(0, 0);
-    auto h_win =
-        unrestricted
-            ? std::make_shared<qcd::Hamiltonian>(
-                  std::make_unique<
-                      qcd::CanonicalFourCenterHamiltonianContainer>(
-                      window.one_body, window.one_body, window.two_body,
-                      window.two_body, window.two_body,
-                      std::make_shared<qcd::ModelOrbitals>(win_idx), 0.3,
-                      empty_fock, empty_fock))
-            : std::make_shared<qcd::Hamiltonian>(
-                  std::make_unique<
-                      qcd::CanonicalFourCenterHamiltonianContainer>(
-                      window.one_body, window.two_body,
-                      std::make_shared<qcd::ModelOrbitals>(win_idx), 0.3,
-                      empty_fock));
+  auto ref_orbs = std::make_shared<qcd::ModelOrbitals>(p_idx, core_idx);
+  auto ci_ref = make_ci_wavefunction(coeffs, determinants, ref_orbs);
+  const auto rdms = compute_ci_rdms(coeffs, determinants, 4);
 
-    auto full_ctor =
-        EffectiveHamiltonianConstructorFactory::create("qdk_dsrg_pt2");
-    auto no_cu3_ctor =
-        EffectiveHamiltonianConstructorFactory::create("qdk_dsrg_pt2");
-    no_cu3_ctor->settings().set("include_three_body_cumulant", false);
-    const auto h_full = full_ctor->run(ref, h_win, p_idx);
-    const auto h_no_cu3 = no_cu3_ctor->run(ref, h_win, p_idx);
+  auto make_mps_site = []() -> qcd::MPSContainer::SitePtr {
+    using SBT = qcd::SymmetryBlockedTensor<3, double>;
+    auto trivial = std::make_shared<const qcd::SymmetryProduct>(
+        qcd::SymmetryProduct::trivial());
+    const qcd::SymmetryLabel label;
+    SBT::ExtentsArray extents;
+    extents[0][label] = 1;
+    extents[1][label] = 4;
+    extents[2][label] = 1;
+    Eigen::MatrixXd packed = Eigen::MatrixXd::Zero(4, 1);
+    packed(0, 0) = 1.0;
+    SBT::BlockMap blocks{{{label, label, label},
+                          std::make_shared<const Eigen::MatrixXd>(packed)}};
+    auto tensor = std::make_shared<const qcd::MPSSite::TensorVariant>(
+        SBT({trivial, trivial, trivial}, extents, std::move(blocks)));
+    return std::make_shared<const qcd::MPSSite>(
+        tensor, qcd::MPSSite::SectorOrders{{{label}, {label}, {label}}});
+  };
+  std::vector<qcd::MPSContainer::SitePtr> sites(4, make_mps_site());
+  using MV = qcd::MPSContainer::MatrixVariant;
+  using VV = qcd::MPSContainer::VectorVariant;
+  auto mps_ref =
+      std::make_shared<qcd::Wavefunction>(std::make_unique<qcd::MPSContainer>(
+          std::move(sites), ref_orbs, nullptr, std::nullopt,
+          std::vector<std::size_t>{}, std::nullopt,
+          std::optional<MV>{rdms.one_a}, std::optional<MV>{rdms.one_b},
+          std::nullopt, std::optional<VV>{rdms.two_aa},
+          std::optional<VV>{rdms.two_ab}, std::optional<VV>{rdms.two_bb}));
 
-    EXPECT_GT(std::abs(h_full->get_core_energy() - h_no_cu3->get_core_energy()),
-              1e-6);
-    EXPECT_EQ(std::get<0>(h_full->get_one_body_integrals()),
-              std::get<0>(h_no_cu3->get_one_body_integrals()));
-    EXPECT_EQ(std::get<1>(h_full->get_one_body_integrals()),
-              std::get<1>(h_no_cu3->get_one_body_integrals()));
-    EXPECT_EQ(std::get<0>(h_full->get_two_body_integrals()),
-              std::get<0>(h_no_cu3->get_two_body_integrals()));
-    EXPECT_EQ(std::get<1>(h_full->get_two_body_integrals()),
-              std::get<1>(h_no_cu3->get_two_body_integrals()));
-    EXPECT_EQ(std::get<2>(h_full->get_two_body_integrals()),
-              std::get<2>(h_no_cu3->get_two_body_integrals()));
+  auto h_win = std::make_shared<qcd::Hamiltonian>(
+      std::make_unique<qcd::CanonicalFourCenterHamiltonianContainer>(
+          window.one_body, window.two_body,
+          std::make_shared<qcd::ModelOrbitals>(win_idx), 0.3,
+          Eigen::MatrixXd::Zero(0, 0)));
 
-    const auto d_full =
-        EffectiveHamiltonianConstructorFactory::create("qdk_dsrg_pt2")
-            ->run(det_ref, h_win, p_idx);
-    auto d_no_cu3_ctor =
-        EffectiveHamiltonianConstructorFactory::create("qdk_dsrg_pt2");
-    d_no_cu3_ctor->settings().set("include_three_body_cumulant", false);
-    const auto d_no_cu3 = d_no_cu3_ctor->run(det_ref, h_win, p_idx);
-    EXPECT_DOUBLE_EQ(d_full->get_core_energy(), d_no_cu3->get_core_energy());
-    EXPECT_EQ(std::get<0>(d_full->get_one_body_integrals()),
-              std::get<0>(d_no_cu3->get_one_body_integrals()));
-    EXPECT_EQ(std::get<1>(d_full->get_two_body_integrals()),
-              std::get<1>(d_no_cu3->get_two_body_integrals()));
-  }
+  auto h_ci = EffectiveHamiltonianConstructorFactory::create("qdk_dsrg_pt2")
+                  ->run(ci_ref, h_win, p_idx);
+  auto h_mps = EffectiveHamiltonianConstructorFactory::create("qdk_dsrg_pt2")
+                   ->run(mps_ref, h_win, p_idx);
+  EXPECT_DOUBLE_EQ(h_ci->get_core_energy(), h_mps->get_core_energy());
+  EXPECT_EQ(std::get<0>(h_ci->get_one_body_integrals()),
+            std::get<0>(h_mps->get_one_body_integrals()));
+  EXPECT_EQ(std::get<0>(h_ci->get_two_body_integrals()),
+            std::get<0>(h_mps->get_two_body_integrals()));
 }
 
 TEST(DsrgPT2Test, RejectsSpinDependentReferenceActiveSpace) {
@@ -1152,7 +1219,7 @@ TEST(DsrgPT2Test, AcceptsLocalizedOrbitalReference) {
   EXPECT_NEAR((g_localized - g_canonical).cwiseAbs().maxCoeff(), 0.0, 1e-9);
 }
 
-TEST(DsrgPT2Test, RejectsNonStateVectorReference) {
+TEST(DsrgPT2Test, RejectsNonSelfDualReference) {
   auto water = testing::create_water_structure();
   auto scf = ScfSolverFactory::create();
   auto [E_hf, wfn_hf] = scf->run(water, 0, 1, "sto-3g");
@@ -1258,14 +1325,6 @@ double fci_ground_energy(const qcd::Hamiltonian& hamiltonian, int na, int nb) {
   std::map<std::uint64_t, int> index;
   for (int i = 0; i < dim; ++i) index[basis[i]] = i;
 
-  const auto apply_ladder = [](std::uint64_t mask, int so, bool create,
-                               int& sign) -> std::optional<std::uint64_t> {
-    const bool occ = ((mask >> so) & 1u) != 0;
-    if (create == occ) return std::nullopt;
-    if (std::popcount(mask & ((std::uint64_t{1} << so) - 1)) % 2 != 0)
-      sign = -sign;
-    return mask ^ (std::uint64_t{1} << so);
-  };
   const auto chemist = [&](int p_so, int q_so, int r_so, int s_so) {
     const int sp = p_so & 1, sq = q_so & 1, sr = r_so & 1, ss = s_so & 1;
     if (sp != sq || sr != ss) return 0.0;
@@ -1332,6 +1391,7 @@ TEST(DsrgPT2Test, DownfoldRunsEndToEndWaterAndMatchesMacisAndFci) {
   auto h_window = ham->run(testing::with_active_space(orbitals, window, core));
   auto mc = MultiConfigurationCalculatorFactory::create("macis_cas");
   mc->settings().set("calculate_one_rdm", true);
+  mc->settings().set("calculate_two_rdm", true);
   auto [E_bare, cas_ref] = mc->run(h_p, 2, 2);
 
   auto h_eff = EffectiveHamiltonianConstructorFactory::create("qdk_dsrg_pt2")
@@ -1359,73 +1419,18 @@ TEST(DsrgPT2Test, DownfoldRunsEndToEndWaterAndMatchesMacisAndFci) {
   EXPECT_LT(max_abs(std::get<0>(h_zero->get_two_body_integrals()) - gb), 1e-12);
 }
 
-TEST(DsrgPT2Test, RejectsMismatchedOrNonFiniteStoredOneRdms) {
+TEST(DsrgPT2Test, RejectsMissingInvalidOrNonFiniteRdms) {
   constexpr std::size_t norb = 4;
   Eigen::MatrixXd h1 = Eigen::MatrixXd::Zero(norb, norb);
   h1.diagonal() << -2.0, -1.0, 1.0, 2.0;
   const Eigen::VectorXd g2 = Eigen::VectorXd::Zero(norb * norb * norb * norb);
   const Eigen::MatrixXd empty_fock = Eigen::MatrixXd::Zero(0, 0);
   const qcd::Wavefunction::DeterminantVector dets{
-      qcd::Configuration::from_spin_half_string("20")};
+      qcd::Configuration::from_spin_half_string("20"),
+      qcd::Configuration::from_spin_half_string("02")};
+  Eigen::Vector2d coeffs(0.8, -0.6);
 
-  // Unrestricted reference with a mismatched spin-traced 1-RDM or matching
-  // spin-traced 1-RDM and mismatched spin-dependent 1-RDMs.
-  {
-    auto u_win = std::make_shared<qcd::ModelOrbitals>(
-        testing::unrestricted_index_set(norb, {0, 1, 2, 3}, {0, 1, 2, 3}));
-    auto u_ref = std::make_shared<qcd::ModelOrbitals>(
-        testing::unrestricted_index_set(norb, {1, 2}, {1, 2}),
-        testing::unrestricted_index_set(norb, {0}, {0}));
-    auto window = std::make_shared<qcd::Hamiltonian>(
-        std::make_unique<qcd::CanonicalFourCenterHamiltonianContainer>(
-            h1, h1, g2, g2, g2, u_win, 0.0, empty_fock, empty_fock));
-    const auto u_p = testing::unrestricted_index_set(norb, {1, 2}, {1, 2});
-    Eigen::Matrix2d bad_traced;
-    bad_traced << 1.5, 0.4, 0.4, 0.5;
-    auto reference = std::make_shared<qcd::Wavefunction>(
-        std::make_unique<qcd::StateVectorContainer>(
-            Eigen::VectorXd(Eigen::VectorXd::Ones(1)), dets, u_ref,
-            std::optional<qcd::StateVectorContainer::MatrixVariant>{
-                Eigen::MatrixXd(bad_traced)},
-            std::nullopt, std::nullopt, std::nullopt, std::nullopt,
-            std::nullopt, std::nullopt));
-    EXPECT_THROW(EffectiveHamiltonianConstructorFactory::create("qdk_dsrg_pt2")
-                     ->run(reference, window, u_p),
-                 std::invalid_argument);
-
-    Eigen::MatrixXd good_traced = Eigen::MatrixXd::Zero(2, 2);
-    good_traced(0, 0) = 2.0;
-    Eigen::MatrixXd bad_a = Eigen::MatrixXd::Zero(2, 2);
-    Eigen::MatrixXd bad_b = Eigen::MatrixXd::Zero(2, 2);
-    bad_a(0, 0) = 1.5;
-    bad_b(0, 0) = 0.5;
-    auto mismatched = std::make_shared<qcd::Wavefunction>(
-        std::make_unique<qcd::StateVectorContainer>(
-            Eigen::VectorXd(Eigen::VectorXd::Ones(1)), dets, u_ref,
-            std::optional<qcd::StateVectorContainer::MatrixVariant>{
-                good_traced},
-            std::optional<qcd::StateVectorContainer::MatrixVariant>{bad_a},
-            std::optional<qcd::StateVectorContainer::MatrixVariant>{bad_b},
-            std::nullopt, std::nullopt, std::nullopt, std::nullopt));
-    EXPECT_THROW(EffectiveHamiltonianConstructorFactory::create("qdk_dsrg_pt2")
-                     ->run(mismatched, window, u_p),
-                 std::invalid_argument);
-
-    Eigen::MatrixXd bogus_equal = Eigen::MatrixXd::Zero(2, 2);
-    bogus_equal << 0.5, 0.2, 0.2, 0.5;
-    auto equal_mismatched = std::make_shared<
-        qcd::Wavefunction>(std::make_unique<qcd::StateVectorContainer>(
-        Eigen::VectorXd(Eigen::VectorXd::Ones(1)), dets, u_ref,
-        std::optional<qcd::StateVectorContainer::MatrixVariant>{good_traced},
-        std::optional<qcd::StateVectorContainer::MatrixVariant>{bogus_equal},
-        std::optional<qcd::StateVectorContainer::MatrixVariant>{bogus_equal},
-        std::nullopt, std::nullopt, std::nullopt, std::nullopt));
-    EXPECT_THROW(EffectiveHamiltonianConstructorFactory::create("qdk_dsrg_pt2")
-                     ->run(equal_mismatched, window, u_p),
-                 std::invalid_argument);
-  }
-
-  // Restricted reference with NaN stored 1-RDM at flow = 0.
+  // Correlated reference without stored RDMs or with only 1-RDM is rejected.
   {
     auto r_win = std::make_shared<qcd::ModelOrbitals>(
         testing::restricted_index_set(norb, {0, 1, 2, 3}));
@@ -1435,90 +1440,81 @@ TEST(DsrgPT2Test, RejectsMismatchedOrNonFiniteStoredOneRdms) {
     auto window = std::make_shared<qcd::Hamiltonian>(
         std::make_unique<qcd::CanonicalFourCenterHamiltonianContainer>(
             h1, g2, r_win, 0.0, empty_fock));
+    const auto p_idx = testing::restricted_index_set(norb, {1, 2});
+
+    auto no_rdm = std::make_shared<qcd::Wavefunction>(
+        std::make_unique<qcd::StateVectorContainer>(Eigen::VectorXd(coeffs),
+                                                    dets, r_ref));
+    EXPECT_THROW(EffectiveHamiltonianConstructorFactory::create("qdk_dsrg_pt2")
+                     ->run(no_rdm, window, p_idx),
+                 std::invalid_argument);
+
+    const auto rdms = compute_ci_rdms(coeffs, dets, 2);
+    using MV = qcd::StateVectorContainer::MatrixVariant;
+    using VV = qcd::StateVectorContainer::VectorVariant;
+    auto one_rdm_only = std::make_shared<qcd::Wavefunction>(
+        std::make_unique<qcd::StateVectorContainer>(
+            Eigen::VectorXd(coeffs), dets, r_ref, std::nullopt,
+            std::optional<MV>{rdms.one_a}, std::optional<MV>{rdms.one_b},
+            std::nullopt, std::nullopt, std::nullopt, std::nullopt));
+    EXPECT_THROW(EffectiveHamiltonianConstructorFactory::create("qdk_dsrg_pt2")
+                     ->run(one_rdm_only, window, p_idx),
+                 std::invalid_argument);
+
+    // Non-finite 1-RDM at flow = 0 is rejected.
     Eigen::MatrixXd nan_rdm = Eigen::MatrixXd::Constant(
         2, 2, std::numeric_limits<double>::quiet_NaN());
-    auto non_finite = std::make_shared<qcd::Wavefunction>(
+    auto non_finite_1 = std::make_shared<qcd::Wavefunction>(
         std::make_unique<qcd::StateVectorContainer>(
-            Eigen::VectorXd(Eigen::VectorXd::Ones(1)), dets, r_ref,
-            std::optional<qcd::StateVectorContainer::MatrixVariant>{nan_rdm},
-            std::nullopt, std::nullopt, std::nullopt, std::nullopt,
-            std::nullopt, std::nullopt));
+            Eigen::VectorXd(coeffs), dets, r_ref, std::nullopt,
+            std::optional<MV>{nan_rdm}, std::optional<MV>{nan_rdm},
+            std::nullopt, std::optional<VV>{rdms.two_aa},
+            std::optional<VV>{rdms.two_ab}, std::optional<VV>{rdms.two_bb}));
     auto bare = EffectiveHamiltonianConstructorFactory::create("qdk_dsrg_pt2");
     bare->settings().set("flow_parameter", 0.0);
-    EXPECT_THROW(bare->run(non_finite, window,
-                           testing::restricted_index_set(norb, {1, 2})),
+    EXPECT_THROW(bare->run(non_finite_1, window, p_idx), std::invalid_argument);
+
+    // Asymmetric 1-RDM is rejected.
+    Eigen::Matrix2d asym_rdm;
+    asym_rdm << 0.64, 0.3, 0.0, 0.36;
+    auto asymmetric = std::make_shared<qcd::Wavefunction>(
+        std::make_unique<qcd::StateVectorContainer>(
+            Eigen::VectorXd(coeffs), dets, r_ref, std::nullopt,
+            std::optional<MV>{Eigen::MatrixXd(asym_rdm)},
+            std::optional<MV>{Eigen::MatrixXd(asym_rdm)}, std::nullopt,
+            std::optional<VV>{rdms.two_aa}, std::optional<VV>{rdms.two_ab},
+            std::optional<VV>{rdms.two_bb}));
+    EXPECT_THROW(EffectiveHamiltonianConstructorFactory::create("qdk_dsrg_pt2")
+                     ->run(asymmetric, window, p_idx),
                  std::invalid_argument);
-  }
 
-  // Natural-orbital localizer outputs carry a placeholder determinant alongside
-  // a fractional active 1-RDM and must be rejected, including at flow = 0.
-  {
-    auto [E_hf, wfn_hf] = ScfSolverFactory::create()->run(
-        testing::create_water_structure(), 0, 1, "sto-3g");
-    const auto orbs = wfn_hf->get_orbitals();
-    const std::vector<std::size_t> core = {0, 1, 2}, cas = {3, 4, 5, 6};
-    auto ham = HamiltonianConstructorFactory::create();
-    auto mc = MultiConfigurationCalculatorFactory::create("macis_cas");
-    mc->settings().set("calculate_one_rdm", true);
-    auto [E_cas, cas_wfn] =
-        mc->run(ham->run(testing::with_active_space(orbs, cas, core)), 2, 2);
-    auto no_wfn = LocalizerFactory::create("qdk_natural_orbitals")
-                      ->run(cas_wfn, cas, cas);
-    auto no_orbs = no_wfn->get_orbitals();
-    auto h_full = ham->run(
-        testing::with_active_space(no_orbs, {0, 1, 2, 3, 4, 5, 6}, {}));
-    for (const double flow : {0.5, 0.0}) {
-      auto ctor =
-          EffectiveHamiltonianConstructorFactory::create("qdk_dsrg_pt2");
-      ctor->settings().set("flow_parameter", flow);
-      EXPECT_THROW(ctor->run(no_wfn, h_full, no_orbs->active_indices()),
-                   std::invalid_argument);
-    }
-  }
-
-  // A spin-incomplete restricted CI vector with n_alpha == n_beta storing only
-  // its exact spin-traced 1-RDM must be accepted even though Wavefunction
-  // synthesizes equal half-traced per-spin blocks.
-  {
-    auto r_win = std::make_shared<qcd::ModelOrbitals>(
-        testing::restricted_index_set(norb, {0, 1, 2, 3}));
-    auto r_ref = std::make_shared<qcd::ModelOrbitals>(
-        testing::restricted_index_set(norb, {1, 2, 3}),
-        testing::restricted_index_set(norb, {0}));
-    auto window = std::make_shared<qcd::Hamiltonian>(
-        std::make_unique<qcd::CanonicalFourCenterHamiltonianContainer>(
-            h1, g2, r_win, 0.0, empty_fock));
-    const qcd::Wavefunction::DeterminantVector incomplete_dets{
-        qcd::Configuration::from_spin_half_string("200"),
-        qcd::Configuration::from_spin_half_string("ud0"),
-        qcd::Configuration::from_spin_half_string("020")};
-    Eigen::VectorXd coeffs(3);
-    coeffs << 0.8, 0.5, 0.3;
-    coeffs.normalize();
-    const auto plain_container = std::make_unique<qcd::StateVectorContainer>(
-        coeffs, incomplete_dets, r_ref);
-    const auto expected_rdm = rdm_ns::reference_one_rdm(
-        rdm_ns::remap_reference(*plain_container, {1, 2, 3}, {1, 2, 3}, {}));
-    const Eigen::MatrixXd traced =
-        Eigen::Map<const qdk::chemistry::utils::RowMatrix>(
-            expected_rdm[0].data(), 3, 3) +
-        Eigen::Map<const qdk::chemistry::utils::RowMatrix>(
-            expected_rdm[1].data(), 3, 3);
+    // Spin-traced-only 1- and 2-RDMs are accepted on restricted input and
+    // match spin-dependent RDMs identically.
+    const Eigen::MatrixXd traced_1 = rdms.one_a + rdms.one_b;
+    Eigen::VectorXd traced_2 = rdms.two_aa + rdms.two_bb + rdms.two_ab;
+    for (std::size_t p = 0; p < 2; ++p)
+      for (std::size_t q = 0; q < 2; ++q)
+        for (std::size_t r = 0; r < 2; ++r)
+          for (std::size_t s = 0; s < 2; ++s)
+            traced_2(qcu::index4(p, q, r, s, 2)) +=
+                rdms.two_ab(qcu::index4(r, s, p, q, 2));
     auto with_traced = std::make_shared<qcd::Wavefunction>(
         std::make_unique<qcd::StateVectorContainer>(
-            coeffs, incomplete_dets, r_ref,
-            std::optional<qcd::StateVectorContainer::MatrixVariant>{traced},
-            std::nullopt));
-    auto without_rdm = std::make_shared<qcd::Wavefunction>(
-        std::make_unique<qcd::StateVectorContainer>(coeffs, incomplete_dets,
-                                                    r_ref));
-    const auto p_idx = testing::restricted_index_set(norb, {1, 2, 3});
-    auto h_with = EffectiveHamiltonianConstructorFactory::create("qdk_dsrg_pt2")
-                      ->run(with_traced, window, p_idx);
-    auto h_without =
+            Eigen::VectorXd(coeffs), dets, r_ref, std::optional<MV>{traced_1},
+            std::optional<VV>{traced_2}));
+    auto with_spin_dep = make_ci_wavefunction(coeffs, dets, r_ref);
+    auto h_traced =
         EffectiveHamiltonianConstructorFactory::create("qdk_dsrg_pt2")
-            ->run(without_rdm, window, p_idx);
-    EXPECT_DOUBLE_EQ(h_with->get_core_energy(), h_without->get_core_energy());
+            ->run(with_traced, window, p_idx);
+    auto h_spin = EffectiveHamiltonianConstructorFactory::create("qdk_dsrg_pt2")
+                      ->run(with_spin_dep, window, p_idx);
+    EXPECT_NEAR(h_traced->get_core_energy(), h_spin->get_core_energy(), 1e-14);
+    EXPECT_LT(max_abs(std::get<0>(h_traced->get_one_body_integrals()) -
+                      std::get<0>(h_spin->get_one_body_integrals())),
+              1e-14);
+    EXPECT_LT(max_abs(std::get<0>(h_traced->get_two_body_integrals()) -
+                      std::get<0>(h_spin->get_two_body_integrals())),
+              1e-14);
   }
 }
 
@@ -1613,14 +1609,12 @@ TEST(DsrgPT2Test, ArbitraryOrbitalRelabelingIsCovariant) {
                                       mk_idx({0, 1, 2, 3, 4, 5})),
                                   0.2, empty_fock));
     const auto p_orig = mk_idx({1, 4}), p_perm = mk_idx({1, 3});
-    auto ref_orig = std::make_shared<qcd::Wavefunction>(
-        std::make_unique<qcd::StateVectorContainer>(
-            Eigen::VectorXd(coeffs), orig_dets,
-            std::make_shared<qcd::ModelOrbitals>(p_orig, mk_idx({0, 3}))));
-    auto ref_perm = std::make_shared<qcd::Wavefunction>(
-        std::make_unique<qcd::StateVectorContainer>(
-            Eigen::VectorXd(coeffs), perm_dets,
-            std::make_shared<qcd::ModelOrbitals>(p_perm, mk_idx({2, 4}))));
+    auto ref_orig = make_ci_wavefunction(
+        Eigen::VectorXd(coeffs), orig_dets,
+        std::make_shared<qcd::ModelOrbitals>(p_orig, mk_idx({0, 3})));
+    auto ref_perm = make_ci_wavefunction(
+        Eigen::VectorXd(coeffs), perm_dets,
+        std::make_shared<qcd::ModelOrbitals>(p_perm, mk_idx({2, 4})));
 
     for (const double flow : {0.0, 0.8}) {
       auto c1 = EffectiveHamiltonianConstructorFactory::create("qdk_dsrg_pt2");

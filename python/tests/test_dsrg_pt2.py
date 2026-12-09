@@ -5,6 +5,7 @@
 # Licensed under the MIT License. See LICENSE.txt in the project root for license information.
 # --------------------------------------------------------------------------------------------
 
+import functools
 from types import SimpleNamespace
 
 import numpy as np
@@ -29,7 +30,14 @@ from qdk_chemistry.data import (
 )
 from qdk_chemistry.data.symmetry import SymmetryLabel, axes, spin_index_set
 
+from .reference_tolerances import ci_energy_tolerance
+
 _TYPE = "effective_hamiltonian_constructor"
+
+_FORTE_CASES = {
+    "h8": ((0, 1.0, 2.4, 3.3, 4.7, 5.8, 7.1, 8.2), 1, (0, 1), (2, 3, 4, 5)),
+    "h7": ((0, 1.0, 2.4, 3.3, 4.7, 5.8, 7.1), 2, (0, 1), (2, 3, 4)),
+}
 
 _WATER = Structure(
     ["O", "H", "H"],
@@ -84,6 +92,11 @@ def water_window():
     )
 
 
+def _spin_indices(index_set):
+    """Alpha and beta orbital indices of an index set."""
+    return [list(index_set.indices(SymmetryLabel([spin]))) for spin in (axes.alpha(), axes.beta())]
+
+
 def _model_window(n=6, seed=1):
     """Restricted model Hamiltonian over ``n`` orbitals, all of them active."""
     rng = np.random.default_rng(seed)
@@ -101,10 +114,64 @@ def _model_window(n=6, seed=1):
 
 
 def _two_orbital_reference(coefficients, n=6):
-    """CAS(2,2) reference over orbitals 1 and 2 with orbital 0 as core."""
+    """CAS(2,2) reference over orbitals 1 and 2 with orbital 0 as core, with exact 1- and 2-RDMs."""
+    c = np.asarray(coefficients, dtype=float)
+    c0, c1, c2, c3 = c  # ("20", "ud", "du", "02")
     orbitals = ModelOrbitals(spin_index_set(n, [1, 2], [1, 2]), spin_index_set(n, [0], [0]))
     configurations = [Configuration.from_spin_half_string(d) for d in ("20", "ud", "du", "02")]
-    return Wavefunction(StateVectorContainer(np.asarray(coefficients), configurations, orbitals))
+    # Exact spin-dependent 1- and 2-RDMs for c0|20> + c1|ud> + c2|du> + c3|02> in chemist order.
+    one_a = np.array([[c0 * c0 + c1 * c1, c0 * c2 + c1 * c3], [c0 * c2 + c1 * c3, c2 * c2 + c3 * c3]])
+    one_b = np.array([[c0 * c0 + c2 * c2, c0 * c1 + c2 * c3], [c0 * c1 + c2 * c3, c1 * c1 + c3 * c3]])
+    two_aa = np.zeros((2, 2, 2, 2))
+    two_bb = np.zeros((2, 2, 2, 2))
+    two_ab = np.zeros((2, 2, 2, 2))
+    # Ket actions a_s,b a_q,a on (20, ud, du, 02):
+    # q=0,s=0 -> c0; q=0,s=1 -> c1; q=1,s=0 -> c2; q=1,s=1 -> c3.
+    amp = np.array([[c0, c1], [c2, c3]])
+    for p in range(2):
+        for r in range(2):
+            for q in range(2):
+                for s in range(2):
+                    two_ab[p, q, r, s] = amp[p, r] * amp[q, s]
+    return Wavefunction(
+        StateVectorContainer(
+            c,
+            configurations,
+            orbitals,
+            None,
+            one_a,
+            one_b,
+            None,
+            two_aa.ravel(),
+            two_ab.ravel(),
+            two_bb.ravel(),
+        )
+    )
+
+
+@functools.cache
+def _forte_reference_setup(name: str):
+    """Run restricted SCF and CASCI in STO-3G for a Forte reference system."""
+    zs, mult, core, active = _FORTE_CASES[name]
+    xyz = f"{len(zs)}\n{name}\n" + "\n".join(f"H 0 0 {z}" for z in zs) + "\n"
+    _, hf = algorithms.create("scf_solver", scf_type="restricted").run(Structure.from_xyz(xyz), 0, mult, "sto-3g")
+    orbitals = hf.get_orbitals()
+    nmo = orbitals.get_num_molecular_orbitals()
+    alpha = SymmetryLabel([axes.alpha()])
+    cas_orbs = Orbitals(
+        orbitals.coefficients().block([alpha, alpha]),
+        orbitals.energies().block([alpha]),
+        None,
+        orbitals.get_basis_set(),
+        active_indices=spin_index_set(nmo, active, active),
+        inactive_indices=spin_index_set(nmo, core, core),
+    )
+    na, nb = hf.get_total_num_electrons()
+    mc = algorithms.create("multi_configuration_calculator", "macis_cas")
+    mc.settings().set("calculate_one_rdm", True)
+    mc.settings().set("calculate_two_rdm", True)
+    _, ref = mc.run(algorithms.create("hamiltonian_constructor").run(cas_orbs), na - len(core), nb - len(core))
+    return nmo, core, active, algorithms.create("hamiltonian_constructor").run(orbitals), ref
 
 
 class TestDsrgPT2Constructor:
@@ -117,16 +184,13 @@ class TestDsrgPT2Constructor:
         assert constructor.name() == "qdk_dsrg_pt2"
 
     def test_settings_knobs(self):
-        """flow_parameter and include_three_body_cumulant expose defaults and are settable."""
+        """flow_parameter exposes its default and is settable."""
         constructor = algorithms.create(_TYPE, "qdk_dsrg_pt2")
         settings = constructor.settings()
         assert settings.get("flow_parameter") == pytest.approx(0.5)
-        assert settings.get("include_three_body_cumulant") is True
 
         settings.set("flow_parameter", 0.2)
-        settings.set("include_three_body_cumulant", False)
         assert constructor.settings().get("flow_parameter") == pytest.approx(0.2)
-        assert constructor.settings().get("include_three_body_cumulant") is False
 
     def test_full_window_spanning_reference_core(self):
         """Downfold a full-orbital window (the natural ``ham.run(orbitals)`` path).
@@ -252,50 +316,61 @@ class TestDsrgPT2Constructor:
             downfold(two_body, case.hamiltonian.get_core_energy())
 
     @pytest.mark.parametrize(
-        ("restricted", "prefix"), [(False, "effective"), (True, "averaged")], ids=["unrestricted", "restricted"]
+        ("system", "restricted", "unrelaxed", "relaxed"),
+        [
+            pytest.param("h8", True, -4.3049793164, -4.3057141518, id="h8-singlet"),
+            pytest.param("h7", True, -3.7014363905, -3.7016356502, id="h7-doublet-restricted"),
+            pytest.param("h7", False, -3.7008769723, -3.7010746205, id="h7-doublet-unrestricted"),
+        ],
     )
-    def test_matches_forte_operator(self, test_data_files_path, restricted, prefix):
-        """The operator matches frozen Forte DSRG-MRPT2 exports, described in ``test_data/dsrg_pt2/README.md``."""
-        with np.load(test_data_files_path / "dsrg_pt2" / "h7_doublet.npz", allow_pickle=False) as data:
-            n, m = len(data["h"]), len(data[prefix + "_h_a"])
-            core = data["core"].tolist()
-            active = range(len(core), len(core) + m)
-            bits = data["determinants"].astype(int)
-            configs = [
-                Configuration.from_spin_half_string(
-                    "".join("0ud2"[((d >> p) & 1) + 2 * ((d >> (m + p)) & 1)] for p in range(m))
-                )
-                for d in bits
-            ]
-            energies, vectors = np.linalg.eigh(data["bare_matrix"])
-            (root,) = np.flatnonzero(abs(energies - data["reference_energy"]) < 1e-10)
-            kept = spin_index_set(n, active, active, equivalent=restricted)
-            ref_orbitals = ModelOrbitals(kept, spin_index_set(n, core, core, equivalent=restricted))
-            ref = Wavefunction(StateVectorContainer(vectors[:, root], configs, ref_orbitals))
-            h, eri, core_energy = data["h"], data["eri"].ravel(), float(data["core_energy"])
-            orbitals = ModelOrbitals(spin_index_set(n, range(n), range(n), equivalent=restricted))
+    def test_matches_forte_reference(self, system: str, restricted: bool, unrelaxed: float, relaxed: float):
+        """Unrelaxed and relaxed DSRG-MRPT2 energies (without lambda_3) agree with Forte."""
+        nmo, core, active, h_win, ref = _forte_reference_setup(system)
+        target = spin_index_set(nmo, active, active, equivalent=restricted)
+        if not restricted:
+            h1, _ = h_win.get_one_body_integrals()
+            eri, _, _ = h_win.get_two_body_integrals()
             empty = np.empty((0, 0))
-            container = (
-                CanonicalFourCenterHamiltonianContainer(h, eri, orbitals, core_energy, empty)
-                if restricted
-                else CanonicalFourCenterHamiltonianContainer(h, h, eri, eri, eri, orbitals, core_energy, empty, empty)
+            win_orbs = ModelOrbitals(spin_index_set(nmo, range(nmo), range(nmo), equivalent=False))
+            cas_orbs = ModelOrbitals(target, spin_index_set(nmo, core, core, equivalent=False))
+            h_win = Hamiltonian(
+                CanonicalFourCenterHamiltonianContainer(
+                    h1, h1, eri, eri, eri, win_orbs, h_win.get_core_energy(), empty, empty
+                )
             )
-            effective = algorithms.create(_TYPE, "qdk_dsrg_pt2").run(ref, Hamiltonian(container), kept)
-            assert effective.is_restricted() == restricted
-            scalar = effective.get_core_energy()
-            np.testing.assert_allclose(scalar, data[prefix + "_scalar"], rtol=0, atol=1e-12)
-            for block, spin in zip(effective.get_one_body_integrals(), ("a", "b"), strict=True):
-                np.testing.assert_allclose(block, data[f"{prefix}_h_{spin}"], rtol=0, atol=1e-12)
-            for block, spin in zip(effective.get_two_body_integrals(), ("aa", "ab", "bb"), strict=True):
-                v = block.reshape((m,) * 4).transpose(0, 2, 1, 3)
-                if spin != "ab":
-                    v = v - v.swapaxes(2, 3)
-                np.testing.assert_allclose(v, data[f"{prefix}_v_{spin}"], rtol=0, atol=1e-12)
-            qubits = algorithms.create("qubit_mapper", "qdk", threshold=0.0).run(
-                effective, MajoranaMapping.jordan_wigner(2 * m)
+            one_a, one_b = ref.get_active_one_rdm_spin_dependent()
+            two_aa, two_ab, two_bb = ref.get_active_two_rdm_spin_dependent()
+            ref = Wavefunction(
+                StateVectorContainer(
+                    ref.get_coefficients(),
+                    ref.get_active_determinants(),
+                    cas_orbs,
+                    None,
+                    one_a,
+                    one_b,
+                    None,
+                    two_aa,
+                    two_ab,
+                    two_bb,
+                )
             )
-            matrix = qubits.to_matrix()[np.ix_(bits, bits)] + scalar * np.eye(len(bits))
-            np.testing.assert_allclose(matrix, data[prefix + "_matrix"], rtol=0, atol=1e-12)
+
+        effective = algorithms.create(_TYPE, "qdk_dsrg_pt2", flow_parameter=0.5).run(ref, h_win, target)
+        assert effective.is_restricted() == restricted
+
+        m = len(active)
+        ci = np.asarray(ref.get_coefficients(), dtype=float)
+        bits = [
+            sum(((ch in "u2") << p) | ((ch in "d2") << (m + p)) for p, ch in enumerate(det.to_string()))
+            for det in ref.get_active_determinants()
+        ]
+        qubits = algorithms.create("qubit_mapper", "qdk", threshold=0.0).run(
+            effective, MajoranaMapping.jordan_wigner(2 * m)
+        )
+        matrix = qubits.to_matrix()[np.ix_(bits, bits)].real + effective.get_core_energy() * np.eye(len(bits))
+        # Independent QDK and Psi4 SCF engines differ by ~5e-9 Ha from integral/unit tolerances.
+        assert float(ci @ matrix @ ci) == pytest.approx(unrelaxed, abs=10 * ci_energy_tolerance)
+        assert float(np.linalg.eigvalsh(matrix)[0]) == pytest.approx(relaxed, abs=10 * ci_energy_tolerance)
 
     @pytest.mark.parametrize(("gap", "flow"), [(0.0, 0.5), (1e-12, 0.5), (0.2, 0.0), (0.2, 1e6)])
     def test_two_level_regularizer(self, gap, flow):
@@ -320,7 +395,7 @@ class TestDsrgPT2Constructor:
         extended = QdkDsrgPT2Constructor().run(
             water_window.reference, water_window.hamiltonian, water_window.window_space
         )
-        assert extended.get_orbitals().active_indices().to_json() == water_window.window_space.to_json()
+        assert _spin_indices(extended.get_orbitals().active_indices()) == _spin_indices(water_window.window_space)
         assert list(extended.get_orbitals().inactive_indices().indices(alpha)) == water_window.core
         assert extended.get_core_energy() == pytest.approx(water_window.hamiltonian.get_core_energy(), abs=1e-12)
         np.testing.assert_allclose(
@@ -418,7 +493,7 @@ class TestDsrgPT2Constructor:
 
         assert h_eff.is_restricted()
         emitted = h_eff.get_orbitals()
-        assert emitted.active_indices().to_json() == case.kept_space.to_json()
+        assert _spin_indices(emitted.active_indices()) == _spin_indices(case.kept_space)
         assert list(emitted.inactive_indices().indices(SymmetryLabel([axes.alpha()]))) == case.core
 
     def test_matches_independent_values_when_the_reference_density_is_not_semicanonical(self):

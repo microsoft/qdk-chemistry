@@ -88,7 +88,10 @@ H   -0.758602    0.000000    0.504284
   // Correlated CAS(4,4) reference (DSRG-MRPT2)
   auto bare_cas = HamiltonianConstructorFactory::create()->run(
       cas_selection->get_orbitals());
-  auto [bare_cas_energy, cas_reference] = mc_calculator->run(bare_cas, 2, 2);
+  auto cas_calculator = MultiConfigurationCalculatorFactory::create();
+  cas_calculator->settings().set("calculate_one_rdm", true);
+  cas_calculator->settings().set("calculate_two_rdm", true);
+  auto [bare_cas_energy, cas_reference] = cas_calculator->run(bare_cas, 2, 2);
   auto mr_hamiltonian = dsrg->run(cas_reference, hamiltonian, p_indices);
   auto [mr_energy, mr_wavefunction] = mc_calculator->run(mr_hamiltonian, 2, 2);
   std::cout << "DSRG-MRPT2 partially relaxed energy: " << mr_energy

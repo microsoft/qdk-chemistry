@@ -4,9 +4,10 @@
 
 // DSRG-MRPT2 downfolding kernel.
 //
-// Representation: per-spin one-body blocks and chemist aaaa, aabb and bbbb
-// two-body blocks (pq|rs), stored flat in C-order
-// (index = ((p*norb + q)*norb + r)*norb + s).
+// Inputs: per-spin one-body blocks, chemist aaaa, aabb and bbbb two-body
+// blocks (pq|rs) and reference RDMs in QDK's chemist convention, stored flat
+// in C-order (index = ((p*norb + q)*norb + r)*norb + s). The output Operator
+// is physicist.
 //
 // References:
 //   Kutzelnigg & Mukherjee, J. Chem. Phys. 107, 432 (1997)    [generalized
@@ -27,11 +28,12 @@
 #include <cstddef>
 #include <limits>
 #include <optional>
-#include <qdk/chemistry/utils/mo_transforms.hpp>
+#include <qdk/chemistry/data/symmetry/symmetry_blocked_tensor.hpp>
 #include <qdk/chemistry/utils/tensor_index.hpp>
+#include <utility>
 #include <vector>
 
-#include "../reference_rdms.hpp"
+#include "../sequant_evaluation.hpp"
 
 namespace qdk::chemistry::algorithms::microsoft::dsrg_pt2::detail {
 
@@ -40,16 +42,8 @@ inline Eigen::Index n4(Eigen::Index n) {
   return static_cast<Eigen::Index>(utils::tensor_size({u, u, u, u}));
 }
 
-/// Scalar, one- and two-body operator over the active spatial orbitals:
-/// one[0..1] are alpha and beta matrices; two[0..2] are physicist aaaa, aabb
-/// and bbbb blocks, where aaaa and bbbb multiply a+_p a+_q a_s a_r / 4 and
-/// aabb multiplies a+_pa a+_qb a_sb a_ra with weight 1. Spin-free input
-/// populates only two[1].
-struct Operator {
-  double scalar;
-  std::array<Eigen::MatrixXd, 2> one;
-  std::array<Eigen::VectorXd, 3> two;
-};
+/// Scalar, one- and two-body operator over the active spatial orbitals.
+using Operator = sequant_evaluation::SpinBlockedOperator;
 
 /// Extremes over the excitation channels whose coupling exceeds roundoff: the
 /// smallest |gap| and the largest |amplitude|.
@@ -69,13 +63,14 @@ struct DownfoldResult {
 using Roles = std::array<std::vector<int>, 3>;
 
 /// DSRG-PT2 operator over the active spatial orbitals `roles[1]`, in the order
-/// of the reference densities. Without `reference` it is the bare operator.
-/// `spin_free` input has identical integral spin blocks and spin-symmetric
-/// reference densities and cumulants.
-DownfoldResult downfold(const std::array<Eigen::MatrixXd, 2>& one_body,
-                        const utils::TwoBodyBlocks& two_body,
-                        double core_energy,
-                        std::optional<reference_rdms::ReferenceRdms> reference,
-                        const Roles& roles, double flow, bool spin_free);
+/// of the reference densities. Without the active 1- and 2-RDMs `rdms` it is
+/// the bare operator. `spin_free` input has identical integral spin blocks and
+/// spin-symmetric reference densities.
+DownfoldResult downfold(
+    const data::SymmetryBlockedTensor<2>& one_body,
+    const data::SymmetryBlockedTensor<4>& two_body, double core_energy,
+    const std::optional<std::pair<data::SymmetryBlockedTensor<2>,
+                                  data::SymmetryBlockedTensor<4>>>& rdms,
+    const Roles& roles, double flow, bool spin_free);
 
 }  // namespace qdk::chemistry::algorithms::microsoft::dsrg_pt2::detail

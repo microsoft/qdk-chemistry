@@ -7,6 +7,7 @@ target_sources(chemistry PRIVATE
     golden_section.cpp
     logger.cpp
     mo_transforms.cpp
+    rdm_utils.cpp
 )
 
 if(WIN32)

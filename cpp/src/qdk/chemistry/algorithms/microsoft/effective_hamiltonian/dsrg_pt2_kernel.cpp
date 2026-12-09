@@ -4,79 +4,80 @@
 
 #include "dsrg_pt2_kernel.hpp"
 
-#include <btas/btas.h>
 #include <qdk/chemistry/scf/util/blas_threads.h>
 
 #include <Eigen/Dense>
+#include <SeQuant/core/context.hpp>
 #include <SeQuant/core/density.hpp>
-#include <SeQuant/core/eval/backends/btas/eval_expr.hpp>
-#include <SeQuant/core/eval/backends/btas/result.hpp>
-#include <SeQuant/core/eval/eval.hpp>
-#include <SeQuant/core/optimize/optimize.hpp>
+#include <SeQuant/core/expr.hpp>
+#include <SeQuant/core/op.hpp>
 #include <SeQuant/core/wick.hpp>
 #include <SeQuant/domain/mbpt/convention.hpp>
 #include <algorithm>
-#include <bit>
+#include <blas.hh>
 #include <cmath>
 #include <cstddef>
-#include <cstdint>
-#include <exception>
+#include <limits>
 #include <map>
 #include <qdk/chemistry/utils/mo_transforms.hpp>
+#include <qdk/chemistry/utils/rdm_utils.hpp>
 #include <qdk/chemistry/utils/tensor_index.hpp>
 #include <span>
 #include <stdexcept>
 #include <string>
-#include <tuple>
 #include <utility>
 #include <vector>
 
-#ifdef _OPENMP
-#include <omp.h>
-#endif
+#include "../sequant_evaluation.hpp"
 
 namespace qdk::chemistry::algorithms::microsoft::dsrg_pt2::detail {
 namespace {
-using reference_rdms::ReferenceRdms;
-using reference_rdms::spin_block_order;
-using reference_rdms::SpinBlocks;
-using utils::generalized_fock_matrices;
-using utils::min_parallel_work;
-using utils::rotate_axes;
-using utils::rotate_one_body;
-using utils::rotate_two_body;
-using utils::RowMatrix;
-using utils::semicanonical_rotation;
-using utils::SemicanonicalRotation;
-using utils::TwoBodyBlocks;
+using RowMatrix =
+    Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+using TwoBodyViews = std::array<const Eigen::VectorXd*, 3>;
 
-constexpr Eigen::Index batch_element_budget = Eigen::Index{1} << 25;
-constexpr Eigen::Index three_body_thread_budget = Eigen::Index{1} << 27;
-constexpr std::ptrdiff_t max_batch_items = 128;
 constexpr double roundoff = 1e-12;
 
-// Chemist (pq|rs) with p, q of spin `left` and r, s of spin `right`.
-double chemist(const TwoBodyBlocks& two_body, int left, int right, int p, int q,
-               int r, int s, int norb) {
-  if (left == right)
-    return two_body[2 * left].get()(utils::index4(p, q, r, s, norb));
-  return left == 0 ? two_body[1].get()(utils::index4(p, q, r, s, norb))
-                   : two_body[1].get()(utils::index4(r, s, p, q, norb));
+TwoBodyViews two_body_views(const data::SymmetryBlockedTensor<4>& two_body) {
+  const auto a = data::axes::alpha(), b = data::axes::beta();
+  return {&two_body.block({a, a, a, a}), &two_body.block({a, a, b, b}),
+          &two_body.block({b, b, b, b})};
 }
 
-// <pq||rs> over window spin orbitals spin * norb + orbital, from
-// integrals(left, right, p, q, r, s) = (pq|rs) with p, q of spin left and r, s
-// of spin right.
-template <class Integrals>
-double antisymmetrized(const Integrals& integrals, int norb, int p, int q,
-                       int r, int s) {
-  if (p == q || r == s) return 0;
-  const int a = p / norb, b = q / norb, c = r / norb, d = s / norb;
-  p %= norb, q %= norb, r %= norb, s %= norb;
-  double value = 0;
-  if (a == c && b == d) value += integrals(a, b, p, r, q, s);
-  if (a == d && b == c) value -= integrals(a, b, p, s, q, r);
-  return value;
+// Applies each square matrix in `rotations`, an even number of them, to the
+// leading axis of a row-major tensor of `size` elements, moving that axis to
+// the end on each pass: T'_{i_0...i_{k-1}} = sum U^(0)_{a_0 i_0} ...
+// T_{a_0...a_{k-1}}. `input` and `output` may alias.
+void rotate_axes(const double* input, double* output, Eigen::Index size,
+                 std::span<const Eigen::MatrixXd* const> rotations) {
+  constexpr Eigen::Index panel = 1024;
+  std::vector<double> scratch(static_cast<std::size_t>(size));
+  const qdk::chemistry::scf::util::ScopedBlasThreads blas_thread_guard;
+  for (std::size_t pass = 0; pass < rotations.size(); ++pass) {
+    const double* in =
+        pass == 0 ? input : (pass % 2 == 1 ? scratch.data() : output);
+    double* out = pass % 2 == 0 ? scratch.data() : output;
+    const Eigen::MatrixXd& rot = *rotations[pass];
+    const Eigen::Index n = rot.rows(), cols = size / n;
+    const Eigen::Index panels = (cols + panel - 1) / panel;
+#pragma omp parallel for schedule(static)
+    for (Eigen::Index index = 0; index < panels; ++index) {
+      const Eigen::Index begin = index * panel;
+      const Eigen::Index width = std::min(panel, cols - begin);
+      blas::gemm(blas::Layout::ColMajor, blas::Op::Trans, blas::Op::Trans, n,
+                 width, n, 1.0, rot.data(), n, in + begin, cols, 0.0,
+                 out + begin * n, n);
+    }
+  }
+}
+
+// Chemist (pq|rs) with p, q of spin `left` and r, s of spin `right`.
+double chemist(const TwoBodyViews& two_body, int left, int right, int p, int q,
+               int r, int s, int norb) {
+  if (left == right)
+    return (*two_body[2 * left])(utils::index4(p, q, r, s, norb));
+  return left == 0 ? (*two_body[1])(utils::index4(p, q, r, s, norb))
+                   : (*two_body[1])(utils::index4(r, s, p, q, norb));
 }
 
 struct CouplingDiagnostics : Diagnostics {
@@ -92,19 +93,6 @@ struct CouplingDiagnostics : Diagnostics {
   double floor;
 };
 
-// Rotates each axis of the spin blocks in place by the active rotation of its
-// spin.
-void rotate_blocks(SpinBlocks& blocks, std::size_t rank,
-                   const std::array<Eigen::MatrixXd, 2>& rotation) {
-  for (std::size_t beta = 0; beta < blocks.size(); ++beta) {
-    std::vector<const Eigen::MatrixXd*> rotations(2 * rank);
-    for (std::size_t axis = 0; axis < 2 * rank; ++axis)
-      rotations[axis] = &rotation[axis % rank >= rank - beta];
-    rotate_axes(blocks[beta].data(), blocks[beta].data(),
-                static_cast<Eigen::Index>(blocks[beta].size()), rotations);
-  }
-}
-
 // Window spin orbitals spin * norb + orbital of each spin and role.
 std::array<Roles, 2> spin_orbitals(const Roles& roles, int norb) {
   std::array<Roles, 2> result;
@@ -116,39 +104,46 @@ std::array<Roles, 2> spin_orbitals(const Roles& roles, int norb) {
 }
 
 // Core energy and active blocks of the operator in core normal order.
-Operator bare_operator(const std::array<Eigen::MatrixXd, 2>& one_body,
-                       const std::array<Eigen::MatrixXd, 2>& core_fock,
-                       const TwoBodyBlocks& two_body, double core_energy,
+Operator bare_operator(const data::SymmetryBlockedTensor<2>& one_body_sbt,
+                       const data::SymmetryBlockedTensor<2>& core_fock_sbt,
+                       const TwoBodyViews& two_body, double core_energy,
                        const Roles& roles, bool spin_free) {
-  const int norb = static_cast<int>(one_body[0].rows()),
+  const auto a = data::axes::alpha(), b = data::axes::beta();
+  const std::array<const Eigen::MatrixXd*, 2> one_body{
+      &one_body_sbt.block({a, a}), &one_body_sbt.block({b, b})};
+  const std::array<const Eigen::MatrixXd*, 2> core_fock{
+      &core_fock_sbt.block({a, a}), &core_fock_sbt.block({b, b})};
+  const int norb = static_cast<int>(one_body[0]->rows()),
             m = static_cast<int>(roles[1].size());
   const Eigen::Index m4 = n4(m);
   const auto& active = roles[1];
-  Operator result{core_energy,
-                  {core_fock[0](active, active), core_fock[1](active, active)},
-                  {}};
+  Operator result{
+      core_energy,
+      {(*core_fock[0])(active, active), (*core_fock[1])(active, active)},
+      {}};
   for (const int spin : {0, 1})
     for (const int core : roles[0])
       result.scalar +=
-          (one_body[spin](core, core) + core_fock[spin](core, core)) / 2;
-  result.two[1].resize(m4);
+          ((*one_body[spin])(core, core) + (*core_fock[spin])(core, core)) / 2;
+  result.two_body[1].resize(m4);
   if (!spin_free) {
-    result.two[0].resize(m4);
-    result.two[2].resize(m4);
+    result.two_body[0].resize(m4);
+    result.two_body[2].resize(m4);
   }
-#pragma omp parallel for schedule(static) if (m4 >= min_parallel_work)
   for (int p = 0; p < m; ++p)
     for (int q = 0; q < m; ++q)
       for (int r = 0; r < m; ++r)
         for (int s = 0; s < m; ++s) {
           const int P = active[p], Q = active[q], R = active[r], S = active[s];
           const auto idx = utils::index4(p, q, r, s, m);
-          result.two[1][idx] = chemist(two_body, 0, 1, P, R, Q, S, norb);
+          result.two_body[1][idx] = chemist(two_body, 0, 1, P, R, Q, S, norb);
           if (!spin_free) {
-            result.two[0][idx] = chemist(two_body, 0, 0, P, R, Q, S, norb) -
-                                 chemist(two_body, 0, 0, P, S, Q, R, norb);
-            result.two[2][idx] = chemist(two_body, 1, 1, P, R, Q, S, norb) -
-                                 chemist(two_body, 1, 1, P, S, Q, R, norb);
+            result.two_body[0][idx] =
+                chemist(two_body, 0, 0, P, R, Q, S, norb) -
+                chemist(two_body, 0, 0, P, S, Q, R, norb);
+            result.two_body[2][idx] =
+                chemist(two_body, 1, 1, P, R, Q, S, norb) -
+                chemist(two_body, 1, 1, P, S, Q, R, norb);
           }
         }
   return result;
@@ -159,7 +154,7 @@ Operator bare_operator(const std::array<Eigen::MatrixXd, 2>& one_body,
 // that excitation couplings read. When no Fock block was rotated, elements are
 // read directly from the unrotated window integrals.
 struct ExcitationIntegrals {
-  std::optional<TwoBodyBlocks> raw;
+  std::optional<TwoBodyViews> raw;
   int norb = 0;
   // Position of each window orbital among the particles and the holes.
   std::vector<int> particle, hole;
@@ -192,7 +187,7 @@ std::pair<std::vector<int>, std::vector<int>> particle_hole_roles(
 // The semicanonical rotation keeps each role, so the excitation integrals
 // follow from the same block of the window integrals.
 ExcitationIntegrals excitation_integrals(
-    const TwoBodyBlocks& two_body, const Roles& roles,
+    const TwoBodyViews& two_body, const Roles& roles,
     const std::array<Eigen::MatrixXd, 2>& rotation, bool spin_free) {
   const int norb = static_cast<int>(rotation[0].rows());
   const auto [particles, holes] = particle_hole_roles(roles);
@@ -211,18 +206,17 @@ ExcitationIntegrals excitation_integrals(
   const auto np = static_cast<Eigen::Index>(particles.size()),
              nh = static_cast<Eigen::Index>(holes.size()),
              size = np * nh * np * nh;
+  const Eigen::Index pairs = static_cast<Eigen::Index>(norb) * norb;
+  std::vector<Eigen::Index> particle_hole;
+  for (const int a : particles)
+    for (const int i : holes)
+      particle_hole.push_back(static_cast<Eigen::Index>(a) * norb + i);
   for (int block = 0; block < (spin_free ? 1 : 3); ++block) {
     const int first = block == 2, second = block != 0;
-    const Eigen::VectorXd& source = two_body[block];
     Eigen::VectorXd current(size);
-#pragma omp parallel for schedule(static) if (size >= min_parallel_work)
-    for (Eigen::Index a = 0; a < np; ++a) {
-      double* out = current.data() + a * nh * np * nh;
-      for (const int i : holes)
-        for (const int b : particles)
-          for (const int j : holes)
-            *out++ = source[utils::index4(particles[a], i, b, j, norb)];
-    }
+    Eigen::Map<RowMatrix>(current.data(), np * nh, np * nh) =
+        Eigen::Map<const RowMatrix>(two_body[block]->data(), pairs, pairs)(
+            particle_hole, particle_hole);
     const std::array<Eigen::MatrixXd, 4> axis_rotation{
         rotation[first](particles, particles), rotation[first](holes, holes),
         rotation[second](particles, particles), rotation[second](holes, holes)};
@@ -242,62 +236,77 @@ struct Semicanonical {
   std::array<Eigen::MatrixXd, 2> fock;
   ExcitationIntegrals integrals;
   std::array<Eigen::MatrixXd, 2> active_rotation, gamma;
-  SpinBlocks lambda2, lambda3;
+  std::optional<data::SymmetryBlockedTensor<4>> lambda2;
   bool active_rotated = false;
 };
 
-Semicanonical semicanonicalize(const std::array<Eigen::MatrixXd, 2>& core_fock,
-                               const TwoBodyBlocks& two_body,
-                               ReferenceRdms& reference, const Roles& roles,
-                               double flow, bool spin_free) {
-  const int norb = static_cast<int>(core_fock[0].rows()),
-            count = static_cast<int>(roles[1].size());
-  std::array<Eigen::MatrixXd, 2> gamma;
-  for (const int spin : {0, 1})
-    gamma[spin] =
-        Eigen::Map<const RowMatrix>(reference.one[spin].data(), count, count);
-  const auto fock = generalized_fock_matrices(core_fock, two_body, roles[1],
-                                              gamma, norb, spin_free);
-  const std::vector<std::vector<int>> blocks(roles.begin(), roles.end());
+Semicanonical semicanonicalize(
+    const data::SymmetryBlockedTensor<2>& core_fock,
+    const data::SymmetryBlockedTensor<4>& two_body,
+    const TwoBodyViews& two_body_raw,
+    const data::SymmetryBlockedTensor<2>& one_rdm,
+    std::optional<data::SymmetryBlockedTensor<4>> two_cumulant,
+    const Roles& roles, double flow, bool spin_free) {
+  const auto a = data::axes::alpha(), b = data::axes::beta();
+  const int norb = static_cast<int>(core_fock.block({a, a}).rows());
+  const std::array<Eigen::MatrixXd, 2> gamma{one_rdm.block({a, a}),
+                                             one_rdm.block({b, b})};
+  Eigen::MatrixXd active_density_a = Eigen::MatrixXd::Zero(norb, norb);
+  active_density_a(roles[1], roles[1]) = gamma[0];
+  Eigen::MatrixXd active_density_b;
+  if (!spin_free) {
+    active_density_b = Eigen::MatrixXd::Zero(norb, norb);
+    active_density_b(roles[1], roles[1]) = gamma[1];
+  }
+  const auto active_density = data::make_spin_diagonal_rank2_sbt(
+      active_density_a, spin_free ? active_density_a : active_density_b,
+      spin_free);
+  const auto fock_sbt =
+      utils::generalized_fock_matrix(core_fock, two_body, active_density);
+
+  std::vector<std::vector<std::size_t>> blocks;
+  blocks.reserve(roles.size());
+  for (const auto& role_indices : roles)
+    blocks.emplace_back(role_indices.begin(), role_indices.end());
   // Leaving a block unrotated neglects its off-diagonal Fock elements e,
-  // which shifts H_eff by about e * V^2 * max|dr/dD| <= 2s * e * V^2 for
-  // r(D) = (1 - exp(-2s*D^2))/D. A Hartree-Fock reference on converged
-  // canonical orbitals leaves e near its convergence threshold.
+  // which shifts each coupled channel's contribution to H_eff by about
+  // e * V^2 * max|dr/dD| <= 2s * e * V^2 for r(D) = (1 - exp(-2s*D^2))/D. A
+  // Hartree-Fock reference on converged canonical orbitals leaves e near its
+  // convergence threshold.
   const double semicanonical_tolerance = 1e-6 / std::max(1.0, 2.0 * flow);
-  std::array<SemicanonicalRotation, 2> rotation;
-  rotation[0] =
-      semicanonical_rotation(fock[0], blocks, semicanonical_tolerance);
-  rotation[1] = spin_free ? rotation[0]
-                          : semicanonical_rotation(fock[1], blocks,
-                                                   semicanonical_tolerance);
+  const auto rotation_sbt =
+      utils::semicanonical_rotation(fock_sbt, blocks, semicanonical_tolerance);
+  const std::array<Eigen::MatrixXd, 2> rotation{rotation_sbt.block({a, a}),
+                                                rotation_sbt.block({b, b})};
+  const bool rotated = !rotation[0].isIdentity(0.0) ||
+                       (!spin_free && !rotation[1].isIdentity(0.0));
+
   Semicanonical result;
+  for (const int spin : {0, 1})
+    result.active_rotation[spin] = rotation[spin](roles[1], roles[1]);
   result.active_rotated =
-      rotation[0].block_rotated[1] || rotation[1].block_rotated[1];
-  if (rotation[0].rotated() || rotation[1].rotated()) {
-    result.integrals = excitation_integrals(
-        two_body, roles, {rotation[0].matrix, rotation[1].matrix}, spin_free);
-    for (const int spin : {0, 1})
-      result.fock[spin] =
-          rotation[spin].rotated()
-              ? rotate_one_body(fock[spin], rotation[spin].matrix)
-              : fock[spin];
-  } else {
-    result.fock = fock;
+      !result.active_rotation[0].isIdentity(0.0) ||
+      (!spin_free && !result.active_rotation[1].isIdentity(0.0));
+
+  if (rotated) {
     result.integrals =
-        ExcitationIntegrals{two_body, norb, {}, {}, 0, 0, {}, spin_free};
+        excitation_integrals(two_body_raw, roles, rotation, spin_free);
+    const auto rotated_fock = utils::transform_one_body(fock_sbt, rotation_sbt);
+    result.fock = {rotated_fock.block({a, a}), rotated_fock.block({b, b})};
+  } else {
+    result.fock = {fock_sbt.block({a, a}), fock_sbt.block({b, b})};
+    result.integrals =
+        ExcitationIntegrals{two_body_raw, norb, {}, {}, 0, 0, {}, spin_free};
   }
   result.gamma = gamma;
-  result.lambda2 = std::exchange(reference.two_cumulant, {});
-  result.lambda3 = std::exchange(reference.three_cumulant, {});
+  result.lambda2 = std::move(two_cumulant);
   if (!result.active_rotated) return result;
-  for (const int spin : {0, 1}) {
-    result.active_rotation[spin] = rotation[spin].matrix(roles[1], roles[1]);
-    if (rotation[spin].block_rotated[1])
-      result.gamma[spin] =
-          rotate_one_body(gamma[spin], result.active_rotation[spin]);
-  }
-  rotate_blocks(result.lambda2, 2, result.active_rotation);
-  rotate_blocks(result.lambda3, 3, result.active_rotation);
+  const auto active_rot_sbt = data::make_spin_diagonal_rank2_sbt(
+      result.active_rotation[0], result.active_rotation[1], spin_free);
+  const auto rotated_gamma = utils::transform_one_body(one_rdm, active_rot_sbt);
+  result.gamma = {rotated_gamma.block({a, a}), rotated_gamma.block({b, b})};
+  if (result.lambda2)
+    result.lambda2 = utils::transform_two_body(*result.lambda2, active_rot_sbt);
   return result;
 }
 
@@ -307,28 +316,16 @@ struct FlowFactors {
 // (1 - exp(-s D^2)) / D and exp(-s D^2) for gap D and flow s.
 FlowFactors flow_factors(double gap, double flow) {
   if (gap == 0) return {0, 1};
+  // expm1 rather than 1-exp avoids cancellation for small s*gap^2.
   const double exponent = flow * gap * gap;
   return {-std::expm1(-exponent) / gap, std::exp(-exponent)};
 }
 
-// Coupling and flow factors of the excitation a+_p a+_q a_s a_r of holes r, s
-// into particles p, q, over semicanonical window spin orbitals.
 struct Channels {
   const ExcitationIntegrals& integrals;
   Eigen::VectorXd energies;
   int norb;
   double flow;
-
-  struct Channel {
-    double gap, coupling;
-    FlowFactors factors;
-  };
-  Channel operator()(int p, int q, int r, int s) const {
-    const double gap =
-        (energies[r] + energies[s]) - (energies[p] + energies[q]);
-    return {gap, antisymmetrized(integrals, norb, p, q, r, s),
-            flow_factors(gap, flow)};
-  }
 };
 
 // T1 and the de-excitation blocks of the dressed one-body Hamiltonian over
@@ -361,10 +358,17 @@ OneBody one_body_operators(const Channels& channels,
           for (int x = 0; x < m; ++x)
             for (int u = 0; u < m; ++u) {
               if (x == u || gamma[other](x, u) == 0.0) continue;
-              const auto channel =
-                  channels(particle, active[x], hole, active[u]);
+              const int x_orb = roles[1][x], u_orb = roles[1][u];
+              if (other == spin && (a == x_orb || i == u_orb)) continue;
+              const double ch_gap = (eps[hole] + eps[active[u]]) -
+                                    (eps[particle] + eps[active[x]]);
+              const double ch_coupling =
+                  other == spin
+                      ? channels.integrals(spin, spin, a, i, x_orb, u_orb) -
+                            channels.integrals(spin, spin, a, u_orb, x_orb, i)
+                      : channels.integrals(spin, other, a, i, x_orb, u_orb);
               b += (eps[active[x]] - eps[active[u]]) * gamma[other](x, u) *
-                   (channel.coupling * channel.factors.inverse);
+                   (ch_coupling * flow_factors(ch_gap, channels.flow).inverse);
             }
         }
         const double gap = eps[hole] - eps[particle],
@@ -389,8 +393,7 @@ OneBody one_body_operators(const Channels& channels,
 void fill_two_body_pair(const Channels& channels,
                         const std::array<const std::vector<int>*, 4>& axes,
                         const std::array<int, 4>& spins, double* t_data,
-                        double* h_data, [[maybe_unused]] bool parallel,
-                        CouplingDiagnostics& diagnostics) {
+                        double* h_data, CouplingDiagnostics& diagnostics) {
   const auto& a0 = *axes[0];
   const auto& a1 = *axes[1];
   const auto& a2 = *axes[2];
@@ -407,7 +410,7 @@ void fill_two_body_pair(const Channels& channels,
   const double* eps2 = channels.energies.data() + s2 * norb;
   const double* eps3 = channels.energies.data() + s3 * norb;
   const auto outer = static_cast<std::ptrdiff_t>(e01);
-#pragma omp parallel if (parallel)
+#pragma omp parallel
   {
     CouplingDiagnostics local(diagnostics.floor);
 #pragma omp for schedule(static)
@@ -462,97 +465,49 @@ void fill_two_body_pair(const Channels& channels,
 void add_projection(Operator delta,
                     const std::array<Eigen::MatrixXd, 2>& active_rotation,
                     bool active_rotated, bool spin_free,
-                    const ReferenceRdms& reference, Operator& result) {
-  const int m = static_cast<int>(delta.one[0].rows());
+                    const data::SymmetryBlockedTensor<2>& one_rdm,
+                    const data::SymmetryBlockedTensor<4>& two_rdm,
+                    Operator& result) {
+  const auto a = data::axes::alpha(), b = data::axes::beta();
+  const int m = static_cast<int>(delta.one_body[0].rows());
   const Eigen::Index m4 = n4(m);
-  std::array<Eigen::MatrixXd, 2> gamma;
-  for (const int spin : {0, 1})
-    gamma[spin] = Eigen::Map<const RowMatrix>(reference.one[spin].data(), m, m);
-  if (spin_free) {
-    delta.one[0] = 0.5 * (delta.one[0] + delta.one[0].transpose()).eval();
-    delta.one[1] = delta.one[0];
-    Eigen::VectorXd v_ab(m4);
-    const auto antisym_ab = [&](int p, int q, int r, int s) {
-      return delta.two[1][utils::index4(p, q, r, s, m)] +
-             delta.two[1][utils::index4(q, p, s, r, m)];
-    };
-#pragma omp parallel for schedule(static) if (m4 >= min_parallel_work)
-    for (int p = 0; p < m; ++p)
-      for (int q = 0; q < m; ++q)
-        for (int r = 0; r < m; ++r)
-          for (int s = 0; s < m; ++s)
-            v_ab[utils::index4(p, q, r, s, m)] =
-                (antisym_ab(p, q, r, s) + antisym_ab(r, s, p, q)) / 8;
-    delta.two[1].resize(0);
-    if (active_rotated) {
-      const Eigen::MatrixXd back = active_rotation[0].transpose();
-      delta.one[0] = rotate_one_body(delta.one[0], back);
-      delta.one[1] = delta.one[0];
-      delta.two[1] = rotate_two_body(v_ab, back, back, m);
-    } else {
-      delta.two[1] = std::move(v_ab);
-    }
-  } else {
-    for (const int spin : {0, 1})
-      delta.one[spin] =
-          0.5 * (delta.one[spin] + delta.one[spin].transpose()).eval();
-    std::array<Eigen::VectorXd, 3> sym;
-    for (const int block : {0, 2}) {
-      sym[block].resize(m4);
-      const auto& raw = delta.two[block];
-      const auto antisym = [&](int p, int q, int r, int s) {
-        return raw[utils::index4(p, q, r, s, m)] -
-               raw[utils::index4(q, p, r, s, m)] -
-               raw[utils::index4(p, q, s, r, m)] +
-               raw[utils::index4(q, p, s, r, m)];
-      };
-#pragma omp parallel for schedule(static) if (m4 >= min_parallel_work)
-      for (int p = 0; p < m; ++p)
-        for (int q = 0; q < m; ++q)
-          for (int r = 0; r < m; ++r)
-            for (int s = 0; s < m; ++s)
-              sym[block][utils::index4(p, q, r, s, m)] =
-                  (antisym(p, q, r, s) + antisym(r, s, p, q)) / 8;
-      delta.two[block].resize(0);
-    }
-    sym[1].resize(m4);
-#pragma omp parallel for schedule(static) if (m4 >= min_parallel_work)
-    for (int p = 0; p < m; ++p)
-      for (int q = 0; q < m; ++q)
-        for (int r = 0; r < m; ++r)
-          for (int s = 0; s < m; ++s)
-            sym[1][utils::index4(p, q, r, s, m)] =
-                (delta.two[1][utils::index4(p, q, r, s, m)] +
-                 delta.two[1][utils::index4(r, s, p, q, m)]) /
-                8;
-    delta.two[1].resize(0);
-    if (active_rotated) {
-      const std::array<Eigen::MatrixXd, 2> back{active_rotation[0].transpose(),
-                                                active_rotation[1].transpose()};
-      for (const int spin : {0, 1})
-        delta.one[spin] = rotate_one_body(delta.one[spin], back[spin]);
-      delta.two[0] = rotate_two_body(sym[0], back[0], back[0], m);
-      sym[0].resize(0);
-      delta.two[1].resize(m4);
-      const std::array<const Eigen::MatrixXd*, 4> mixed_rotations{
-          &back[0], &back[1], &back[0], &back[1]};
-      rotate_axes(sym[1].data(), delta.two[1].data(), m4, mixed_rotations);
-      sym[1].resize(0);
-      delta.two[2] = rotate_two_body(sym[2], back[1], back[1], m);
-      sym[2].resize(0);
-    } else {
-      delta.two = std::move(sym);
+  const std::array<const Eigen::MatrixXd*, 2> gamma{&one_rdm.block({a, a}),
+                                                    &one_rdm.block({b, b})};
+  const auto hermitian_average = [m](Eigen::VectorXd& v) {
+    Eigen::Map<RowMatrix> pairs(v.data(), m * m, m * m);
+    pairs = 0.5 * (pairs + pairs.transpose()).eval();
+  };
+  for (int spin = 0; spin < (spin_free ? 1 : 2); ++spin)
+    delta.one_body[spin] =
+        0.5 * (delta.one_body[spin] + delta.one_body[spin].transpose()).eval();
+  for (const int block : {0, 1, 2})
+    if (!spin_free || block == 1) hermitian_average(delta.two_body[block]);
+  if (active_rotated) {
+    const std::array<Eigen::MatrixXd, 2> back{
+        active_rotation[0].transpose(), spin_free
+                                            ? active_rotation[0].transpose()
+                                            : active_rotation[1].transpose()};
+    for (int spin = 0; spin < (spin_free ? 1 : 2); ++spin)
+      delta.one_body[spin] =
+          back[spin].transpose() * delta.one_body[spin] * back[spin];
+    for (const int block : {0, 1, 2}) {
+      if (spin_free && block != 1) continue;
+      const int s0 = block == 2 ? 1 : 0, s1 = block == 0 ? 0 : 1;
+      const std::array<const Eigen::MatrixXd*, 4> rots{&back[s0], &back[s1],
+                                                       &back[s0], &back[s1]};
+      rotate_axes(delta.two_body[block].data(), delta.two_body[block].data(),
+                  m4, rots);
     }
   }
+  if (spin_free) delta.one_body[1] = delta.one_body[0];
 
-  const auto& ab = delta.two[1];
+  const auto& ab = delta.two_body[1];
   const auto same = [&](int spin, int p, int q, int r, int s) {
     const auto idx = utils::index4(p, q, r, s, m);
     return spin_free ? ab[idx] - ab[utils::index4(p, q, s, r, m)]
-                     : delta.two[2 * spin][idx];
+                     : delta.two_body[2 * spin][idx];
   };
   for (int spin = 0; spin < (spin_free ? 1 : 2); ++spin) {
-#pragma omp parallel for schedule(static) if (m4 >= min_parallel_work)
     for (int p = 0; p < m; ++p)
       for (int q = 0; q < m; ++q) {
         double shift = 0.0;
@@ -560,88 +515,68 @@ void add_projection(Operator delta,
           for (int s = 0; s < m; ++s) {
             const double mixed = spin == 0 ? ab[utils::index4(p, r, q, s, m)]
                                            : ab[utils::index4(r, p, s, q, m)];
-            shift += same(spin, p, r, q, s) * gamma[spin](r, s) +
-                     mixed * gamma[1 - spin](r, s);
+            shift += same(spin, p, r, q, s) * (*gamma[spin])(r, s) +
+                     mixed * (*gamma[1 - spin])(r, s);
           }
-        delta.one[spin](p, q) -= shift;
+        delta.one_body[spin](p, q) -= shift;
       }
   }
-  if (spin_free) delta.one[1] = delta.one[0];
-  std::vector<double> partial(m, 0.0);
-#pragma omp parallel for schedule(static) if (m4 >= min_parallel_work)
+  if (spin_free) delta.one_body[1] = delta.one_body[0];
+  const auto& r2_aa = two_rdm.block({a, a, a, a});
+  const auto& r2_ab = two_rdm.block({a, a, b, b});
+  const auto& r2_bb = two_rdm.block({b, b, b, b});
+  double two_expectation = 0.0;
   for (int p = 0; p < m; ++p) {
     double sum = 0.0;
     for (int q = 0; q < m; ++q)
       for (int r = 0; r < m; ++r)
         for (int s = 0; s < m; ++s) {
-          const auto idx = utils::index4(p, q, r, s, m);
-          sum += 0.25 * same(0, p, q, r, s) * reference.two[0][idx] +
-                 ab[idx] * reference.two[1][idx] +
-                 0.25 * same(1, p, q, r, s) * reference.two[2][idx];
+          const auto phys = utils::index4(p, q, r, s, m);
+          const auto chem = utils::index4(p, r, q, s, m);
+          sum += 0.25 * same(0, p, q, r, s) * r2_aa[chem] +
+                 ab[phys] * r2_ab[chem] +
+                 0.25 * same(1, p, q, r, s) * r2_bb[chem];
         }
-    partial[p] = sum;
+    two_expectation += sum;
   }
-  double two_expectation = 0.0;
-  for (const double value : partial) two_expectation += value;
   result.scalar +=
-      delta.scalar - (delta.one[0].array() * gamma[0].array()).sum() -
-      (delta.one[1].array() * gamma[1].array()).sum() - two_expectation;
-  for (const int spin : {0, 1}) result.one[spin] += delta.one[spin];
-  result.two[1] += delta.two[1];
+      delta.scalar - (delta.one_body[0].array() * gamma[0]->array()).sum() -
+      (delta.one_body[1].array() * gamma[1]->array()).sum() - two_expectation;
+  for (const int spin : {0, 1}) result.one_body[spin] += delta.one_body[spin];
+  result.two_body[1] += delta.two_body[1];
   if (!spin_free) {
-    result.two[0] += delta.two[0];
-    result.two[2] += delta.two[2];
+    result.two_body[0] += delta.two_body[0];
+    result.two_body[2] += delta.two_body[2];
   }
 }
 
 // Position of role i (core), u (active) or a (virtual) in `Roles`.
-std::size_t role_position(char role) {
-  return role == 'i' ? 0 : role == 'u' ? 1 : 2;
+std::size_t role_position(wchar_t role) {
+  return role == L'i' ? 0 : role == L'u' ? 1 : 2;
 }
 
 namespace sq = sequant;
-using Tensor = btas::Tensor<double>;
 using Indices = std::vector<sq::Index>;
 
-using SpinCase = std::map<sq::Index, int>;
-
-struct Equation {
-  sq::ExprPtr expr;
-  Indices output;
-  std::vector<SpinCase> cases;
-  std::size_t cumulant_rank = 0;
-  bool optimize = false;
-};
-
-struct PlanCase {
-  SpinCase spins;
-  double sign = 1.0;
-};
-
-struct Plan {
-  sq::EvalNodeBTAS tree;
-  Indices output;
-  // Index spins for which every leaf conserves spin.
-  std::vector<PlanCase> cases;
-};
-
-char role(const sq::Index& index) {
-  return static_cast<char>(index.space().base_key()[0]);
-}
-
-std::string roles(const Indices& indices) {
-  std::string result;
-  for (const auto& index : indices) result.push_back(role(index));
-  return result;
+const sq::Context& mr_context() {
+  static const sq::Context context(
+      {.index_basis_registry_shared_ptr = sq::mbpt::make_mr_spaces(),
+       .vacuum = sq::Vacuum::MultiProduct});
+  return context;
 }
 
 // A creator-first block that creates no `low` orbital, annihilates no `high`
 // one and leaves the CAS: T excites (low i, high a), H de-excites.
-bool excites(const std::string& block, char low, char high) {
-  const auto middle = block.begin() + block.size() / 2;
-  return std::find(block.begin(), middle, low) == middle &&
-         std::find(middle, block.end(), high) == block.end() &&
-         block.find_first_not_of('u') != std::string::npos;
+bool excites(const Indices& indices, wchar_t low, wchar_t high) {
+  const std::size_t half = indices.size() / 2;
+  bool leaves_cas = false;
+  for (std::size_t k = 0; k < indices.size(); ++k) {
+    const wchar_t r = indices[k].space().base_key()[0];
+    if (k < half && r == low) return false;
+    if (k >= half && r == high) return false;
+    leaves_cas = leaves_cas || r != L'u';
+  }
+  return leaves_cas;
 }
 
 sq::Tensor tensor(const std::wstring& label, const Indices& indices,
@@ -663,8 +598,6 @@ std::span<const sq::ExprPtr> summands(const sq::ExprPtr& expression) {
   }
   return {&expression, 1};
 }
-
-using Equations = std::vector<Equation>;
 
 // A term of a Wick expansion: its coefficient, the creator then annihilator
 // indices of its residual operator, and its densities D (particle), Q (hole)
@@ -703,49 +636,13 @@ WickTerm read_term(const sq::ExprPtr& term) {
     else if (density.label() == sq::density::hole_rdm_label())
       label = L'Q';
     else if (density.label() == sq::density::cumulant_label() &&
-             density.rank() <= 3)
+             density.rank() <= 2)
       label = L'K';
     else
       throw std::logic_error("DSRG-PT2: unexpected Wick contraction.");
     result.densities.emplace_back(label, std::move(order));
   }
   return result;
-}
-
-std::vector<SpinCase> spin_cases(const sq::ExprPtr& expr) {
-  std::vector<std::pair<std::uint64_t, std::uint64_t>> leaves;
-  Indices indices;
-  const auto mask_of = [&](const auto& side) {
-    std::uint64_t bits = 0;
-    for (const auto& index : side) {
-      auto it = std::find(indices.begin(), indices.end(), index);
-      if (it == indices.end()) {
-        indices.push_back(index);
-        it = std::prev(indices.end());
-      }
-      bits |= std::uint64_t{1} << (it - indices.begin());
-    }
-    return bits;
-  };
-  for (const auto& factor : expr->as<sq::Product>().factors()) {
-    if (!factor->is<sq::Tensor>()) continue;
-    const auto& leaf = factor->as<sq::Tensor>();
-    leaves.emplace_back(mask_of(leaf.bra()), mask_of(leaf.ket()));
-  }
-  std::vector<SpinCase> cases;
-  for (std::uint64_t mask = 0; mask < (std::uint64_t{1} << indices.size());
-       ++mask) {
-    if (!std::all_of(leaves.begin(), leaves.end(), [mask](const auto& leaf) {
-          return std::popcount(mask & leaf.first) ==
-                 std::popcount(mask & leaf.second);
-        }))
-      continue;
-    SpinCase spins;
-    for (std::size_t k = 0; k < indices.size(); ++k)
-      spins.emplace(indices[k], static_cast<int>(mask >> k & 1));
-    cases.push_back(std::move(spins));
-  }
-  return cases;
 }
 
 // Adds the products of densities, H and T that one Wick term of [H, T]
@@ -785,8 +682,8 @@ void expand_core_and_virtual(const WickTerm& term, const Indices& slots, int h,
     const auto hamiltonian =
         rename(Indices(slots.begin(), slots.begin() + 2 * h));
     const auto cluster = rename(Indices(slots.begin() + 2 * h, slots.end()));
-    if (!excites(roles(cluster), 'i', 'a')) continue;
-    if (!excites(roles(hamiltonian), 'a', 'i'))
+    if (!excites(cluster, L'i', L'a')) continue;
+    if (!excites(hamiltonian, L'a', L'i'))
       throw std::logic_error("DSRG-PT2: unexpected Hamiltonian block.");
     auto expr = sq::ex<sq::Constant>(term.coefficient * normalization);
     for (std::size_t k = 0; k < densities.size(); ++k)
@@ -806,532 +703,188 @@ void expand_core_and_virtual(const WickTerm& term, const Indices& slots, int h,
   }
 }
 
-// Terms of [H, T] whose outputs and cumulants lie in the CAS, as products of
-// densities, H and T.
-Equations derive() {
-  std::array<sq::ExprPtr, 3> sums{sq::ex<sq::Constant>(0),
-                                  sq::ex<sq::Constant>(0),
-                                  sq::ex<sq::Constant>(0)};
-  for (int h : {1, 2})
-    for (int t : {1, 2}) {
-      Indices slots;
-      for (int k = 0; k < 2 * (h + t); ++k)
-        slots.emplace_back(L"u_" + std::to_wstring(k + 5));
+// Reference-normal-ordered [H, T] expressions over the CAS: index 0 omits
+// cumulants, index 1 includes two-body cumulants.
+const std::array<sq::ExprPtr, 2>& commutator_expressions() {
+  static const std::array<sq::ExprPtr, 2> cached = [] {
+    auto mr_scope = sq::set_scoped_default_context(mr_context());
+    std::array<sq::ExprPtr, 3> sums{sq::ex<sq::Constant>(0),
+                                    sq::ex<sq::Constant>(0),
+                                    sq::ex<sq::Constant>(0)};
+    for (int h : {1, 2})
+      for (int t : {1, 2}) {
+        Indices slots;
+        for (int k = 0; k < 2 * (h + t); ++k)
+          slots.emplace_back(L"u_" + std::to_wstring(k + 5));
+        auto context = sq::get_default_context();
+        sq::container::set<sq::Index> external(slots.begin(), slots.end());
+        context.set(
+            sq::CanonicalizeOptions::default_options().copy_and_set(external));
+        auto restore = sq::set_scoped_default_context(context);
+        const auto op = [&](int start, int rank) {
+          const auto first = slots.begin() + start;
+          return sq::ex<sq::FNOperator>(
+              sq::cre(Indices(first, first + rank)),
+              sq::ann(Indices(first + rank, first + 2 * rank)));
+        };
+        const auto lhs = op(0, h), rhs = op(2 * h, t);
+        const auto wick = sq::simplify(sq::FWickTheorem(lhs * rhs - rhs * lhs)
+                                           .full_contractions(false)
+                                           .use_topology(false)
+                                           .max_cumulant_rank(2)
+                                           .compute());
+        for (const auto& expression : summands(wick)) {
+          const auto term = read_term(expression);
+          if (term.output.size() > 4) continue;
+          const double normalization =
+              1.0 / ((h == 2 ? 4.0 : 1.0) * (t == 2 ? 4.0 : 1.0));
+          expand_core_and_virtual(term, slots, h, normalization, sums);
+        }
+      }
+    std::array<sq::ExprPtr, 2> result{sq::ex<sq::Constant>(0),
+                                      sq::ex<sq::Constant>(0)};
+    for (std::size_t rank = 0; rank < sums.size(); ++rank) {
+      Indices output;
+      for (std::size_t k = 0; k < 2 * rank; ++k)
+        output.emplace_back(L"u_" + std::to_wstring(k + 1));
       auto context = sq::get_default_context();
-      sq::container::set<sq::Index> external(slots.begin(), slots.end());
+      sq::container::set<sq::Index> external(output.begin(), output.end());
       context.set(
           sq::CanonicalizeOptions::default_options().copy_and_set(external));
       auto restore = sq::set_scoped_default_context(context);
-      const auto op = [&](int start, int rank) {
-        const auto first = slots.begin() + start;
-        return sq::ex<sq::FNOperator>(
-            sq::cre(Indices(first, first + rank)),
-            sq::ann(Indices(first + rank, first + 2 * rank)));
-      };
-      const auto lhs = op(0, h), rhs = op(2 * h, t);
-      const auto wick = sq::simplify(sq::FWickTheorem(lhs * rhs - rhs * lhs)
-                                         .full_contractions(false)
-                                         .use_topology(false)
-                                         .max_cumulant_rank(4)
-                                         .compute());
-      for (const auto& expression : summands(wick)) {
-        const auto term = read_term(expression);
-        if (term.output.size() > 4) continue;
-        const double normalization = (term.output.size() == 4 ? 4. : 1.) /
-                                     ((h == 2 ? 4. : 1.) * (t == 2 ? 4. : 1.));
-        expand_core_and_virtual(term, slots, h, normalization, sums);
+      auto combined = sq::simplify(sums[rank]);
+      sq::ExprPtr residual_op;
+      if (rank > 0)
+        residual_op = sq::ex<sq::FNOperator>(
+            sq::cre(Indices(output.begin(), output.begin() + rank)),
+            sq::ann(Indices(output.begin() + rank, output.end())));
+      for (const auto& term : summands(combined)) {
+        if (term->is_zero()) continue;
+        std::size_t cumulant_rank = 0;
+        if (term->is<sq::Product>())
+          for (const auto& factor : term->as<sq::Product>().factors())
+            if (factor->is<sq::Tensor>() &&
+                factor->as<sq::Tensor>().label() == L"K")
+              cumulant_rank =
+                  std::max(cumulant_rank, factor->as<sq::Tensor>().bra_rank());
+        auto full =
+            residual_op ? term->clone() * residual_op->clone() : term->clone();
+        if (cumulant_rank == 0) result[0] += full->clone();
+        result[1] += std::move(full);
       }
     }
-  Equations results;
-  for (std::size_t rank = 0; rank < sums.size(); ++rank) {
-    Indices output;
-    for (std::size_t k = 0; k < 2 * rank; ++k)
-      output.emplace_back(L"u_" + std::to_wstring(k + 1));
-    auto context = sq::get_default_context();
-    sq::container::set<sq::Index> external(output.begin(), output.end());
-    context.set(
-        sq::CanonicalizeOptions::default_options().copy_and_set(external));
-    auto restore = sq::set_scoped_default_context(context);
-    auto combined = sq::simplify(sums[rank]);
-    for (const auto& term : summands(combined)) {
-      if (term->is_zero()) continue;
-      const auto& product = term->as<sq::Product>();
-      auto expr = sq::ex<sq::Constant>(product.scalar());
-      std::size_t cumulant_rank = 0, tensor_count = 0;
-      for (const auto& factor : product.factors()) {
-        const auto& leaf = factor->as<sq::Tensor>();
-        if (leaf.label() == L"K")
-          cumulant_rank = std::max(cumulant_rank, leaf.bra_rank());
-        ++tensor_count;
-        Indices axes(leaf.bra().begin(), leaf.bra().end());
-        axes.insert(axes.end(), leaf.ket().begin(), leaf.ket().end());
-        expr *= sq::ex<sq::Tensor>(tensor(std::wstring(leaf.label()), axes));
-      }
-      auto cases = spin_cases(expr);
-      results.push_back({std::move(expr), output, std::move(cases),
-                         cumulant_rank, tensor_count > 2});
-    }
-  }
-  return results;
-}
-
-bool keep_spin_case(const Indices& output, const SpinCase& spins,
-                    bool spin_free) {
-  if (!spin_free) return true;
-  if (output.empty()) return spins.begin()->second == 0;
-  if (output.size() == 2) return spins.at(output[0]) == 0;
-  return spins.at(output[0]) == 0 && spins.at(output[1]) == 1;
-}
-
-// Plans of the terms whose roles have nonzero extents and whose cumulants are
-// at most of rank `cumulant_rank`. Contraction order is optimized once per
-// equation before cumulant leaves are reordered to the creator-first
-// alpha-before-beta layout of the stored spin blocks, with their permutation
-// sign carried on each `PlanCase`.
-std::vector<Plan> build_plans(const std::array<std::size_t, 3>& extents,
-                              std::size_t cumulant_rank, bool spin_free) {
-  static const sq::Context mr_context(
-      {.index_basis_registry_shared_ptr = sq::mbpt::make_mr_spaces(),
-       .vacuum = sq::Vacuum::MultiProduct});
-  auto context = sq::set_scoped_default_context(mr_context);
-  const auto extent = [&extents](const sq::Index& index) -> std::size_t {
-    return extents[role_position(role(index))];
-  };
-  static const auto equations = derive();
-  std::vector<Plan> plans;
-  plans.reserve(equations.size());
-  for (const auto& equation : equations) {
-    if (equation.cumulant_rank > cumulant_rank) continue;
-    const auto& product = equation.expr->as<sq::Product>();
-    bool keep = true;
-    for (const auto& factor : product.factors()) {
-      const auto& leaf = factor->as<sq::Tensor>();
-      for (const auto& index : leaf.const_braket_indices())
-        if (extent(index) == 0) keep = false;
-    }
-    if (!keep) continue;
-    std::vector<SpinCase> cases;
-    cases.reserve(equation.cases.size());
-    for (const auto& spins : equation.cases)
-      if (keep_spin_case(equation.output, spins, spin_free))
-        cases.push_back(spins);
-    if (cases.empty()) continue;
-
-    auto base = equation.output.empty()
-                    ? sq::ResultExpr(sq::Variable(L"E"), equation.expr->clone())
-                    : sq::ResultExpr(tensor(L"F", equation.output),
-                                     equation.expr->clone());
-    if (equation.optimize)
-      sq::optimize(base,
-                   {.objective_function = sq::ObjectiveFunction::DenseSpaceTime,
-                    .idx_to_extent = extent});
-
-    using Orders = std::vector<std::vector<std::size_t>>;
-    std::vector<std::pair<Orders, std::vector<PlanCase>>> groups;
-    for (auto& spins : cases) {
-      Orders k_orders;
-      double sign = 1.0;
-      if (equation.cumulant_rank > 0) {
-        base.expression()->visit(
-            [&](const sq::ExprPtr& node) {
-              if (!node->is<sq::Tensor>()) return;
-              const auto& leaf = node->as<sq::Tensor>();
-              if (leaf.label() != L"K") return;
-              const std::size_t rank = leaf.bra_rank();
-              std::vector<int> element_spins;
-              element_spins.reserve(2 * rank);
-              std::size_t beta = 0;
-              for (const auto& index : leaf.bra()) {
-                const int s = spins.at(index);
-                element_spins.push_back(s);
-                beta += static_cast<std::size_t>(s);
-              }
-              for (const auto& index : leaf.ket())
-                element_spins.push_back(spins.at(index));
-              if (spin_free && 2 * beta > rank)
-                for (int& s : element_spins) s = 1 - s;
-              const auto order = *spin_block_order(element_spins);
-              sign *= order.sign;
-              k_orders.push_back(order.axes);
-            },
-            true);
-      }
-      auto it = std::ranges::find_if(
-          groups, [&](const auto& group) { return group.first == k_orders; });
-      if (it == groups.end()) {
-        groups.push_back({std::move(k_orders), {{std::move(spins), sign}}});
-      } else {
-        it->second.push_back({std::move(spins), sign});
-      }
-    }
-    for (std::size_t g = 0; g < groups.size(); ++g) {
-      auto& [k_orders, plan_cases] = groups[g];
-      auto result = g + 1 == groups.size() ? std::move(base) : base.clone();
-      if (!k_orders.empty()) {
-        std::size_t k_idx = 0;
-        result.expression()->visit(
-            [&](sq::ExprPtr& node) {
-              if (!node->is<sq::Tensor>()) return;
-              const auto& leaf = node->as<sq::Tensor>();
-              if (leaf.label() != L"K") return;
-              const auto& order = k_orders[k_idx++];
-              Indices element(leaf.bra().begin(), leaf.bra().end());
-              element.insert(element.end(), leaf.ket().begin(),
-                             leaf.ket().end());
-              Indices canonical;
-              canonical.reserve(order.size());
-              for (const std::size_t axis : order)
-                canonical.push_back(element[axis]);
-              node = sq::ex<sq::Tensor>(tensor(L"K", canonical));
-            },
-            true);
-      }
-      auto tree = sq::binarize<sq::EvalExprBTAS>(result);
-      plans.push_back(
-          {std::move(tree), equation.output, std::move(plan_cases)});
-    }
-  }
-  return plans;
-}
-
-// Operand sources. They own the cumulants, which only operands read.
-struct Inputs {
-  const std::array<std::size_t, 3>& extents;
-  const Roles& roles;
-  const std::array<Roles, 2>& spin_roles;
-  const Channels& channels;
-  const OneBody& singles;
-  const std::array<Eigen::MatrixXd, 2>& gamma;
-  SpinBlocks lambda2, lambda3;
-  bool spin_free;
-};
-
-// Label, orbital roles and spins of a plan leaf.
-using OperandKey = std::tuple<wchar_t, std::string, std::vector<int>>;
-using Operands = std::map<OperandKey, sq::ResultPtr>;
-
-void canonicalize_spins(std::vector<int>& spins, bool spin_free) {
-  if (spin_free && !spins.empty() && spins[0] == 1)
-    for (int& spin : spins) spin = 1 - spin;
-}
-
-OperandKey operand_key(const sq::Tensor& tensor, const SpinCase& spins,
-                       bool spin_free) {
-  OperandKey key{tensor.label()[0], {}, {}};
-  for (const auto& index : tensor.const_braket_indices()) {
-    std::get<1>(key).push_back(role(index));
-    std::get<2>(key).push_back(spins.at(index));
-  }
-  canonicalize_spins(std::get<2>(key), spin_free);
-  return key;
-}
-
-sq::ResultPtr build_simple_operand(const OperandKey& key, Inputs& in) {
-  const auto& [label, block, spins] = key;
-  std::vector<std::size_t> shape;
-  for (const char r : block) shape.push_back(in.extents[role_position(r)]);
-  const std::size_t m = in.extents[1];
-  if (label == L'K') {
-    const std::size_t rank = block.size() / 2;
-    const std::size_t beta = static_cast<std::size_t>(
-        std::count(spins.begin(), spins.begin() + rank, 1));
-    auto& cumulant = rank == 2 ? in.lambda2 : in.lambda3;
-    // Real CI cumulants are symmetric under swapping creators and annihilators.
-    return sq::eval_result<sq::ResultTensorBTAS<Tensor>>(
-        Tensor(btas::Range(shape), std::move(cumulant[beta])));
-  }
-  Tensor values{btas::Range(shape)};
-  const std::span<double> data{values.data(), values.size()};
-  if (label == L'H' || label == L'T') {
-    const auto& row_axis = in.spin_roles[spins[0]][role_position(block[0])];
-    const auto& col_axis = in.spin_roles[spins[1]][role_position(block[1])];
-    const auto& matrix =
-        label == L'T' ? in.singles.cluster : in.singles.hamiltonian;
-    Eigen::Map<RowMatrix>(data.data(), row_axis.size(), col_axis.size()) =
-        matrix(row_axis, col_axis);
-  } else {
-    const auto& gamma = in.gamma[spins[0]];
-    const auto side = static_cast<Eigen::Index>(m);
-    Eigen::Map<RowMatrix> out(data.data(), side, side);
-    if (label == L'D')
-      out = gamma.transpose();
-    else
-      out = Eigen::MatrixXd::Identity(side, side) - gamma.transpose();
-  }
-  return sq::eval_result<sq::ResultTensorBTAS<Tensor>>(std::move(values));
-}
-
-Operands build_operands(const std::vector<Plan>& plans, Inputs in,
-                        CouplingDiagnostics& diagnostics) {
-  std::vector<OperandKey> keys;
-  for (const auto& plan : plans)
-    for (const auto& item : plan.cases)
-      plan.tree.visit([&](const auto& node) {
-        if (node.leaf() && node->is_tensor())
-          keys.push_back(
-              operand_key(node->as_tensor(), item.spins, in.spin_free));
-      });
-  std::sort(keys.begin(), keys.end());
-  keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
-
-  std::vector<OperandKey> simple_keys;
-  using ExcitationKey = std::pair<std::string, std::vector<int>>;
-  struct TwoBodyRequest {
-    std::optional<OperandKey> t_key, h_key;
-  };
-  std::map<ExcitationKey, TwoBodyRequest> two_body_map;
-  for (auto& key : keys) {
-    const auto& [label, block, spins] = key;
-    if ((label == L'H' || label == L'T') && block.size() == 4) {
-      std::string ex_roles =
-          label == L'T' ? block
-                        : std::string{block[2], block[3], block[0], block[1]};
-      std::vector<int> ex_spins =
-          label == L'T'
-              ? spins
-              : std::vector<int>{spins[2], spins[3], spins[0], spins[1]};
-      canonicalize_spins(ex_spins, in.spin_free);
-      auto& req = two_body_map[{std::move(ex_roles), std::move(ex_spins)}];
-      if (label == L'T')
-        req.t_key = std::move(key);
-      else
-        req.h_key = std::move(key);
-    } else {
-      simple_keys.push_back(std::move(key));
-    }
-  }
-
-  Operands operands;
-  for (auto& key : simple_keys) {
-    auto value = build_simple_operand(key, in);
-    operands.emplace(std::move(key), std::move(value));
-  }
-  in.lambda2.clear();
-  in.lambda3.clear();
-
-  struct TwoBodyWork {
-    std::array<const std::vector<int>*, 4> axes;
-    std::array<int, 4> spins;
-    std::optional<OperandKey> t_key, h_key;
-    Tensor t_tensor, h_tensor;
-    Eigen::Index size;
-  };
-  std::vector<TwoBodyWork> large_pairs, small_pairs;
-  [[maybe_unused]] Eigen::Index small_work = 0;
-  for (auto& [ex_key, req] : two_body_map) {
-    const auto& [ex_roles, ex_spins] = ex_key;
-    std::array<const std::vector<int>*, 4> axes;
-    std::array<int, 4> spins;
-    std::array<std::size_t, 4> shape;
-    for (std::size_t k = 0; k < 4; ++k) {
-      axes[k] = &in.roles[role_position(ex_roles[k])];
-      spins[k] = ex_spins[k];
-      shape[k] = axes[k]->size();
-    }
-    const auto size =
-        static_cast<Eigen::Index>(shape[0] * shape[1] * shape[2] * shape[3]);
-    TwoBodyWork item{
-        axes, spins, std::move(req.t_key), std::move(req.h_key), {}, {}, size};
-    if (item.t_key) item.t_tensor = Tensor{btas::Range(shape)};
-    if (item.h_key)
-      item.h_tensor =
-          Tensor{btas::Range{shape[2], shape[3], shape[0], shape[1]}};
-    if (size >= min_parallel_work) {
-      large_pairs.push_back(std::move(item));
-    } else {
-      small_work += size;
-      small_pairs.push_back(std::move(item));
-    }
-  }
-  for (auto& item : large_pairs) {
-    fill_two_body_pair(in.channels, item.axes, item.spins,
-                       item.t_key ? item.t_tensor.data() : nullptr,
-                       item.h_key ? item.h_tensor.data() : nullptr, true,
-                       diagnostics);
-  }
-  const auto small_count = static_cast<std::ptrdiff_t>(small_pairs.size());
-#pragma omp parallel if (small_work >= min_parallel_work)
-  {
-    CouplingDiagnostics local(diagnostics.floor);
-#pragma omp for schedule(dynamic, 1)
-    for (std::ptrdiff_t k = 0; k < small_count; ++k) {
-      auto& item = small_pairs[k];
-      fill_two_body_pair(in.channels, item.axes, item.spins,
-                         item.t_key ? item.t_tensor.data() : nullptr,
-                         item.h_key ? item.h_tensor.data() : nullptr, false,
-                         local);
-    }
-#pragma omp critical(dsrg_small_pair_diagnostics)
-    diagnostics.merge(local);
-  }
-  for (auto* list : {&large_pairs, &small_pairs})
-    for (auto& item : *list) {
-      if (item.t_key)
-        operands.emplace(std::move(*item.t_key),
-                         sq::eval_result<sq::ResultTensorBTAS<Tensor>>(
-                             std::move(item.t_tensor)));
-      if (item.h_key)
-        operands.emplace(std::move(*item.h_key),
-                         sq::eval_result<sq::ResultTensorBTAS<Tensor>>(
-                             std::move(item.h_tensor)));
-    }
-  return operands;
-}
-
-void merge(const Plan& plan, const PlanCase& item, const sq::ResultPtr& value,
-           double scalar_weight, Operator& out) {
-  if (plan.output.empty()) {
-    out.scalar += scalar_weight * item.sign * value->get<double>();
-    return;
-  }
-  // BTAS stores canonical axes, which need not match the requested output.
-  const auto& canon = plan.tree->canon_indices();
-  const int m = static_cast<int>(out.one[0].rows());
-  std::vector<std::size_t> axes;
-  axes.reserve(plan.output.size());
-  for (const auto& index : plan.output)
-    axes.push_back(std::find(canon.begin(), canon.end(), index) -
-                   canon.begin());
-  const double* raw = value->get<Tensor>().data();
-  if (axes.size() == 2) {
-    const int spin = item.spins.at(plan.output[0]);
-    std::array<int, 2> idx{};
-    for (idx[0] = 0; idx[0] < m; ++idx[0])
-      for (idx[1] = 0; idx[1] < m; ++idx[1])
-        out.one[spin](idx[axes[0]], idx[axes[1]]) += item.sign * (*raw++);
-    return;
-  }
-  const int s0 = item.spins.at(plan.output[0]),
-            s1 = item.spins.at(plan.output[1]),
-            s2 = item.spins.at(plan.output[2]);
-  int block = 1;
-  std::size_t a0 = axes[0], a1 = axes[1], a2 = axes[2], a3 = axes[3];
-  double weight = item.sign;
-  if (s0 == 0 && s1 == 0) {
-    block = 0;
-  } else if (s0 == 1 && s1 == 1) {
-    block = 2;
-  } else {
-    if (s0 == 1) {
-      std::swap(a0, a1);
-      weight = -weight;
-    }
-    if (s2 == 1) {
-      std::swap(a2, a3);
-      weight = -weight;
-    }
-  }
-  double* dst = out.two[block].data();
-  std::array<int, 4> idx{};
-  for (idx[0] = 0; idx[0] < m; ++idx[0])
-    for (idx[1] = 0; idx[1] < m; ++idx[1])
-      for (idx[2] = 0; idx[2] < m; ++idx[2])
-        for (idx[3] = 0; idx[3] < m; ++idx[3])
-          dst[utils::index4(idx[a0], idx[a1], idx[a2], idx[a3], m)] +=
-              weight * (*raw++);
-}
-
-void evaluate_plans(const std::vector<Plan>& plans, const Operands& operands,
-                    bool spin_free, [[maybe_unused]] bool has_three_body,
-                    [[maybe_unused]] Eigen::Index work, Operator& out) {
-  std::vector<std::pair<const Plan*, const PlanCase*>> items;
-  for (const auto& plan : plans)
-    for (const auto& item : plan.cases) items.emplace_back(&plan, &item);
-  const Eigen::Index m = out.one[0].rows();
-  const Eigen::Index m4 = std::max<Eigen::Index>(1, n4(m));
-  int threads = 1;
-#ifdef _OPENMP
-  if (work >= min_parallel_work) {
-    threads = omp_get_max_threads();
-    if (has_three_body && m > 0) {
-      const auto u = static_cast<std::size_t>(m);
-      const auto m6 =
-          static_cast<Eigen::Index>(utils::tensor_size({u, u, u, u, u, u}));
-      threads = static_cast<int>(std::clamp<Eigen::Index>(
-          three_body_thread_budget / (2 * m6), 1, threads));
-    }
-  }
-#endif
-  const std::ptrdiff_t batch_limit =
-      threads <= 1 ? 1
-                   : std::clamp<std::ptrdiff_t>(batch_element_budget / m4, 1,
-                                                max_batch_items);
-  const auto item_count = static_cast<std::ptrdiff_t>(items.size());
-  std::vector<sq::ResultPtr> values(std::min(batch_limit, item_count));
-  const double scalar_weight = spin_free ? 2.0 : 1.0;
-  const qdk::chemistry::scf::util::ScopedBlasThreads blas_thread_guard;
-  for (std::ptrdiff_t begin = 0; begin < item_count; begin += batch_limit) {
-    const auto count = std::min(batch_limit, item_count - begin);
-    std::exception_ptr failure;
-#pragma omp parallel for schedule(dynamic, 1) \
-    num_threads(threads) if (threads > 1)
-    for (std::ptrdiff_t offset = 0; offset < count; ++offset) {
-      const auto& entry = items[begin + offset];
-      const Plan* plan = entry.first;
-      const PlanCase* item = entry.second;
-      const auto leaf = [&,
-                         item](const sq::EvalNodeBTAS& node) -> sq::ResultPtr {
-        if (!node->is_tensor())
-          return sq::eval_result<sq::ResultScalar<double>>(
-              node->as_constant().value<double>());
-        return operands.at(
-            operand_key(node->as_tensor(), item->spins, spin_free));
-      };
-      try {
-        values[offset] = sq::evaluate(plan->tree, leaf);
-      } catch (...) {
-#pragma omp critical(dsrg_plan_failure)
-        if (!failure) failure = std::current_exception();
-      }
-    }
-    if (failure) std::rethrow_exception(failure);
-    for (std::ptrdiff_t offset = 0; offset < count; ++offset) {
-      merge(*items[begin + offset].first, *items[begin + offset].second,
-            values[offset], scalar_weight, out);
-      values[offset].reset();
-    }
-  }
+    return result;
+  }();
+  return cached;
 }
 
 // Active scalar, one- and two-body projections of [Htilde,T] in reference
 // normal order, over active spatial orbitals and before combining with its
 // adjoint. `extents` count the core, active and virtual orbitals; `gamma`
 // holds the alpha and beta active 1-RDMs.
-Operator projected_commutator(const std::array<std::size_t, 3>& extents,
-                              const Roles& roles,
-                              const std::array<Roles, 2>& spin_roles,
-                              const Channels& channels, const OneBody& singles,
-                              const std::array<Eigen::MatrixXd, 2>& gamma,
-                              SpinBlocks lambda2, SpinBlocks lambda3,
-                              bool spin_free,
-                              CouplingDiagnostics& diagnostics) {
-  const bool has_three_body = !lambda3.empty();
-  const auto plans = build_plans(extents,
-                                 has_three_body     ? 3
-                                 : !lambda2.empty() ? 2
-                                                    : 0,
-                                 spin_free);
-  const auto operands =
-      build_operands(plans,
-                     {extents, roles, spin_roles, channels, singles, gamma,
-                      std::move(lambda2), std::move(lambda3), spin_free},
-                     diagnostics);
-  Eigen::Index operand_work = 0;
-  for (const auto& [key, operand] : operands)
-    operand_work += static_cast<Eigen::Index>(operand->get<Tensor>().size());
+Operator projected_commutator(
+    const std::array<std::size_t, 3>& extents, const Roles& roles,
+    const std::array<Roles, 2>& spin_roles, const Channels& channels,
+    const OneBody& singles, const std::array<Eigen::MatrixXd, 2>& gamma,
+    std::optional<data::SymmetryBlockedTensor<4>> lambda2, bool spin_free,
+    CouplingDiagnostics& diagnostics) {
+  auto mr_scope = sq::set_scoped_default_context(mr_context());
+  const sequant_evaluation::SpaceExtents space_extents{
+      {L"i", {extents[0], extents[0]}},
+      {L"u", {extents[1], extents[1]}},
+      {L"a", {extents[2], extents[2]}}};
   const auto m = static_cast<Eigen::Index>(extents[1]);
-  const Eigen::Index m4 = n4(m);
-  Operator out{
-      0, {Eigen::MatrixXd::Zero(m, m), Eigen::MatrixXd::Zero(m, m)}, {}};
-  out.two[1] = Eigen::VectorXd::Zero(m4);
-  if (!spin_free) {
-    out.two[0] = Eigen::VectorXd::Zero(m4);
-    out.two[2] = Eigen::VectorXd::Zero(m4);
+  const auto a = data::axes::alpha(), b = data::axes::beta();
+
+  const auto provide_leaves =
+      [&](std::span<const sequant_evaluation::LeafBlock> blocks,
+          const sequant_evaluation::LeafAllocator& allocate) {
+        using ExcitationKey =
+            std::pair<std::array<wchar_t, 4>, std::array<int, 4>>;
+        struct TwoBodyRequest {
+          std::optional<std::size_t> t_index, h_index;
+        };
+        std::map<ExcitationKey, TwoBodyRequest> two_body_map;
+
+        for (std::size_t idx = 0; idx < blocks.size(); ++idx) {
+          const auto& blk = blocks[idx];
+          const wchar_t label = blk.label[0];
+          if ((label == L'H' || label == L'T') && blk.spaces.size() == 4) {
+            std::array<wchar_t, 4> ex_roles;
+            std::array<int, 4> ex_spins;
+            for (std::size_t k = 0; k < 4; ++k) {
+              const std::size_t src = label == L'T' ? k : (k + 2) % 4;
+              ex_roles[k] = blk.spaces[src][0];
+              ex_spins[k] = blk.spins[src];
+            }
+            if (spin_free && ex_spins[0] == 1)
+              for (int& s : ex_spins) s = 1 - s;
+            auto& req = two_body_map[{ex_roles, ex_spins}];
+            (label == L'T' ? req.t_index : req.h_index) = idx;
+            continue;
+          }
+          auto data = allocate(idx);
+          if (label == L'K') {
+            const std::size_t beta = static_cast<std::size_t>(
+                std::count(blk.spins.begin(), blk.spins.begin() + 2, 1));
+            const Eigen::VectorXd& src =
+                beta == 0   ? lambda2->block({a, a, a, a})
+                : beta == 1 ? lambda2->block({a, a, b, b})
+                            : lambda2->block({b, b, b, b});
+            // Transpose from QDK chemist (p, r, q, s) to creator-first
+            // (p, q, r, s).
+            for (std::size_t p = 0; p < extents[1]; ++p)
+              for (std::size_t q = 0; q < extents[1]; ++q)
+                for (std::size_t r = 0; r < extents[1]; ++r)
+                  for (std::size_t s = 0; s < extents[1]; ++s)
+                    data[utils::index4(p, q, r, s, extents[1])] =
+                        src(static_cast<Eigen::Index>(
+                            utils::index4(p, r, q, s, extents[1])));
+          } else if (label == L'H' || label == L'T') {
+            const auto& row_axis =
+                spin_roles[blk.spins[0]][role_position(blk.spaces[0][0])];
+            const auto& col_axis =
+                spin_roles[blk.spins[1]][role_position(blk.spaces[1][0])];
+            const auto& matrix =
+                label == L'T' ? singles.cluster : singles.hamiltonian;
+            Eigen::Map<RowMatrix>(data.data(), row_axis.size(),
+                                  col_axis.size()) = matrix(row_axis, col_axis);
+          } else {
+            const auto& g = gamma[blk.spins[0]];
+            Eigen::Map<RowMatrix> out(data.data(), m, m);
+            if (label == L'D')
+              out = g.transpose();
+            else
+              out = Eigen::MatrixXd::Identity(m, m) - g.transpose();
+          }
+        }
+        lambda2.reset();
+
+        for (const auto& [ex_key, req] : two_body_map) {
+          const auto& [ex_roles, ex_spins] = ex_key;
+          std::array<const std::vector<int>*, 4> axes;
+          for (std::size_t k = 0; k < 4; ++k)
+            axes[k] = &roles[role_position(ex_roles[k])];
+          double* t_ptr = req.t_index ? allocate(*req.t_index).data() : nullptr;
+          double* h_ptr = req.h_index ? allocate(*req.h_index).data() : nullptr;
+          fill_two_body_pair(channels, axes, ex_spins, t_ptr, h_ptr,
+                             diagnostics);
+        }
+      };
+
+  return sequant_evaluation::evaluate(commutator_expressions()[lambda2 ? 1 : 0],
+                                      space_extents, L"u", spin_free,
+                                      provide_leaves);
+}
+
+bool has_nonzero_cumulant(const data::SymmetryBlockedTensor<4>& cumulant,
+                          bool spin_free) {
+  const auto a = data::axes::alpha(), b = data::axes::beta();
+  if (cumulant.block({a, a, a, a}).cwiseAbs().maxCoeff() > 0.0 ||
+      cumulant.block({a, a, b, b}).cwiseAbs().maxCoeff() > 0.0) {
+    return true;
   }
-  evaluate_plans(
-      plans, operands, spin_free, has_three_body,
-      std::max(n4(extents[0] + extents[1] + extents[2]), operand_work), out);
-  return out;
+  return !spin_free && cumulant.block({b, b, b, b}).cwiseAbs().maxCoeff() > 0.0;
 }
 }  // namespace
 
@@ -1340,38 +893,50 @@ void Diagnostics::merge(const Diagnostics& other) {
   max_amplitude = std::max(max_amplitude, other.max_amplitude);
 }
 
-DownfoldResult downfold(const std::array<Eigen::MatrixXd, 2>& one_body,
-                        const utils::TwoBodyBlocks& two_body,
-                        double core_energy,
-                        std::optional<reference_rdms::ReferenceRdms> reference,
-                        const Roles& roles, double flow, bool spin_free) {
-  const int norb = static_cast<int>(one_body[0].rows());
+DownfoldResult downfold(
+    const data::SymmetryBlockedTensor<2>& one_body,
+    const data::SymmetryBlockedTensor<4>& two_body, double core_energy,
+    const std::optional<std::pair<data::SymmetryBlockedTensor<2>,
+                                  data::SymmetryBlockedTensor<4>>>& rdms,
+    const Roles& roles, double flow, bool spin_free) {
+  const auto a = data::axes::alpha(), b = data::axes::beta();
+  const int norb = static_cast<int>(one_body.block({a, a}).rows());
   const auto spin = spin_orbitals(roles, norb);
-  const Eigen::MatrixXd core_density =
-      Eigen::MatrixXd::Identity(roles[0].size(), roles[0].size());
+  const auto two_body_raw = two_body_views(two_body);
+  Eigen::MatrixXd core_density_mat = Eigen::MatrixXd::Zero(norb, norb);
+  for (const int core : roles[0]) core_density_mat(core, core) = 1.0;
+  const auto core_density = data::make_spin_diagonal_rank2_sbt(
+      core_density_mat, core_density_mat, /*restricted=*/true);
   const auto core_fock =
-      generalized_fock_matrices(one_body, two_body, roles[0],
-                                {core_density, core_density}, norb, spin_free);
-  auto result = bare_operator(one_body, core_fock, two_body, core_energy, roles,
-                              spin_free);
-  if (!reference) return {std::move(result), {}};
+      utils::generalized_fock_matrix(one_body, two_body, core_density);
+  auto result = bare_operator(one_body, core_fock, two_body_raw, core_energy,
+                              roles, spin_free);
+  if (!rdms) return {std::move(result), {}};
+  const auto& [one_rdm, two_rdm] = *rdms;
 
+  std::optional<data::SymmetryBlockedTensor<4>> two_cumulant;
+  auto computed_cumulant = utils::two_body_cumulant(one_rdm, two_rdm);
+  if (has_nonzero_cumulant(computed_cumulant, spin_free)) {
+    two_cumulant = std::move(computed_cumulant);
+  }
   auto basis =
-      semicanonicalize(core_fock, two_body, *reference, roles, flow, spin_free);
+      semicanonicalize(core_fock, two_body, two_body_raw, one_rdm,
+                       std::move(two_cumulant), roles, flow, spin_free);
   Eigen::VectorXd energies(2 * norb);
   energies << basis.fock[0].diagonal(), basis.fock[1].diagonal();
-  const double energy_scale = energies.cwiseAbs().maxCoeff();
-  CouplingDiagnostics diagnostics(roundoff *
-                                  (energy_scale > 0.0 ? energy_scale : 1.0));
+  CouplingDiagnostics diagnostics(
+      roundoff * std::max({energies.cwiseAbs().maxCoeff(),
+                           one_body.block({a, a}).cwiseAbs().maxCoeff(),
+                           one_body.block({b, b}).cwiseAbs().maxCoeff()}));
   const Channels channels{basis.integrals, std::move(energies), norb, flow};
   const auto singles = one_body_operators(channels, basis.fock, basis.gamma,
                                           roles, spin, spin_free, diagnostics);
-  auto delta = projected_commutator(
-      {roles[0].size(), roles[1].size(), roles[2].size()}, roles, spin,
-      channels, singles, basis.gamma, std::move(basis.lambda2),
-      std::move(basis.lambda3), spin_free, diagnostics);
+  auto delta =
+      projected_commutator({roles[0].size(), roles[1].size(), roles[2].size()},
+                           roles, spin, channels, singles, basis.gamma,
+                           std::move(basis.lambda2), spin_free, diagnostics);
   add_projection(std::move(delta), basis.active_rotation, basis.active_rotated,
-                 spin_free, *reference, result);
+                 spin_free, one_rdm, two_rdm, result);
   return {std::move(result), diagnostics};
 }
 }  // namespace qdk::chemistry::algorithms::microsoft::dsrg_pt2::detail

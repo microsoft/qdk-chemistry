@@ -81,7 +81,10 @@ print(f"DSRG-PT2 CASCI Energy: {dsrg_energy:.10f} Hartree")
 
 # Correlated CAS(4,4) reference (DSRG-MRPT2)
 bare_cas = create("hamiltonian_constructor").run(cas_selection.get_orbitals())
-_, cas_reference = mc_calculator.run(bare_cas, 2, 2)
+cas_calculator = create(
+    "multi_configuration_calculator", calculate_one_rdm=True, calculate_two_rdm=True
+)
+_, cas_reference = cas_calculator.run(bare_cas, 2, 2)
 mr_hamiltonian = dsrg.run(cas_reference, hamiltonian, p_indices)
 mr_energy, _ = mc_calculator.run(mr_hamiltonian, 2, 2)
 print(f"DSRG-MRPT2 partially relaxed energy: {mr_energy:.10f} Hartree")

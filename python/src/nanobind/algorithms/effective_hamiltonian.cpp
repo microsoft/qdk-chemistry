@@ -211,21 +211,20 @@ DSRG-MRPT2 downfold of the window's core and virtual orbitals onto the target
 space ``P`` (``p_indices``).
 
 Emits the second-order driven similarity renormalization group (DSRG)
-Hamiltonian for a CI reference, truncated to two-body terms in reference
-normal order and returned in bare normal order over ``p_indices``. The
-reference must be a real determinant expansion whose correlated and singly
-occupied orbitals lie in ``p_indices``; reference core and virtual orbitals
-inside ``p_indices`` are embedded, and reference active orbitals that are
-doubly occupied or empty in every nonzero determinant outside ``p_indices``
-are folded as core or virtual. The ``flow_parameter`` setting is the
-Gaussian-source flow ``s`` in inverse squared energy units, :math:`E_h^{-2}`
-for molecules (default ``0.5``; ``0`` returns the bare operator over
-``p_indices``). Setting ``include_three_body_cumulant`` to ``False`` (default
-``True``) neglects the 3-RDM and three-body cumulant. Restricted input gives a
-restricted result, built from reference densities averaged over spin rotations; unrestricted input gives an
-unrestricted result. The restricted and same-spin two-body blocks are 4-fold
-(not 8-fold) symmetric, and the unrestricted mixed-spin block is 2-fold
-Hermitian. The factory name is ``"qdk_dsrg_pt2"``.
+effective Hamiltonian for a reference wavefunction providing active 1- and
+2-RDMs, truncated to two-body terms in reference normal order (neglecting the
+three-body cumulant) and returned in bare normal order over ``p_indices``.
+Every correlated or singly occupied orbital of the reference must lie in
+``p_indices``; reference core and virtual orbitals inside ``p_indices`` are
+embedded, and reference active orbitals that are doubly occupied or empty
+outside ``p_indices`` are folded as core or virtual. The ``flow_parameter``
+setting is the Gaussian-source flow ``s`` in inverse squared energy units,
+:math:`E_h^{-2}` for molecules (default ``0.5``; ``0`` returns the bare
+operator over ``p_indices``). Restricted input gives a restricted result,
+built from reference densities averaged over spin rotations; unrestricted
+input gives an unrestricted result. The restricted and same-spin two-body
+blocks are 4-fold (not 8-fold) symmetric, and the unrestricted mixed-spin
+block is 2-fold Hermitian. The factory name is ``"qdk_dsrg_pt2"``.
 
 Typical usage:
 

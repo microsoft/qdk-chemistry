@@ -4,68 +4,49 @@
 
 #pragma once
 
-#include <Eigen/Core>
-#include <algorithm>
-#include <array>
-#include <functional>
-#include <span>
+#include <cstddef>
+#include <qdk/chemistry/data/symmetry/symmetry_blocked_tensor.hpp>
 #include <vector>
 
 namespace qdk::chemistry::utils {
 
-using RowMatrix =
-    Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+/// Builds the generalized MO Fock matrix from one-body integrals, chemist
+/// two-body integrals (pq|rs), and a per-spin 1-RDM:
+///   F^s_pq = h^s_pq + sum_{t,rs} D^t_rs (pq|rs)^st
+///                   - sum_{rs}   D^s_rs (pr|sq)^ss.
+/// Each returned spin block is symmetrized. Preserves restricted spin aliasing
+/// when all three inputs are spin-restricted.
+data::SymmetryBlockedTensor<2> generalized_fock_matrix(
+    const data::SymmetryBlockedTensor<2>& one_body,
+    const data::SymmetryBlockedTensor<4>& two_body,
+    const data::SymmetryBlockedTensor<2>& one_rdm);
 
-/// Chemist aaaa, aabb and bbbb two-body blocks (pq|rs), stored flat in C
-/// order (index = ((p*norb + q)*norb + r)*norb + s), which may alias.
-using TwoBodyBlocks =
-    std::array<std::reference_wrapper<const Eigen::VectorXd>, 3>;
+/// Builds the block-diagonal orthogonal matrix U that diagonalizes each
+/// orbital block of a symmetric Fock matrix (for each spin sector). Blocks
+/// contain disjoint orbital indices; blocks whose maximum off-diagonal
+/// magnitude does not exceed `tolerance` are left as identity. Preserves
+/// restricted spin aliasing when `fock` is spin-restricted.
+data::SymmetryBlockedTensor<2> semicanonical_rotation(
+    const data::SymmetryBlockedTensor<2>& fock,
+    const std::vector<std::vector<std::size_t>>& blocks,
+    double tolerance = 0.0);
 
-/// Adds the Coulomb and exchange contributions of per-spin 1-RDMs `density`
-/// supported on `orbitals` to `base`:
-/// F^s_pq = base^s_pq + sum_t sum_{ab} D^t_ab (pq|u_a u_b)^st
-///                    - sum_{ab} D^s_ab (p u_a|u_b q)^ss.
-/// `spin_free` input has identical integral spin blocks and equal alpha and
-/// beta densities; only the alpha block is computed and copied to both returned
-/// matrices.
-std::array<Eigen::MatrixXd, 2> generalized_fock_matrices(
-    std::array<Eigen::MatrixXd, 2> base, const TwoBodyBlocks& two_body,
-    const std::vector<int>& orbitals,
-    const std::array<Eigen::MatrixXd, 2>& density, int norb, bool spin_free);
+/// Transforms a rank-2 spin-blocked MO tensor (one-body integrals, Fock
+/// matrix, or 1-RDM) by a rank-2 spin-blocked transformation matrix U
+/// (norb_old x norb_new): M'^s = U^s^T M^s U^s for each spin sector s.
+/// Preserves restricted spin aliasing when both inputs are spin-restricted.
+data::SymmetryBlockedTensor<2> transform_one_body(
+    const data::SymmetryBlockedTensor<2>& one_body,
+    const data::SymmetryBlockedTensor<2>& rotation);
 
-struct SemicanonicalRotation {
-  Eigen::MatrixXd matrix;
-  std::vector<bool> block_rotated;
-
-  bool rotated() const {
-    return std::ranges::find(block_rotated, true) != block_rotated.end();
-  }
-};
-
-/// Block-diagonal orthogonal rotation that diagonalizes each block of the
-/// symmetric Fock matrix. Blocks contain spatial-orbital indices and must be
-/// disjoint. Blocks whose off-diagonal elements do not exceed `tolerance` in
-/// magnitude are left unchanged.
-SemicanonicalRotation semicanonical_rotation(
-    const Eigen::MatrixXd& fock, const std::vector<std::vector<int>>& blocks,
-    double tolerance);
-
-/// Applies each square matrix in `rotations` to the leading axis of a
-/// row-major tensor of `size` elements, moving that axis to the end on each
-/// pass: T'_{i_0...i_{k-1}} = sum U^(0)_{a_0 i_0} ... T_{a_0...a_{k-1}}.
-/// `input` and `output` may alias.
-void rotate_axes(const double* input, double* output, Eigen::Index size,
-                 std::span<const Eigen::MatrixXd* const> rotations);
-
-/// Transform h' = U^T h U for new orbitals C' = C U.
-Eigen::MatrixXd rotate_one_body(const Eigen::MatrixXd& one_body,
-                                const Eigen::MatrixXd& rotation);
-
-/// Transform chemist integrals (pq|rs)' = U_ap U_bq V_cr V_ds (ab|cd), where
-/// U = `first_pair` and V = `second_pair`; they differ for an aabb block when
-/// alpha and beta orbitals differ.
-Eigen::VectorXd rotate_two_body(const Eigen::VectorXd& two_body,
-                                const Eigen::MatrixXd& first_pair,
-                                const Eigen::MatrixXd& second_pair, int norb);
+/// Transforms a rank-4 spin-blocked MO tensor in chemist order (pq|rs) by a
+/// rank-2 spin-blocked transformation matrix U (norb_old x norb_new):
+///   (pq|rs)'^{st} = sum_{abcd} U^s_ap U^s_bq U^t_cr U^t_ds (ab|cd)^{st}.
+/// Handles restricted (single-channel and two-channel) and unrestricted
+/// (aaaa, aabb, bbbb) tensors. Preserves restricted spin aliasing when both
+/// inputs are spin-restricted.
+data::SymmetryBlockedTensor<4> transform_two_body(
+    const data::SymmetryBlockedTensor<4>& two_body,
+    const data::SymmetryBlockedTensor<2>& rotation);
 
 }  // namespace qdk::chemistry::utils
