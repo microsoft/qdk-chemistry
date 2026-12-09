@@ -466,6 +466,15 @@ def pyscf_mol_to_qdk_basis(
     return BasisSet(basis_name, shells, ecp_shells, structure, AOType.Spherical)
 
 
+def _electron_count(occupations: np.ndarray, spin: str) -> int:
+    """Return the number of electrons in one spin channel, tolerating tiny rounding errors in the occupations."""
+    total = float(np.sum(occupations, dtype=np.float64))
+    count = round(total)
+    if not math.isclose(total, count, abs_tol=1e-12):
+        raise ValueError(f"{spin} occupations must sum to an integer number of electrons; got {total!r}.")
+    return count
+
+
 def orbitals_to_scf(
     orbitals: Orbitals,
     occ_alpha: np.ndarray,
@@ -513,14 +522,8 @@ def orbitals_to_scf(
     if isinstance(scf_type, str):
         scf_type = SCFType(scf_type.lower())
 
-    # Fractional occupations sum to an integer only up to round-off; sum in float64 to avoid float32 error.
-    occupation_sums = (float(np.sum(occ_alpha, dtype=np.float64)), float(np.sum(occ_beta, dtype=np.float64)))
-    if not all(math.isclose(total, round(total), abs_tol=1e-12) for total in occupation_sums):
-        raise ValueError(
-            "Occupations must sum to an integer number of electrons per spin; "
-            f"got alpha={occupation_sums[0]!r}, beta={occupation_sums[1]!r}."
-        )
-    n_alpha, n_beta = (round(total) for total in occupation_sums)
+    n_alpha = _electron_count(occ_alpha, "Alpha")
+    n_beta = _electron_count(occ_beta, "Beta")
     n_electrons = n_alpha + n_beta
     multiplicity = abs(n_alpha - n_beta) + 1
 
