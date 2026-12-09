@@ -5,15 +5,18 @@ r"""Classical QSVT phase synthesis in the projector convention :math:`D(\phi)=\e
 # Licensed under the MIT License. See LICENSE.txt in the project root for license information.
 # --------------------------------------------------------------------------------------------
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import ClassVar
 
 import numpy as np
 import scipy
 from numpy.polynomial import chebyshev
-from numpy.typing import ArrayLike, NDArray
+from numpy.typing import NDArray
 from scipy.fft import dct
 from scipy.optimize import root
+
+from qdk_chemistry.data.unitary_representation.containers.qsvt import QSVTContainer
 
 __all__ = ["QSVTPhasePlan", "synthesize_qsvt_phases"]
 
@@ -22,12 +25,13 @@ __all__ = ["QSVTPhasePlan", "synthesize_qsvt_phases"]
 class QSVTPhasePlan:
     """Immutable synthesis result for the real, coherently extractable QSVT response.
 
+    The convention identifier specifies angle order, sign and response component.
+
     Attributes:
         phases: Projector angles in radians, first applied to last applied.
         chebyshev_coefficients: Original input coefficients, in ascending order including any trailing zeros.
         residual: Numerically reconstructed Chebyshev coefficient one-norm of the response minus the target.
         solver: Synthesis method and, for numerical solves, the SciPy version.
-        convention: Identifier for the angle order, sign and response component.
 
     """
 
@@ -35,7 +39,7 @@ class QSVTPhasePlan:
     chebyshev_coefficients: tuple[float, ...]
     residual: float
     solver: str
-    convention: ClassVar[str] = "qdk_projector_real_v1"
+    convention: ClassVar[str] = QSVTContainer.convention
 
     @property
     def parity(self) -> int:
@@ -82,7 +86,9 @@ def _symmetric_phases(coefficients: NDArray[np.float64], tolerance: float) -> ND
     return offsets + solution.x[paired_indices]
 
 
-def synthesize_qsvt_phases(chebyshev_coefficients: ArrayLike, *, tolerance: float = 1e-8) -> QSVTPhasePlan:
+def synthesize_qsvt_phases(
+    chebyshev_coefficients: Sequence[float] | np.ndarray, *, tolerance: float = 1e-8
+) -> QSVTPhasePlan:
     r"""Synthesize projector phases for a real, definite-parity polynomial bounded by one on [-1, 1].
 
     For effective degree d, apply the d+1 phases in returned order, starting with a phase and

@@ -46,6 +46,7 @@ _BASE_PROFILE_FILES = (
     "UnaryIteration.qs",
     "Select.qs",
     "PrepSelPrep.qs",
+    "QSVT.qs",
     "AmplitudeAmplification.qs",
 )
 

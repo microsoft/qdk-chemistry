@@ -16,6 +16,7 @@ from .containers.base import UnitaryContainer
 from .containers.block_encoding import LCUContainer
 from .containers.hubbard_plaquette import HubbardPlaquetteContainer
 from .containers.pauli_product_formula import PauliProductFormulaContainer
+from .containers.qsvt import QSVTContainer
 from .containers.quantum_walk import LCUWalkContainer
 from .containers.sossa import SOSSABlockEncodingContainer
 
@@ -137,6 +138,8 @@ class UnitaryRepresentation(DataClass):
             container = LCUContainer.from_json(json_data)
         elif container_type == "lcu_walk":
             container = LCUWalkContainer.from_json(json_data)
+        elif container_type == "qsvt":
+            container = QSVTContainer.from_json(json_data)
         elif container_type == "sossa_block_encoding":
             container = SOSSABlockEncodingContainer.from_json(json_data)
         elif container_type == "hubbard_plaquette":
@@ -166,6 +169,8 @@ class UnitaryRepresentation(DataClass):
             container = LCUContainer.from_hdf5(group)
         elif container_type == "lcu_walk":
             container = LCUWalkContainer.from_hdf5(group)
+        elif container_type == "qsvt":
+            container = QSVTContainer.from_hdf5(group)
         elif container_type == "sossa_block_encoding":
             container = SOSSABlockEncodingContainer.from_hdf5(group)
         elif container_type == "hubbard_plaquette":

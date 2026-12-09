@@ -15,6 +15,7 @@ Supported formats and conversions:
 # --------------------------------------------------------------------------------------------
 from collections.abc import Callable
 from dataclasses import dataclass
+from numbers import Integral
 from typing import Any
 
 import h5py
@@ -58,17 +59,35 @@ class CircuitMetadata:
     num_phase_gradient_ancillas: int = 0
     """The phase gradient ancillas that should be initialized once and reused in multiple subroutines."""
 
+    success_zero_qubits: tuple[int, ...] = ()
+    """Logical register indices that must all be zero for success; empty means no herald is declared."""
+
     def __post_init__(self) -> None:
         """Reject invalid metadata.
 
         Raises:
-            ValueError: If ``num_phase_gradient_ancillas`` is negative.
+            ValueError: If the gradient width is negative or success indices are not distinct nonnegative integers.
 
         """
         if self.num_phase_gradient_ancillas < 0:
             raise ValueError(
                 f"num_phase_gradient_ancillas must be non-negative. Got {self.num_phase_gradient_ancillas}."
             )
+        indices = tuple(self.success_zero_qubits)
+        if any(isinstance(index, bool) or not isinstance(index, Integral) or index < 0 for index in indices):
+            raise ValueError("success_zero_qubits must contain nonnegative integer indices.")
+        if len(set(indices)) != len(indices):
+            raise ValueError("success_zero_qubits must contain distinct indices.")
+        object.__setattr__(self, "success_zero_qubits", tuple(map(int, indices)))
+
+    def _to_dict(self) -> dict[str, Any]:
+        """Serialize only declared metadata so existing circuits retain their wire representation."""
+        fields: dict[str, Any] = {}
+        if self.num_phase_gradient_ancillas:
+            fields["num_phase_gradient_ancillas"] = self.num_phase_gradient_ancillas
+        if self.success_zero_qubits:
+            fields["success_zero_qubits"] = list(self.success_zero_qubits)
+        return fields
 
 
 class Circuit(DataClass):
@@ -85,7 +104,7 @@ class Circuit(DataClass):
         return "circuit"
 
     # Serialization version for this class.
-    _serialization_version = "0.1.2"
+    _serialization_version = "0.1.3"
 
     # Use keyword arguments to be future-proof
     def __init__(
@@ -148,6 +167,8 @@ class Circuit(DataClass):
                     f"num_phase_gradient_ancillas ({metadata.num_phase_gradient_ancillas}) "
                     f"cannot exceed num_qubits ({num_qubits})."
                 )
+        if metadata.success_zero_qubits and (num_qubits is None or max(metadata.success_zero_qubits) >= num_qubits):
+            raise ValueError("success_zero_qubits must index a register of declared width num_qubits.")
         self.num_qubits = num_qubits
         self.metadata = metadata
 
@@ -425,6 +446,11 @@ class Circuit(DataClass):
         # Only fed when non-zero, so circuits without a phase gradient keep their digest.
         if self.metadata.num_phase_gradient_ancillas:
             _hash_uint(h, self.metadata.num_phase_gradient_ancillas)
+        if self.metadata.success_zero_qubits:
+            _hash_str(h, "success_zero_qubits")
+            _hash_uint(h, len(self.metadata.success_zero_qubits))
+            for index in self.metadata.success_zero_qubits:
+                _hash_uint(h, index)
 
     def to_json(self) -> dict[str, Any]:
         """Convert the Circuit to a dictionary for JSON serialization.
@@ -442,8 +468,8 @@ class Circuit(DataClass):
             data["encoding"] = self.encoding
         if self.num_qubits is not None:
             data["num_qubits"] = self.num_qubits
-        if self.metadata.num_phase_gradient_ancillas:
-            data["metadata"] = {"num_phase_gradient_ancillas": self.metadata.num_phase_gradient_ancillas}
+        if metadata := self.metadata._to_dict():  # noqa: SLF001
+            data["metadata"] = metadata
         return self._add_json_version(data)
 
     def to_hdf5(self, group: h5py.Group) -> None:
@@ -462,9 +488,8 @@ class Circuit(DataClass):
             group.attrs["encoding"] = self.encoding
         if self.num_qubits is not None:
             group.attrs["num_qubits"] = self.num_qubits
-        if self.metadata.num_phase_gradient_ancillas:
-            metadata_group = group.create_group("metadata")
-            metadata_group.attrs["num_phase_gradient_ancillas"] = self.metadata.num_phase_gradient_ancillas
+        if metadata := self.metadata._to_dict():  # noqa: SLF001
+            group.create_group("metadata").attrs.update(metadata)
 
     @classmethod
     def from_json(cls, json_data: dict[str, Any]) -> "Circuit":
@@ -509,11 +534,14 @@ class Circuit(DataClass):
         if encoding is not None and isinstance(encoding, bytes):
             encoding = encoding.decode("utf-8")
         num_qubits = group.attrs.get("num_qubits")
-        num_gradient = group["metadata"].attrs.get("num_phase_gradient_ancillas", 0) if "metadata" in group else 0
+        metadata = group["metadata"].attrs if "metadata" in group else {}
         return cls(
             qasm=group.attrs.get("qasm"),
             qir=group.attrs.get("qir"),
             encoding=encoding,
             num_qubits=None if num_qubits is None else int(num_qubits),
-            metadata=CircuitMetadata(num_phase_gradient_ancillas=int(num_gradient)),
+            metadata=CircuitMetadata(
+                num_phase_gradient_ancillas=int(metadata.get("num_phase_gradient_ancillas", 0)),
+                success_zero_qubits=tuple(metadata.get("success_zero_qubits", ())),
+            ),
         )

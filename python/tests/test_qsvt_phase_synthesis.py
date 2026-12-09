@@ -5,6 +5,8 @@
 # Licensed under the MIT License. See LICENSE.txt in the project root for license information.
 # --------------------------------------------------------------------------------------------
 
+from collections.abc import Callable
+
 import numpy as np
 import pytest
 from numpy.polynomial import chebyshev
@@ -34,6 +36,24 @@ def test_synthesized_response(coefficients: tuple[float, ...]) -> None:
     grid = np.linspace(-1, 1, 41)
     actual = [_projected_response(plan.phases, signal) for signal in grid]
     np.testing.assert_allclose(actual, chebyshev.chebval(grid, coefficients), atol=1e-9, rtol=0)
+
+
+@pytest.mark.parametrize(
+    ("target", "degree"),
+    [(lambda x: np.tanh(20 * x), 101), (lambda x: np.exp(-((30 * x) ** 2)), 100)],
+    ids=["odd-step", "even-window"],
+)
+def test_filter_degree_response(target: Callable[[np.ndarray], np.ndarray], degree: int) -> None:
+    """Energy filters need degrees far above the hand-checked cases, where a stalled solver would first show."""
+    nodes = chebyshev.chebpts1(degree + 1)
+    coefficients = chebyshev.chebfit(nodes, target(nodes), degree)
+    coefficients[1 - degree % 2 :: 2] = 0.0
+    grid = np.cos(np.linspace(0.0, np.pi, 2001))
+    coefficients *= 0.9 / np.abs(chebyshev.chebval(grid, coefficients)).max()
+    plan = synthesize_qsvt_phases(coefficients, tolerance=1e-9)
+    assert len(plan.phases) == degree + 1
+    actual = [_projected_response(plan.phases, signal) for signal in grid[::50]]
+    np.testing.assert_allclose(actual, chebyshev.chebval(grid[::50], coefficients), atol=1e-9, rtol=0)
 
 
 @pytest.mark.parametrize(("coefficients", "message"), [([0.1, 0.2], "parity"), ([0.0, 1.0, 0.0, -1.0], "bounded")])
