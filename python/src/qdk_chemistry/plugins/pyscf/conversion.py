@@ -513,9 +513,9 @@ def orbitals_to_scf(
     if isinstance(scf_type, str):
         scf_type = SCFType(scf_type.lower())
 
-    # Fractional (e.g. natural-orbital) occupations sum to an integer only up to round-off.
-    occupation_sums = (float(np.sum(occ_alpha)), float(np.sum(occ_beta)))
-    if not all(math.isclose(total, round(total)) for total in occupation_sums):
+    # Fractional occupations sum to an integer only up to round-off; sum in float64 to avoid float32 error.
+    occupation_sums = (float(np.sum(occ_alpha, dtype=np.float64)), float(np.sum(occ_beta, dtype=np.float64)))
+    if not all(math.isclose(total, round(total), abs_tol=1e-12) for total in occupation_sums):
         raise ValueError(
             "Occupations must sum to an integer number of electrons per spin; "
             f"got alpha={occupation_sums[0]!r}, beta={occupation_sums[1]!r}."
