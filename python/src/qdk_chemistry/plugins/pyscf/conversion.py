@@ -482,8 +482,8 @@ def orbitals_to_scf(
 
             Includes basis set, coefficients, occupations, and energies.
 
-        occ_alpha: Occupation numbers for alpha (spin-up) electrons.
-        occ_beta: Occupation numbers for beta (spin-down) electrons.
+        occ_alpha: Occupation numbers for alpha (spin-up) electrons; may be fractional but must sum to an integer.
+        occ_beta: Occupation numbers for beta (spin-down) electrons; may be fractional but must sum to an integer.
         scf_type: Type of SCF calculation to create. Can be:
             * ``"auto"`` or ``SCFType.AUTO`` (default): Automatically detect based on ``orbitals.is_restricted()``
             * ``"restricted"`` or ``SCFType.RESTRICTED``: Force restricted calculation (RHF or ROHF)
@@ -500,6 +500,9 @@ def orbitals_to_scf(
             * ROHF: for restricted open-shell calculations
             * UHF: for unrestricted calculations
 
+    Raises:
+        ValueError: If the alpha or beta occupations do not sum to an integer number of electrons.
+
     Note:
         The function automatically determines the appropriate SCF method based on whether
         the orbitals are restricted/unrestricted and closed-shell/open-shell.
@@ -509,9 +512,14 @@ def orbitals_to_scf(
     if isinstance(scf_type, str):
         scf_type = SCFType(scf_type.lower())
 
-    # n_electrons and multiplicity from occupations
-    n_alpha = int(np.sum(occ_alpha))
-    n_beta = int(np.sum(occ_beta))
+    # Fractional (e.g. natural-orbital) occupations sum to an integer only up to round-off.
+    occupation_sums = (float(np.sum(occ_alpha)), float(np.sum(occ_beta)))
+    n_alpha, n_beta = (round(total) for total in occupation_sums)
+    if any(abs(total - count) > 1e-6 for total, count in zip(occupation_sums, (n_alpha, n_beta), strict=True)):
+        raise ValueError(
+            "Occupations must sum to an integer number of electrons per spin; "
+            f"got alpha={occupation_sums[0]!r}, beta={occupation_sums[1]!r}."
+        )
     n_electrons = n_alpha + n_beta
     multiplicity = abs(n_alpha - n_beta) + 1
 

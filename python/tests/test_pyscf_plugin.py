@@ -2448,6 +2448,25 @@ class TestPyscfPlugin:
         assert scf_ecp.mol.multiplicity == 2
         assert scf_ecp.mol.nelectron == 19
 
+    def test_orbitals_to_scf_rounds_fractional_occupation_sums(self):
+        """Count electrons by rounding fractional occupation sums, not truncating them."""
+        scf_solver = algorithms.create("scf_solver", "pyscf")
+        _, wavefunction = scf_solver.run(create_water_structure(), 0, 1, "sto-3g")
+        orbitals = wavefunction.get_orbitals()
+
+        # Natural-orbital-like occupations of five electrons per spin, summing to just below 5 after round-off.
+        occupations = np.array([1.0, 0.99, 0.98, 0.97, 0.9, 0.1, 0.06 - 1e-12])
+        assert int(np.sum(occupations)) == 4
+        scf = orbitals_to_scf(orbitals, occupations, occupations)
+
+        assert scf.mol.nelectron == 10
+        assert scf.mol.charge == 0
+        assert scf.mol.spin == 0
+        assert np.array_equal(scf.mo_occ, 2 * occupations)
+
+        with pytest.raises(ValueError, match="integer number of electrons"):
+            orbitals_to_scf(orbitals, occupations - 0.1, occupations)
+
     @pytest.mark.parametrize("constructor", ["qdk", "qdk_cholesky"])
     @pytest.mark.parametrize("relativity", ["sf-x2c", "sf-x2c-contracted"])
     def test_hamiltonian_to_scf_preserves_x2c_hamiltonian(self, constructor: str, relativity: str) -> None:
