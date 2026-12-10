@@ -32,6 +32,7 @@ Examples:
 # Licensed under the MIT License. See LICENSE.txt in the project root for license information.
 # --------------------------------------------------------------------------------------------
 
+import math
 from collections import Counter
 from collections.abc import Callable
 from typing import TypeVar
@@ -465,6 +466,15 @@ def pyscf_mol_to_qdk_basis(
     return BasisSet(basis_name, shells, ecp_shells, structure, AOType.Spherical)
 
 
+def _electron_count(occupations: np.ndarray, spin: str) -> int:
+    """Return the number of electrons in one spin channel, tolerating tiny rounding errors in the occupations."""
+    total = float(np.sum(occupations, dtype=np.float64))
+    count = round(total)
+    if not math.isclose(total, count, abs_tol=1e-12):
+        raise ValueError(f"{spin} occupations must sum to an integer number of electrons; got {total!r}.")
+    return count
+
+
 def orbitals_to_scf(
     orbitals: Orbitals,
     occ_alpha: np.ndarray,
@@ -482,8 +492,8 @@ def orbitals_to_scf(
 
             Includes basis set, coefficients, occupations, and energies.
 
-        occ_alpha: Occupation numbers for alpha (spin-up) electrons.
-        occ_beta: Occupation numbers for beta (spin-down) electrons.
+        occ_alpha: Occupation numbers for alpha (spin-up) electrons; may be fractional but must sum to an integer.
+        occ_beta: Occupation numbers for beta (spin-down) electrons; may be fractional but must sum to an integer.
         scf_type: Type of SCF calculation to create. Can be:
             * ``"auto"`` or ``SCFType.AUTO`` (default): Automatically detect based on ``orbitals.is_restricted()``
             * ``"restricted"`` or ``SCFType.RESTRICTED``: Force restricted calculation (RHF or ROHF)
@@ -500,6 +510,9 @@ def orbitals_to_scf(
             * ROHF: for restricted open-shell calculations
             * UHF: for unrestricted calculations
 
+    Raises:
+        ValueError: If the alpha or beta occupations do not sum to an integer number of electrons.
+
     Note:
         The function automatically determines the appropriate SCF method based on whether
         the orbitals are restricted/unrestricted and closed-shell/open-shell.
@@ -509,9 +522,8 @@ def orbitals_to_scf(
     if isinstance(scf_type, str):
         scf_type = SCFType(scf_type.lower())
 
-    # n_electrons and multiplicity from occupations
-    n_alpha = int(np.sum(occ_alpha))
-    n_beta = int(np.sum(occ_beta))
+    n_alpha = _electron_count(occ_alpha, "Alpha")
+    n_beta = _electron_count(occ_beta, "Beta")
     n_electrons = n_alpha + n_beta
     multiplicity = abs(n_alpha - n_beta) + 1
 
