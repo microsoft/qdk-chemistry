@@ -100,9 +100,12 @@ def _sossa_mapper_setting_defaults() -> tuple[tuple[Any, ...], ...]:
 
 def _compressed_givens_angles(angles: np.ndarray, rot_bits: int) -> np.ndarray:
     r"""Reduce quantized Givens rows to :math:`[0, \pi)` up to a sign canceled by the SOSSA walk :cite:`Caesura2025`."""
+    values = np.asarray(angles, dtype=float)
+    if not np.all(np.isfinite(values)):
+        raise ValueError("Givens rotation angles must be finite.")
     full = 1 << (rot_bits - 1)
     half = full >> 1
-    scaled = (2.0**rot_bits * np.asarray(angles, dtype=float)) / (4.0 * np.pi)
+    scaled = (2.0**rot_bits * values) / (4.0 * np.pi)
     words = (np.sign(scaled) * np.ceil(np.abs(scaled) - 0.5)).astype(np.int64) % full
     reduced = np.zeros_like(words)
     for row_index, row in enumerate(words):

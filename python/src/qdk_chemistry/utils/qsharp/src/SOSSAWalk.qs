@@ -21,7 +21,6 @@ namespace QDKChemistry.Utils.SOSSAWalk {
     import Std.Arrays.ForEach;
     import Std.Arrays.IndexRange;
     import Std.Arrays.IsEmpty;
-    import Std.Arrays.Mapped;
     import Std.Arrays.MappedOverRange;
     import Std.Arrays.Padded;
     import Std.Arrays.Reversed;
@@ -254,6 +253,65 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         return table;
     }
 
+    /// One-hot DQ and SF lookup tables for `WithGivensRotationsQROM`.
+    internal function BuildOneHotSelectTables(
+        params : SelectParams,
+        N : Int,
+        R : Int,
+        numBp1 : Int,
+        bBits : Int,
+        rankBits : Int,
+        rankFirst : Bool,
+        numSlots : Int,
+        paired : Bool,
+        numFlags : Int,
+    ) : (Bool[][], Bool[][]) {
+        let numSelect = paired ? 1 | 0;
+        let rowWidth = numSlots + numSelect + numFlags;
+        mutable dqData : Bool[][] = [];
+        for xo in 0..N - 1 {
+            let v = params.oneHotDQIndex[xo];
+            mutable row = [false, size = rowWidth];
+            if v >= 0 {
+                set row w/= (paired ? v / 2 | v) <- true;
+                if paired and v % 2 == 1 {
+                    set row w/= numSlots <- true;
+                }
+            }
+            set dqData += [row];
+        }
+        let rSlots = 1 <<< rankBits;
+        let bSlots = 1 <<< bBits;
+        mutable sfData : Bool[][] = [];
+        if R == 0 {
+            set sfData = [[false, size = rowWidth]];
+        } else {
+            let sfSize = if rankFirst { numBp1 * rSlots } else { R * bSlots };
+            for idx in 0..sfSize - 1 {
+                let b = if rankFirst { idx / rSlots } else { idx % bSlots };
+                let r = if rankFirst { idx % rSlots } else { idx / bSlots };
+                let angleIdx = b * R + r;
+                let v = if r < R and angleIdx < Length(params.oneHotSFIndex) {
+                    params.oneHotSFIndex[angleIdx]
+                } else {
+                    -1
+                };
+                mutable row = [false, size = rowWidth];
+                if v >= 0 {
+                    set row w/= (paired ? v / 2 | v) <- true;
+                    if paired and v % 2 == 1 {
+                        set row w/= numSlots <- true;
+                    }
+                }
+                if numFlags > 0 and b == params.numBases {
+                    set row w/= numSlots + numSelect <- true;
+                }
+                set sfData += [row];
+            }
+        }
+        (dqData, sfData)
+    }
+
     /// One-bit sign table for the inner PREPARE, addressed by `bReg + outerReg`.
     ///
     /// Entry `b + x_o * 2^nIndexBits` is true when the `(x_o, b)` LCU coefficient is
@@ -301,15 +359,6 @@ namespace QDKChemistry.Utils.SOSSAWalk {
             SelectSwapDirtyCost1D(width, numData, numBits)
         };
         if skewTreeCost >= 0 and skewTreeCost <= widthCost { 0 } else { width }
-    }
-
-    /// Parity of `word` against the measured bits it overlaps.
-    internal function MeasuredParity(measured : Bool[], word : Bool[]) : Bool {
-        mutable parity = false;
-        for (measuredBit, wordBit) in Zipped(measured, word) {
-            set parity = parity != (measuredBit and wordBit);
-        }
-        parity
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -832,7 +881,6 @@ namespace QDKChemistry.Utils.SOSSAWalk {
 
     /// Repairs the phase that measuring the branch-selected angle word in the X basis leaves behind.
     /// Each branch contributes the parity of its own word, so the two fixups are independent.
-    /// A skew tree's word is linear in its rows, so its phases follow from the row parities alone.
     internal operation ApplyRotationWordFixup(
         measured : Bool[],
         sfData : Bool[][],
@@ -845,18 +893,18 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         dqAddress : Qubit[],
         isSF : Qubit,
     ) : Unit {
-        if useSkewTree and sfSwapBits == 0 {
-            let parities = Mapped(row -> [MeasuredParity(measured, row)], sfData);
-            ApplyBranchPhaseFixup([true], SkewTreeOutputTable(parities, sfFields, Length(sfAddress)), true, [isSF] + sfAddress);
+        let sfTable = if useSkewTree and sfSwapBits == 0 {
+            SkewTreeOutputTable(sfData, sfFields, Length(sfAddress))
         } else {
-            ApplyBranchPhaseFixup(measured, sfData, true, [isSF] + sfAddress);
-        }
-        if useSkewTree and dqSwapBits == 0 {
-            let parities = Mapped(row -> [MeasuredParity(measured, row)], dqData);
-            ApplyBranchPhaseFixup([true], SkewTreeOutputTable(parities, [], Length(dqAddress)), false, [isSF] + dqAddress);
+            sfData
+        };
+        ApplyBranchPhaseFixup(measured, sfTable, true, [isSF] + sfAddress);
+        let dqTable = if useSkewTree and dqSwapBits == 0 {
+            SkewTreeOutputTable(dqData, [], Length(dqAddress))
         } else {
-            ApplyBranchPhaseFixup(measured, dqData, false, [isSF] + dqAddress);
-        }
+            dqData
+        };
+        ApplyBranchPhaseFixup(measured, dqTable, false, [isSF] + dqAddress);
     }
 
     /// One branch's forward load, controlled on `isSF`.
@@ -946,23 +994,18 @@ namespace QDKChemistry.Utils.SOSSAWalk {
             let numSelect = paired ? 1 | 0;
             // The b == B flag rides on the SF row only when there is a flag qubit to receive it.
             let numFlags = Length(bEqBQubit);
-            let oneHotRow = (v, flag) -> MappedOverRange(i -> v >= 0 and i == (paired ? v / 2 | v), 0..numSlots - 1) + (paired ? [v >= 0 and v % 2 == 1] | []) + (numFlags > 0 ? [flag] | []);
-            let dqData = MappedOverRange(xo -> oneHotRow(params.oneHotDQIndex[xo], false), 0..N - 1);
-            let rSlots = 1 <<< Length(rBits);
-            let bSlots = 1 <<< bBits;
-            let sfData = if R == 0 {
-                [oneHotRow(-1, false)]
-            } else {
-                MappedOverRange(
-                    idx -> {
-                        let b = if rankFirst { idx / rSlots } else { idx % bSlots };
-                        let r = if rankFirst { idx % rSlots } else { idx / bSlots };
-                        let angleIdx = b * R + r;
-                        oneHotRow(if r < R and angleIdx < Length(params.oneHotSFIndex) { params.oneHotSFIndex[angleIdx] } else { -1 }, b == params.numBases)
-                    },
-                    0..(if rankFirst { numBp1 * rSlots } else { R * bSlots }) - 1
-                )
-            };
+            let (dqData, sfData) = BuildOneHotSelectTables(
+                params,
+                N,
+                R,
+                numBp1,
+                bBits,
+                Length(rBits),
+                rankFirst,
+                numSlots,
+                paired,
+                numFlags
+            );
             use oneHot = Qubit[numSlots + numSelect + numFlags];
             within {
                 ControlledSelectWithUnlookup(sfData, dqData, 0, 0, params.useSkewTree, sfFields, sfAddress, dqAddress, isSF, [], oneHot);

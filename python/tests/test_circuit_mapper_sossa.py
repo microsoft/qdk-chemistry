@@ -758,7 +758,7 @@ class TestSelectFullFidelity:
             actual = self._run_select(qsharp_test_context, data, use_phase_gradient=True, system_angles=angles)
             projected = actual[:: 1 << 5]
             assert np.linalg.norm(projected) == pytest.approx(1.0, abs=1e-9)
-            assert abs(np.vdot(reference, projected)) == pytest.approx(1.0, abs=3e-2)
+            assert abs(np.vdot(reference, projected)) == pytest.approx(1.0, abs=1e-9)
 
     @pytest.mark.parametrize(
         ("dims", "xo_value", "b_value", "bit_precision"),
@@ -1137,6 +1137,39 @@ class TestOptInBlockEncodings:
         actual = block(settings)
         assert abs(np.vdot(expected, actual)) / np.linalg.norm(expected) / np.linalg.norm(actual) < 0.99
 
+    @pytest.mark.parametrize(
+        "settings",
+        [
+            {"inner_prepare_algorithm": "one_hot"},
+            {"select_algorithm": "one_hot"},
+            {"spin_swap": "bell_parity"},
+            {"lookup_method": "skew_tree"},
+            {"max_givens_rotation_batches": 2, "lookup_method": "dirty_select_swap"},
+            {"max_givens_rotation_batches": 2, "lookup_method": "skew_tree"},
+        ],
+        ids=[
+            "one_hot_inner",
+            "one_hot_select",
+            "bell_parity",
+            "skew_tree",
+            "streamed_dirty",
+            "streamed_skew",
+        ],
+    )
+    def test_opt_in_paths_lower_to_adaptive_rif_qir(self, settings):
+        """Lower opt-in SOSSA paths to QIR under the default Adaptive_RIF profile."""
+        mapper = _make_sossa_mapper(
+            outer_algorithm="dense_pure_state",
+            inner_algorithm="direct",
+            coefficient_bit_precision=4,
+            rotation_bit_precision=4,
+        )
+        for key, value in settings.items():
+            mapper.settings().set(key, value)
+        circuit = mapper.run(_build_sossa_unitary(num_orbitals=3, num_ranks=2, num_bases=2, num_copies=1))
+        qir = str(circuit.get_qir())
+        assert "__quantum__qis__" in qir
+
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Walk operator logical resource count tests
@@ -1243,6 +1276,16 @@ class TestOptInSettingValidation:
             rotation_bit_precision=1 if select_algorithm == "direct" else 2,
         )
         assert isinstance(mapper.run(_build_sossa_unitary()), Circuit)
+
+    @pytest.mark.parametrize("bad_angle", [float("nan"), float("inf"), float("-inf")])
+    def test_rejects_nonfinite_givens_angles(self, bad_angle):
+        """Non-finite Givens angles must be rejected before integer quantization."""
+        unitary = _build_sossa_unitary(num_orbitals=3)
+        angles = unitary.get_container().select.one_body_rotation_angles
+        angles.setflags(write=True)
+        angles[0, 0] = bad_angle
+        with pytest.raises(ValueError, match="finite"):
+            _make_sossa_mapper().run(unitary)
 
 
 class TestMaxSwapAddressBitsSetting:
