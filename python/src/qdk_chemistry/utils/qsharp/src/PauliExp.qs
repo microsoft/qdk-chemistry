@@ -5,8 +5,11 @@
 namespace QDKChemistry.Utils.PauliExp {
 
     import Std.Arrays.Subarray;
+    import Std.Diagnostics.Fact;
     import Std.Math.Max;
+    import Std.ResourceEstimation.EnableMemoryComputeArchitecture;
     import Std.ResourceEstimation.IsResourceEstimating;
+    import Std.ResourceEstimation.LeastRecentlyUsed;
     import Std.ResourceEstimation.RepeatEstimates;
 
     /// Non-identity qubit positions and axes for each term; an empty row is identity.
@@ -64,6 +67,17 @@ namespace QDKChemistry.Utils.PauliExp {
         }
         use qs = Qubit[Max(system) + 1];
         RepPauliExp(params, Subarray(system, qs));
+    }
+
+    /// Applies least-recently-used placement before allocating the system; -1 disables placement.
+    operation MakeRepPauliExpCircuitWithComputeCapacity(
+        params : RepPauliExpParams, system : Int[], computeCapacity : Int
+    ) : Unit {
+        Fact(computeCapacity == -1 or computeCapacity > 0, "computeCapacity must be -1 or positive");
+        if computeCapacity > 0 {
+            EnableMemoryComputeArchitecture(computeCapacity, LeastRecentlyUsed());
+        }
+        MakeRepPauliExpCircuit(params, system);
     }
 
     /// Uncontrolled entry point for `RepPauliExp`.

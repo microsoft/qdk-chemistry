@@ -57,6 +57,9 @@ Settings
 They execute ``prefix_terms`` and ``suffix_terms`` once, preserving the body's symbolic ``step_reps``; declared layers do not cross these segment boundaries.
 The :ref:`CSWAP mapper <cswap-pauli-sequence-mapper>` also supports nonempty prefix and suffix terms, subject to independent section-wise vacuum validation.
 
+For standalone time evolution, ``create("circuit_mapper", "pauli_sequence", compute_capacity=4)`` keeps at most four logical qubits in compute and places the rest in memory using Q#'s least-recently-used policy.
+The default (``-1``) disables this placement. When composing the mapper's operation into a larger circuit, configure placement on the circuit that allocates the qubits instead.
+
 .. rubric:: Creating a mapper
 
 .. tab:: Python API

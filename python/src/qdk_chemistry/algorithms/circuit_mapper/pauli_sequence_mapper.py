@@ -67,6 +67,12 @@ class PauliSequenceMapperSettings(Settings):
     def __init__(self):
         """Initialize PauliSequenceMapperSettings with default values."""
         super().__init__()
+        self._set_default(
+            "compute_capacity",
+            "int",
+            -1,
+            "Maximum number of compute qubits for standalone evolution. Set to -1 to disable Q# memory placement.",
+        )
 
 
 class PauliSequenceMapper(CircuitMapper):
@@ -110,7 +116,7 @@ class PauliSequenceMapper(CircuitMapper):
             Circuit: A quantum circuit implementing the unitary.
 
         Raises:
-            ValueError: If the unitary container type is not supported.
+            ValueError: If the container type is unsupported or compute_capacity is neither -1 nor positive.
 
         """
         unitary_container = evolution.get_container()
@@ -120,14 +126,17 @@ class PauliSequenceMapper(CircuitMapper):
                 "PauliSequenceMapper only supports PauliProductFormula containers."
             )
 
+        compute_capacity = self._settings.get("compute_capacity")
+        if compute_capacity != -1 and compute_capacity <= 0:
+            raise ValueError(f"compute_capacity must be -1 or a positive integer. Got {compute_capacity}.")
+
         evo_params = _pauli_evolution_parameters(unitary_container)
-        program = QSHARP_UTILS.PauliExp.MakeRepPauliExpCircuit
         evolution_op = QSHARP_UTILS.PauliExp.MakeRepPauliExpOp(evo_params)
         target_indices = list(range(unitary_container.num_qubits))
 
         factory = QsharpFactoryData(
-            program=program,
-            parameter={"evo_params": evo_params, "target_indices": target_indices},
+            program=QSHARP_UTILS.PauliExp.MakeRepPauliExpCircuitWithComputeCapacity,
+            parameter={"evo_params": evo_params, "target_indices": target_indices, "computeCapacity": compute_capacity},
         )
 
         return Circuit(

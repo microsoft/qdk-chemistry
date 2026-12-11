@@ -74,6 +74,24 @@ class TestPauliSequenceMapperNonControlled:
         num_qubits = len(qsc_json["qubits"])
         assert num_qubits == 2
 
+    @pytest.mark.parametrize("compute_capacity", [0, -2])
+    def test_invalid_compute_capacity(self, simple_unitary, compute_capacity):
+        """Reject invalid capacities before producing a Q# circuit."""
+        mapper = create("circuit_mapper", "pauli_sequence", compute_capacity=compute_capacity)
+        with pytest.raises(ValueError, match="compute_capacity must be -1 or a positive integer"):
+            mapper.run(simple_unitary)
+
+    @pytest.mark.parametrize(
+        ("settings", "expected_split"),
+        [({}, (2, 0)), ({"compute_capacity": 1}, (1, 1)), ({"compute_capacity": 2}, (2, 0))],
+    )
+    def test_compute_capacity_places_qubits_in_memory(self, simple_unitary, settings, expected_split):
+        """Only a capacity below the two-qubit system width should require memory."""
+        pytest.importorskip("qdk.qre")
+        circuit = create("circuit_mapper", "pauli_sequence", **settings).run(simple_unitary)
+        trace = circuit.get_qre_application().get_trace()
+        assert (trace.compute_qubits, trace.memory_qubits or 0) == expected_split
+
     @pytest.mark.skipif(not QDK_CHEMISTRY_HAS_QISKIT, reason="Qiskit not available.")
     def test_unitary_circuit_matrix(self, simple_unitary):
         """Test that the constructed unitary circuit has the expected matrix."""
