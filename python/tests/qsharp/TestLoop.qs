@@ -28,7 +28,7 @@ namespace QDKChemistry.TestUtils.LoopTests {
         }
     }
 
-    operation ApplyExplicitPauli(params : RepPauliExpParams, systems : Qubit[]) : Unit is Adj + Ctl {
+    operation TestApplyExplicitPauli(params : RepPauliExpParams, systems : Qubit[]) : Unit is Adj + Ctl {
         let suffixStart = Length(params.pauliIndices) - params.numSuffixTerms;
         let prefix = 0..params.numPrefixTerms - 1;
         let step = params.numPrefixTerms..suffixStart - 1;
@@ -53,7 +53,7 @@ namespace QDKChemistry.TestUtils.LoopTests {
             numPrefixTerms = endpoints ? 1 | 0,
             numSuffixTerms = endpoints ? 1 | 0,
         };
-        let op = unroll ? ApplyExplicitPauli(params, _) | RepPauliExp(params, _);
+        let op = unroll ? TestApplyExplicitPauli(params, _) | RepPauliExp(params, _);
         if variant == 0 {
             op(qs[0..1]);
         } elif variant == 1 {
