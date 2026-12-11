@@ -284,8 +284,9 @@ Double unitary coupled cluster (:term:`DUCC`) :cite:`Bauman2019,Bauman2022`
    the order of the underlying Baker-Campbell-Hausdorff (BCH) expansions.
 
 Second-order driven similarity renormalization group perturbation theory (:term:`DSRG-PT2`) :cite:`Evangelista2014,Li2015,Li2017`
-   The native ``qdk_dsrg_pt2`` implementation uses a single-determinant reference
-   and a flow parameter to control regularization of external-space couplings.
+   The native ``qdk_dsrg_pt2`` implementation accepts any reference with active
+   1- and 2-RDMs, neglecting the three-body cumulant, and uses a flow parameter
+   to control regularization of external-space couplings.
 
 Both implementations return an effective Hamiltonian with at most two-body interactions.
 See :doc:`comprehensive/algorithms/effective_hamiltonian_constructor`.

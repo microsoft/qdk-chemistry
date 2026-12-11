@@ -4,11 +4,14 @@
 
 #pragma once
 
+#include <Eigen/Core>
 #include <SeQuant/core/expr_fwd.hpp>
 #include <array>
 #include <cstddef>
 #include <functional>
+#include <map>
 #include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -54,5 +57,66 @@ struct NormalOrderedOperator {
 NormalOrderedOperator evaluate(const sequant::ExprPtr& expression,
                                const SpinOrbitalSpace& space,
                                const LeafElement& leaf);
+
+/// Orbital counts per spin (0 = alpha, 1 = beta), keyed by SeQuant index-space
+/// base key (for example L"i", L"u", L"a", L"p").
+using SpaceExtents = std::map<std::wstring, std::array<std::size_t, 2>>;
+
+/// Spin- and space-resolved leaf tensor block requested by evaluation,
+/// bra slots before ket slots.
+struct LeafBlock {
+  std::wstring label;
+  std::vector<std::wstring> spaces;
+  std::vector<int> spins;
+  std::vector<std::size_t> extents;
+};
+
+/// Allocates contiguous row-major storage for `blocks[index]` and returns a
+/// writable view of it.
+using LeafAllocator = std::function<std::span<double>(std::size_t index)>;
+
+/// Materializes every requested leaf block via `allocate(index)`.
+using LeafBlockProvider = std::function<void(std::span<const LeafBlock> blocks,
+                                             const LeafAllocator& allocate)>;
+
+/// Spin-blocked normal-ordered operator over m spatial orbitals:
+/// one_body[0..1] are alpha and beta matrices; two_body[0..2] are physicist
+/// aaaa, aabb and bbbb blocks in C-order over (p, q, r, s), where aaaa and
+/// bbbb are antisymmetrized and multiply {a+_p a+_q a_s a_r} / 4 and aabb
+/// multiplies {a+_pa a+_qb a_sb a_ra} with weight 1. With `spin_free`,
+/// one_body[1] equals one_body[0] and only two_body[1] is populated.
+struct SpinBlockedOperator {
+  double scalar = 0.0;
+  std::array<Eigen::MatrixXd, 2> one_body;
+  std::array<Eigen::VectorXd, 3> two_body;
+};
+
+/**
+ * @brief Numerically evaluate a normal-ordered operator expression into
+ *        spin-blocked spatial tensors over `target_space`.
+ *
+ * Uses the calling thread's default SeQuant context. Antisymmetric and
+ * symmetric leaves are canonicalized by `(space, spin)` within bra and within
+ * ket (and by spin flip when `spin_free`), so only canonical blocks are
+ * requested from `provide_leaves`.
+ *
+ * @param expression Sum of terms over the spaces in `extents`, each a product
+ *        of tensors and constants with at most one number-conserving normal
+ *        operator of rank one or two whose indices belong to `target_space`.
+ * @param extents Orbital counts per space and spin.
+ * @param target_space Space key of residual operator indices (empty if
+ *        scalar-only).
+ * @param spin_free Whether alpha and beta spaces and leaf tensors are
+ *        invariant under spin rotations, so that the skipped same-spin
+ *        residual blocks follow from the alpha-beta block.
+ * @param provide_leaves Callback populating every requested leaf block.
+ * @return The scalar, one-body and two-body spin-blocked coefficients.
+ * @throws std::invalid_argument If the expression, extents, or `spin_free`
+ *         constraints are invalid.
+ */
+SpinBlockedOperator evaluate(const sequant::ExprPtr& expression,
+                             const SpaceExtents& extents,
+                             std::wstring_view target_space, bool spin_free,
+                             const LeafBlockProvider& provide_leaves);
 
 }  // namespace qdk::chemistry::algorithms::microsoft::sequant_evaluation
