@@ -1,5 +1,5 @@
 # exachem-libint2-datadir.patch
-# Keep ExaChem's basis-file check compatible with Libint2 2.13.1 and aligned with its runtime lookup:
+# Keep ExaChem's basis-file check compatible with Libint2 2.14.1 and aligned with its runtime lookup:
 # use LIBINT_DATADIR for the compiled default, honor LIBINT_DATA_PATH when set, and accept either a
 # directory containing basis/ or the basis directory itself, as Libint does.
 # Drop the DATADIR rename when the ExaChem pin includes it; retain the rest.

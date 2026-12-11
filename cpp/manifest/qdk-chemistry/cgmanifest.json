@@ -42,10 +42,10 @@
         "type": "other",
         "other": {
           "name": "Libint",
-          "version": "2.13.1",
-          "downloadUrl": "https://github.com/evaleev/libint/releases/download/v2.13.1/libint-2.13.1-mpqc4.tgz",
-          "hash": "sha1:d22f42c475bd487c07cb41f0e76c109568d0d4ca",
-          "sha256": "890f568142ee330ad474699e703d342c85427568e9c6d8e9bee6de9a4644782d"
+          "version": "2.14.1",
+          "downloadUrl": "https://github.com/evaleev/libint/releases/download/v2.14.1/libint-2.14.1-mpqc4.tar.xz",
+          "hash": "sha1:67a72ac3d590e295855fc41e4e7f11f56c52b889",
+          "sha256": "0510148342b0c4c84bb33db820fc746cb6ab3f37fb436ab66ee593b9eb7b44dc"
         }
       },
       "developmentDependency": false
