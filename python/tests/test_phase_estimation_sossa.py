@@ -1121,7 +1121,7 @@ class TestSOSSAResourceEstimation:
         assert toffoli_count == pytest.approx(59_498_563, rel=0.01)
 
     def test_fe2s2_streamed_select_logical_resource_estimate(self):
-        """Pin the streamed Fe2S2 cost with the plain ``select`` lookup, as the example runs it."""
+        """Pin the streamed Fe2S2 cost with the plain ``select`` lookup."""
         num_qubits, toffoli_count = self._fe2s2_logical_counts(max_givens_rotation_batches=2, lookup_method="select")
 
         assert num_qubits == 340
