@@ -174,7 +174,7 @@ namespace QDKChemistry.Utils.ControlledPauliExp {
             ControlledPauliLayers(params, layerOffsets[0..first], useHammingWeightPhasing, maxBatchSize, control, systems);
             ResourceEstimateLoop(
                 params.repetitions,
-                0,
+                1,
                 _ => ControlledPauliLayers(params, stepOffsets, useHammingWeightPhasing, maxBatchSize, control, systems)
             );
             ControlledPauliLayers(params, layerOffsets[last...], useHammingWeightPhasing, maxBatchSize, control, systems);

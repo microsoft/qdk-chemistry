@@ -107,6 +107,19 @@ class TestPauliSequenceMapperNonControlled:
         for key in ("readFromMemoryCount", "writeToMemoryCount"):
             assert actual.get(key, 0) == expected.get(key, 0)
 
+    def test_layered_controlled_pauli_traffic(self, qsharp_test_context, qsharp_test_utils):
+        """A prefix touching the first layer must not hide misses on subsequent steps."""
+        operation = qsharp_test_utils.LoopTests.TestLayeredPauliTraffic
+        actual = qsharp_test_context.logical_counts(operation, False)
+        expected = qsharp_test_context.logical_counts(operation, True)
+        for key in ("readFromMemoryCount", "writeToMemoryCount"):
+            assert actual[key] == expected[key] > 0
+
+    def test_loop_adjoint_reverses_indices(self, qsharp_test_utils):
+        """Reversing X and a CNOT it controls changes the second output bit."""
+        operation = qsharp_test_utils.LoopTests.TestLoopAdjointOrder
+        assert operation(False) == operation(True)
+
     @pytest.mark.parametrize("repetitions", [0, 1, 2, 4, 8])
     @pytest.mark.parametrize("warmup", [1, 2])
     @pytest.mark.parametrize("variant", [0, 1, 2, 3])
@@ -121,6 +134,8 @@ class TestPauliSequenceMapperNonControlled:
         expected = qsharp_test_context.logical_counts(operation, *args, True)
         for key in ("readFromMemoryCount", "writeToMemoryCount"):
             assert actual.get(key, 0) == expected.get(key, 0)
+        if repetitions - warmup == 1:
+            assert actual["rotationDepth"] == expected["rotationDepth"]
 
     @pytest.mark.parametrize("factory", [False, True])
     def test_repeated_utility_compatibility(self, qsharp_test_context, qsharp_test_utils, factory):
@@ -129,6 +144,24 @@ class TestPauliSequenceMapperNonControlled:
         actual = qsharp_test_context.logical_counts(operation, factory, False)
         expected = qsharp_test_context.logical_counts(operation, factory, True)
         assert actual == expected
+
+    @pytest.mark.parametrize("psp", [False, True])
+    def test_direct_trace_repetition_preserves_dynamic_placement(self, qsharp_test_utils, psp):
+        """Dynamic placement must see the repeated qubit accesses, not scaled cold misses."""
+        qre = pytest.importorskip("qdk.qre")
+        applications = pytest.importorskip("qdk.qre.application")
+        instructions = pytest.importorskip("qdk.qre.instruction_ids")
+        operation = qsharp_test_utils.LoopTests.TestRepeatedTrace
+        placement = qre.DynamicMemoryCompute(compute_capacity_percentage=0.5)
+        counts = []
+        for unroll in (False, True):
+            app = applications.QSharpApplication(operation, (psp, unroll), use_trace_backend=True)
+            trace = placement.transform(app.get_trace())
+            assert trace is not None
+            counts.append(trace.gate_counts)
+        actual, expected = counts
+        for gate in (instructions.READ_FROM_MEMORY, instructions.WRITE_TO_MEMORY):
+            assert actual.get(gate, 0) == expected[gate] > 0
 
     @pytest.mark.skipif(not QDK_CHEMISTRY_HAS_QISKIT, reason="Qiskit not available.")
     def test_unitary_circuit_matrix(self, simple_unitary):

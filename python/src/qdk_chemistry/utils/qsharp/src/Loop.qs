@@ -44,6 +44,7 @@ namespace QDKChemistry.Utils.Loop {
                     iteration(i);
                 }
                 if numIterations - numExact == 1 {
+                    // RepeatEstimates(1) can serialize rotations on otherwise independent qubits.
                     iteration(numExact);
                 } elif numIterations > numExact {
                     within {

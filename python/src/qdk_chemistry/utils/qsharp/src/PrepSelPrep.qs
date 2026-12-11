@@ -10,9 +10,9 @@
 /// the two callables and this module handles the stitching.
 namespace QDKChemistry.Utils.PrepSelPrep {
 
-    import QDKChemistry.Utils.Loop.ResourceEstimateLoop;
     import Std.Canon.ApplyToEachCA;
     import Std.Core.Length;
+    import Std.Diagnostics.Fact;
     import Std.Intrinsic.AND;
     import Std.Intrinsic.R;
     import Std.Math.PI;
@@ -163,7 +163,7 @@ namespace QDKChemistry.Utils.PrepSelPrep {
         }
     }
 
-    /// Applies the block encoding and optional walk reflection `power` times without estimate warm-up.
+    /// Traces each block encoding and optional reflection; the caller's oracles have no cache key.
     operation ApplyPrepSelPrepPower(
         prepareOp : Qubit[] => Unit is Adj + Ctl,
         selectOp : (Qubit[], Qubit[]) => Unit is Adj + Ctl,
@@ -174,16 +174,13 @@ namespace QDKChemistry.Utils.PrepSelPrep {
         useWalk : Bool,
         power : Int,
     ) : Unit is Adj + Ctl {
-        ResourceEstimateLoop(
-            power,
-            0,
-            _ => {
-                PrepSelPrep(prepareOp, selectOp, systems, prepareRegister, numSelectQubits);
-                if useWalk {
-                    Reflect(blockAncilla);
-                }
+        Fact(power >= 0, "power must be non-negative");
+        for _ in 1..power {
+            PrepSelPrep(prepareOp, selectOp, systems, prepareRegister, numSelectQubits);
+            if useWalk {
+                Reflect(blockAncilla);
             }
-        );
+        }
     }
 
     /// Circuit entry point: prepares the phase gradient once around the repeated block encoding.

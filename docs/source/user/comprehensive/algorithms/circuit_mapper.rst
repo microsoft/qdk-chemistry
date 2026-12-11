@@ -59,8 +59,10 @@ The :ref:`CSWAP mapper <cswap-pauli-sequence-mapper>` also supports nonempty pre
 
 .. rubric:: Standalone Pauli evolution placement
 
-For the uncontrolled mapper, ``create("circuit_mapper", "pauli_sequence", compute_capacity=N)`` enables least-recently-used memory placement for direct Q# resource estimation.
-A positive integer sets the compute capacity; the default, ``-1``, disables placement.
+Use placement when estimating a machine with fewer compute slots than logical qubits in the evolution.
+Comparing memory reads and writes at different capacities shows how much data movement a smaller compute area requires without changing the circuit.
+For the uncontrolled mapper, ``create("circuit_mapper", "pauli_sequence", compute_capacity=N)`` limits the compute area to ``N`` qubits and uses least-recently-used placement during direct Q# resource estimation.
+As in the standard and unary phase-estimation builders, only ``-1`` (the default) disables placement; zero and values below ``-1`` are rejected so that an invalid capacity cannot silently disable it.
 The mapper counts the first repeated Pauli step separately before extrapolating its steady-state memory traffic.
 Composable operations do not inherit this setting; configure placement on the enclosing circuit instead.
 

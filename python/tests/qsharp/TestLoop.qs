@@ -5,11 +5,16 @@
 namespace QDKChemistry.TestUtils.LoopTests {
     import QDKChemistry.Utils.CircuitComposition.ApplyRepeated;
     import QDKChemistry.Utils.CircuitComposition.MakeRepeatedOp;
+    import QDKChemistry.Utils.ControlledPauliExp.ControlledPauliLayers;
+    import QDKChemistry.Utils.ControlledPauliExp.RepControlledPauliExp;
     import QDKChemistry.Utils.Loop.ResourceEstimateLoop;
     import QDKChemistry.Utils.Loop.ResourceEstimateLoopAdjoint;
     import QDKChemistry.Utils.PauliExp.PauliExp;
     import QDKChemistry.Utils.PauliExp.RepPauliExp;
     import QDKChemistry.Utils.PauliExp.RepPauliExpParams;
+    import QDKChemistry.Utils.PrepSelPrep.ApplyPrepSelPrepPower;
+    import QDKChemistry.Utils.PrepSelPrep.NoOpPrepare;
+    import Std.Measurement.MResetZ;
     import Std.ResourceEstimation.EnableMemoryComputeArchitecture;
     import Std.ResourceEstimation.LeastRecentlyUsed;
 
@@ -25,6 +30,21 @@ namespace QDKChemistry.TestUtils.LoopTests {
             repeated(qs);
         } else {
             ApplyRepeated("compatibility", op, 3, qs);
+        }
+    }
+
+    operation TestRepeatedTrace(psp : Bool, unroll : Bool) : Unit {
+        use qs = Qubit[2];
+        let step = targets => {
+            Rz(0.125, targets[0]);
+            Rx(0.25, targets[1]);
+        };
+        if unroll {
+            for _ in 1..4 { step(qs); }
+        } elif psp {
+            ApplyPrepSelPrepPower(NoOpPrepare, (_, targets) => step(targets), qs, [], 0, [], false, 4);
+        } else {
+            ApplyRepeated("two rotations", step, 4, qs);
         }
     }
 
@@ -63,6 +83,41 @@ namespace QDKChemistry.TestUtils.LoopTests {
         } else {
             Adjoint Controlled op([qs[2]], qs[0..1]);
         }
+    }
+
+    operation TestLayeredPauliTraffic(unroll : Bool) : Unit {
+        EnableMemoryComputeArchitecture(2, LeastRecentlyUsed());
+        use control = Qubit();
+        use systems = Qubit[2];
+        let params = new RepPauliExpParams {
+            pauliIndices = [[0], [0], [1]],
+            pauliOps = [[PauliZ], size = 3],
+            pauliCoefficients = [0.125, size = 3],
+            repetitions = 4,
+            numPrefixTerms = 1,
+            numSuffixTerms = 0,
+        };
+        if unroll {
+            ControlledPauliLayers(params, [0, 1], false, -1, control, systems);
+            for _ in 1..params.repetitions {
+                ControlledPauliLayers(params, [1, 2, 3], false, -1, control, systems);
+            }
+        } else {
+            RepControlledPauliExp(params, [0, 1, 2, 3], false, -1, control, systems);
+        }
+    }
+
+    operation TestLoopAdjointOrder(unroll : Bool) : Result[] {
+        use qs = Qubit[2];
+        let iteration = i => {
+            if i == 0 { X(qs[0]); } else { CNOT(qs[0], qs[1]); }
+        };
+        if unroll {
+            for i in 1..-1..0 { Adjoint iteration(i); }
+        } else {
+            Adjoint ResourceEstimateLoopAdjoint(2, 1, iteration);
+        }
+        [MResetZ(qs[0]), MResetZ(qs[1])]
     }
 
     operation TestLoopTraffic(

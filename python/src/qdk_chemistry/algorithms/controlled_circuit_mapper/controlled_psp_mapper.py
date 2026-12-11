@@ -119,7 +119,7 @@ class ControlledPSPMapper(ControlledCircuitMapper):
 
         block_mapper = self._block_mapper()
         container = unitary.get_container()
-        _, use_quantum_walk = block_mapper.resolve_lcu(container)
+        lcu, use_quantum_walk = block_mapper.resolve_lcu(container)
         select_op, num_system_qubits = block_mapper.build_select_ops(container)
         prepare_op, num_select_qubits, num_block_ancillas, num_gradient_qubits = block_mapper.build_prep_ops(container)
 
@@ -130,11 +130,7 @@ class ControlledPSPMapper(ControlledCircuitMapper):
             reflection_op = QSHARP_UTILS.PrepSelPrep.MakeAncillaReflectionOp(num_system_qubits, num_block_ancillas)
             step_op = QSHARP_UTILS.PrepSelPrep.MakeWalkOp(step_op, reflection_op)
 
-        repeated_op = QSHARP_UTILS.CircuitComposition.MakeRepeatedOp(
-            "ControlledPSPWalk" if use_quantum_walk else "ControlledPrepSelPrep",
-            step_op,
-            container.power,
-        )
+        repeated_op = block_mapper.repeat_step(step_op, lcu, use_quantum_walk, container.power)
         controlled_op = QSHARP_UTILS.CircuitComposition.MakeControlledOp(repeated_op)
 
         qsharp_factory = QsharpFactoryData(
