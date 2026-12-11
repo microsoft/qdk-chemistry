@@ -690,7 +690,9 @@ def test_a_positive_compute_capacity_moves_qubits_into_memory():
 
     def split(compute_capacity: int) -> tuple[int, int]:
         circuit = _run_builder(QdkUnaryQpeCircuitBuilder(num_queries=3, compute_capacity=compute_capacity))[0]
-        result = estimate(circuit.get_qre_application(), architecture, isa_query, trace_query, max_error=0.1)
+        # Memory-compute placement requires the counts backend.
+        application = circuit.get_qre_application(use_trace_backend=False)
+        result = estimate(application, architecture, isa_query, trace_query, max_error=0.1)
         entries = list(result)
         assert entries, f"capacity {compute_capacity} admitted no feasible estimate"
         best = min(entries, key=lambda entry: entry.qubits)
