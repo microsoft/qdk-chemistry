@@ -164,3 +164,72 @@ lcu_circuit = psp_mapper.run(unitary)
 print(lcu_circuit.estimate()["logicalCounts"])
 # end-cell-lcu-prepare
 ################################################################################
+
+# start-cell-qsvt-window
+from qdk_chemistry.algorithms.hamiltonian_unitary_builder.qsvt import (
+    synthesize_qsvt_phases,
+)
+from qdk_chemistry.data import QubitOperator
+
+# In blocked Jordan-Wigner order these are the two closed-shell H2/STO-3G determinants.
+# In the reduced one-qubit basis |0> is the Hartree-Fock determinant.
+pair_indices = [0b0101, 0b1010]
+pair_h = qubit_ham.to_matrix()[np.ix_(pair_indices, pair_indices)]
+energies, eigenvectors = np.linalg.eigh(pair_h)
+center = energies[0]  # Known here only to validate this small example.
+shifted = QubitOperator(
+    ["I", "X", "Y", "Z"],
+    np.array(
+        [
+            pair_h.trace().real / 2 - center,
+            pair_h[0, 1].real,
+            -pair_h[0, 1].imag,
+            (pair_h[0, 0] - pair_h[1, 1]).real / 2,
+        ]
+    ),
+)
+
+plan = synthesize_qsvt_phases([0.5, 0.0, -0.5])  # p(x) = 1 - x**2
+filter_rep = create(
+    "hamiltonian_unitary_builder", "qsvt", phases=list(plan.phases)
+).run(shifted)
+filter_circuit = create("circuit_mapper", "qsvt").run(filter_rep)
+scale = filter_rep.get_container().input_scale
+print(
+    f"Window center: {center:.5f} Ha; half-amplitude half-width: {scale / np.sqrt(2):.5f} Ha"
+)
+print("Per-attempt logical counts:", filter_circuit.estimate().logical_counts)
+# end-cell-qsvt-window
+
+# start-cell-qsvt-success
+response = 1 - ((energies - center) / scale) ** 2
+filtered_state = eigenvectors @ (response * eigenvectors[0].conj())
+success = np.linalg.norm(filtered_state) ** 2
+conditional_hf = abs(filtered_state[0]) ** 2 / success
+print(f"Initial ground-state overlap squared: {abs(eigenvectors[0, 0]) ** 2:.5f}")
+print(
+    f"Ideal attempts per success: {1 / success:.3f}; BE calls per success: {filter_rep.get_container().num_queries / success:.3f}"
+)
+
+shots = 1024
+counts = (
+    create("circuit_executor", "qdk_sparse_state_simulator", seed=42)
+    .run(filter_circuit, shots)
+    .bitstring_counts
+)
+success_bits = filter_circuit.metadata.success_zero_qubits
+kept = {
+    bits: count
+    for bits, count in counts.items()
+    if all(bits[-1 - index] == "0" for index in success_bits)
+}
+accepted = sum(kept.values())
+print(f"Success: predicted {success:.4f}, observed {accepted / shots:.4f}")
+if accepted:
+    observed_hf = (
+        sum(count for bits, count in kept.items() if bits[-1] == "0") / accepted
+    )
+    print(
+        f"Conditional Hartree-Fock overlap squared: predicted {conditional_hf:.4f}, observed {observed_hf:.4f}"
+    )
+# end-cell-qsvt-success

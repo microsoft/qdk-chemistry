@@ -112,6 +112,29 @@ class TestCircuitConstruction:
         circuit = Circuit(qasm="OPENQASM 3.0;", num_qubits=5, metadata=CircuitMetadata(num_phase_gradient_ancillas=2))
         assert Circuit.from_json(circuit.to_json()).metadata.num_phase_gradient_ancillas == 2
 
+    def test_success_zero_qubits_round_trip(self, tmp_path: Path) -> None:
+        """A herald is metadata, not a change to the quantum program; old payloads have no herald."""
+        plain = Circuit(qasm="OPENQASM 3.0;", num_qubits=5)
+        assert "metadata" not in plain.to_json()
+        assert Circuit.from_json(plain.to_json()).metadata.success_zero_qubits == ()
+        metadata = CircuitMetadata(num_phase_gradient_ancillas=2, success_zero_qubits=(1, 2))
+        circuit = Circuit(qasm=plain.qasm, num_qubits=5, metadata=metadata)
+        gradient_only = Circuit(qasm=plain.qasm, num_qubits=5, metadata=CircuitMetadata(num_phase_gradient_ancillas=2))
+        assert circuit.content_hash() != gradient_only.content_hash()
+        from_json = Circuit.from_json(json.loads(json.dumps(circuit.to_json())))
+        with h5py.File(tmp_path / "circuit.h5", "w") as group:
+            circuit.to_hdf5(group)
+            from_hdf5 = Circuit.from_hdf5(group)
+        for restored in (from_json, from_hdf5):
+            assert restored.metadata == metadata
+            assert restored.content_hash() == circuit.content_hash()
+
+    @pytest.mark.parametrize("indices", [(1, 1), (-1,), (2,), (False,), (0.25,)])
+    def test_invalid_success_zero_qubits(self, indices: tuple[int, ...]) -> None:
+        """Success indices must be distinct logical qubits of the declared register."""
+        with pytest.raises(ValueError, match="success_zero_qubits"):
+            Circuit(qasm="OPENQASM 3.0;", num_qubits=2, metadata=CircuitMetadata(success_zero_qubits=indices))
+
     @pytest.mark.parametrize(
         ("num_qubits", "num_gradient", "match"),
         [
