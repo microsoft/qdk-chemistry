@@ -29,7 +29,6 @@ _SOURCE_ROOT = Path(__file__).parent / "src"
 
 #: Q# sources that are supported by ``TargetProfile.Base``.
 _BASE_PROFILE_FILES = (
-    "Loop.qs",
     "Arithmetic.qs",
     "StatePreparation.qs",
     "BinaryEncoding.qs",
