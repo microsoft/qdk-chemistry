@@ -84,12 +84,6 @@ def _run_and_dump(context, operation, *args) -> dict[int, complex]:
     return context.run(operation, 1, *args, save_events=True)[0]["events"][-1].state_dump().get_dict()
 
 
-def _logical_counts(mapper: SOSSAMapper, unitary: UnitaryRepresentation) -> dict:
-    """Return the mapped block encoding's logical resource counts."""
-    factory = mapper.run(unitary)._qsharp_factory
-    return factory.program._qdk_context.logical_counts(factory.program, *factory.parameter.values())
-
-
 def _block_encoding_action(circuit, num_system_qubits: int, system_state: np.ndarray) -> np.ndarray:
     """Apply the system block with ancillas initialized and projected to zero."""
     stride = 2 ** (circuit.num_qubits - num_system_qubits)
@@ -742,16 +736,17 @@ class TestSelectFullFidelity:
             f"the Givens chain is not the rotation U(u) of Eq. 93"
         )
 
+    @pytest.mark.parametrize("one_hot", [False, True], ids=["qrom", "one_hot"])
     @pytest.mark.parametrize("lookup_method", ["select", "skew_tree"])
-    def test_one_hot_select_without_two_body_ranks(self, qsharp_test_context, lookup_method):
-        """Check one-body-only one-hot SELECT against direct rotations."""
+    def test_one_hot_select_without_two_body_ranks(self, qsharp_test_context, lookup_method, one_hot):
+        """Check one-body-only SELECT against direct rotations."""
         angles = list(np.random.default_rng(7).uniform(0.3, 2.8, size=8))
         data = self._select_data(
             2,
             5,
             num_ranks=0,
             lookup_method=lookup_method,
-            one_hot=True,
+            one_hot=one_hot,
         )
         reference = self._run_select(qsharp_test_context, data, system_angles=angles)
         for _ in range(4):
@@ -800,7 +795,7 @@ class TestSelectFullFidelity:
         assert np.linalg.norm(qrom) == pytest.approx(1.0, abs=1e-6)
 
         fidelity = abs(np.vdot(direct, qrom)) / (np.linalg.norm(direct) * np.linalg.norm(qrom))
-        assert fidelity == pytest.approx(1.0, abs=3e-3), (
+        assert fidelity == pytest.approx(1.0, abs=1e-9), (
             f"phase-gradient and direct SELECT backends disagree: fidelity={fidelity}"
         )
 
@@ -1048,6 +1043,15 @@ class TestSelectFullFidelity:
         variant = _run_and_dump(qsharp_test_context, tests.TestSelectOnEntangledState, mutated)
         assert abs(sum(np.conj(amplitude) * variant.get(index, 0.0) for index, amplitude in reference.items())) < 0.99
 
+        # Standalone Bell-parity SELECT (walkSharesSpinParity=False) must match controlled SWAPs.
+        unshared = self._select_data(3, 5)
+        unshared["bellParitySpinSwap"] = True
+        unshared_state = _run_and_dump(qsharp_test_context, tests.TestSelectOnEntangledState, unshared)
+        overlap = abs(
+            sum(np.conj(amplitude) * unshared_state.get(index, 0.0) for index, amplitude in reference.items())
+        )
+        assert overlap == pytest.approx(1.0, abs=1e-9)
+
         # The round trip returns to |0...0> only if the parity swap is exactly the N controlled SWAPs.
         returned = [
             abs(_run_and_dump(qsharp_test_context, tests.TestSpinParitySwapRoundTrip, 4, skip).get(0, 0.0))
@@ -1064,6 +1068,7 @@ class TestOptInBlockEncodings:
         "settings",
         [
             {"inner_prepare_algorithm": "one_hot"},
+            {"inner_prepare_algorithm": "one_hot", "spin_swap": "bell_parity"},
             {"select_algorithm": "one_hot"},
             {"spin_swap": "bell_parity"},
             {
@@ -1073,7 +1078,7 @@ class TestOptInBlockEncodings:
             },
             {"select_algorithm": "direct"},
         ],
-        ids=["one_hot_inner", "one_hot_select", "bell_parity", "combined", "direct"],
+        ids=["one_hot_inner", "one_hot_inner_bell_parity", "one_hot_select", "bell_parity", "combined", "direct"],
     )
     def test_block_matches_the_default_and_detects_corrupted_data(self, qsharp_test_context, settings):
         """Check opt-in block equivalence across erasure branches and detect corrupted data."""
@@ -1125,8 +1130,10 @@ class TestOptInBlockEncodings:
             return matrix
 
         expected = block({})
+        # Only one_hot inner PREPARE compares 6-bit alias probabilities against exact direct inner PREPARE.
+        atol = 2e-3 if "inner_prepare_algorithm" in settings else 1e-9
         for _ in range(2):
-            np.testing.assert_allclose(block(settings), expected, atol=2e-3)
+            np.testing.assert_allclose(block(settings), expected, atol=atol)
 
         if "inner_prepare_algorithm" in settings:
             corrupted, row = container.inner_prepare.conditional_coefficients, 3
@@ -1140,7 +1147,9 @@ class TestOptInBlockEncodings:
     @pytest.mark.parametrize(
         "settings",
         [
+            {"inner_prepare_algorithm": "controlled_alias_sampling"},
             {"inner_prepare_algorithm": "one_hot"},
+            {"inner_prepare_algorithm": "one_hot", "spin_swap": "bell_parity"},
             {"select_algorithm": "one_hot"},
             {"spin_swap": "bell_parity"},
             {"lookup_method": "skew_tree"},
@@ -1148,7 +1157,9 @@ class TestOptInBlockEncodings:
             {"max_givens_rotation_batches": 2, "lookup_method": "skew_tree"},
         ],
         ids=[
+            "alias_inner",
             "one_hot_inner",
+            "one_hot_inner_bell_parity",
             "one_hot_select",
             "bell_parity",
             "skew_tree",
@@ -1157,7 +1168,7 @@ class TestOptInBlockEncodings:
         ],
     )
     def test_opt_in_paths_lower_to_adaptive_rif_qir(self, settings):
-        """Lower opt-in SOSSA paths to QIR under the default Adaptive_RIF profile."""
+        """Lower opt-in SOSSA paths to QIR under the default Adaptive_RIF profile (requires qdk >= 1.34)."""
         mapper = _make_sossa_mapper(
             outer_algorithm="dense_pure_state",
             inner_algorithm="direct",
@@ -1277,14 +1288,25 @@ class TestOptInSettingValidation:
         )
         assert isinstance(mapper.run(_build_sossa_unitary()), Circuit)
 
+    @pytest.mark.parametrize("select_algorithm", ["qrom_phase_gradient", "direct"])
     @pytest.mark.parametrize("bad_angle", [float("nan"), float("inf"), float("-inf")])
-    def test_rejects_nonfinite_givens_angles(self, bad_angle):
-        """Non-finite Givens angles must be rejected before integer quantization."""
+    def test_rejects_nonfinite_givens_angles(self, select_algorithm, bad_angle):
+        """Non-finite Givens angles must be rejected on all SELECT backends."""
         unitary = _build_sossa_unitary(num_orbitals=3)
         angles = unitary.get_container().select.one_body_rotation_angles
         angles.setflags(write=True)
         angles[0, 0] = bad_angle
         with pytest.raises(ValueError, match="finite"):
+            _make_sossa_mapper(select_algorithm=select_algorithm).run(unitary)
+
+    @pytest.mark.parametrize("out_of_range_angle", [5.0 * np.pi, -5.0 * np.pi, 1e20])
+    def test_rejects_out_of_range_givens_angles(self, out_of_range_angle):
+        """Angles outside [-4*pi, 4*pi] must be rejected before int64 quantization."""
+        unitary = _build_sossa_unitary(num_orbitals=3)
+        angles = unitary.get_container().select.one_body_rotation_angles
+        angles.setflags(write=True)
+        angles[0, 0] = out_of_range_angle
+        with pytest.raises(ValueError, match=r"\[-4\*pi, 4\*pi\]"):
             _make_sossa_mapper().run(unitary)
 
 

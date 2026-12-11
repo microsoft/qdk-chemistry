@@ -82,31 +82,35 @@ namespace QDKChemistry.Utils.SkewTree {
         target : Qubit[],
     ) : Unit is Adj + Ctl {
         body (...) {
-            let coefficients = SubsetXorTransform(data);
-            for (bit, qubit) in Zipped(coefficients[0], target) {
-                if bit {
-                    X(qubit);
+            if InSkewBox(0, Length(data), fields) {
+                let coefficients = SubsetXorTransform(data);
+                for (bit, qubit) in Zipped(coefficients[0], target) {
+                    if bit {
+                        X(qubit);
+                    }
                 }
-            }
-            for j in 0..Length(address) - 1 {
-                if InSkewBox(1 <<< j, Length(data), fields) {
-                    VisitSkewNode(coefficients, fields, address, 1 <<< j, j, address[j], target);
+                for j in 0..Length(address) - 1 {
+                    if InSkewBox(1 <<< j, Length(data), fields) {
+                        VisitSkewNode(coefficients, fields, address, 1 <<< j, j, address[j], target);
+                    }
                 }
             }
         }
         adjoint self;
         controlled (controls, ...) {
-            let coefficients = SubsetXorTransform(data);
-            if Length(controls) == 0 {
-                SkewTreeLookup(data, fields, address, target);
-            } elif Length(controls) == 1 {
-                VisitSkewNode(coefficients, fields, address, 0, Length(address), controls[0], target);
-            } else {
-                use root = Qubit();
-                within {
-                    Controlled X(controls, root);
-                } apply {
-                    VisitSkewNode(coefficients, fields, address, 0, Length(address), root, target);
+            if InSkewBox(0, Length(data), fields) {
+                let coefficients = SubsetXorTransform(data);
+                if Length(controls) == 0 {
+                    SkewTreeLookup(data, fields, address, target);
+                } elif Length(controls) == 1 {
+                    VisitSkewNode(coefficients, fields, address, 0, Length(address), controls[0], target);
+                } else {
+                    use root = Qubit();
+                    within {
+                        Controlled X(controls, root);
+                    } apply {
+                        VisitSkewNode(coefficients, fields, address, 0, Length(address), root, target);
+                    }
                 }
             }
         }

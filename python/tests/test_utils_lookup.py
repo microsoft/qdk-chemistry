@@ -616,6 +616,16 @@ def test_skew_tree_phase_matches_an_independent_reference(qsharp_test_utils, fie
     assert not tests.TestSkewTreePhaseAgreement(mutated, reference, fields, num_bits, num_controls)
 
 
+@pytest.mark.parametrize("num_controls", [0, 1, 2])
+def test_skew_tree_empty_box_matches_output_table(qsharp_test_context, qsharp_test_utils, num_controls):
+    """An extent-0 field leaves every address out of box and must write all zeros."""
+    data = [[True, False], [False, True]]
+    fields = [(1, 0)]
+    zero_table = [[False, False], [False, False]]
+    assert qsharp_test_context.code.QDKChemistry.Utils.SkewTree.SkewTreeOutputTable(data, fields, 1) == zero_table
+    assert qsharp_test_utils.SkewTreeTests.TestSkewTreePhaseAgreement(data, zero_table, fields, 1, num_controls)
+
+
 def test_skew_tree_costs_one_toffoli_per_box_node_and_undercuts_a_padded_select(qsharp_test_context, qsharp_test_utils):
     """Check skew-tree Toffoli counts against box size and padded SELECT."""
     fields, num_rows, width = _SKEW_TREE_SHAPES[0]

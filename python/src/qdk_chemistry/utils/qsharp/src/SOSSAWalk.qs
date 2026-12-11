@@ -61,6 +61,11 @@ namespace QDKChemistry.Utils.SOSSAWalk {
     // ═══════════════════════════════════════════════════════════════════════════
 
     /// Parameters for SELECT factory functions.
+    ///
+    /// For `MakeSelectPhaseGradient`, `OneBodyRotationAngles` and `TwoBodyRotationAngles` must be
+    /// pre-compressed into `[0, π)` so each quantized full-angle word fits in `rotationBitPrecision - 1`
+    /// bits; standalone DQ SELECT can then carry an outer-row-dependent sign that cancels inside
+    /// `B = U† · Ref_B · U`.
     struct SelectParams {
         numOrbitals : Int,
         numRanks : Int,
@@ -120,9 +125,9 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         numPhaseGradientQubits : Int,
         numOuterPrepareGradientQubits : Int,
         numFreeRiderQubits : Int,
-        /// Whether one Bell-basis parity serves the spin swaps that end SELECT and begin SELECT†;
-        /// the SELECT must then be built with `walkSharesSpinParity`.
-        sharedSpinParity : Bool,
+        /// Index into `freeRiderReg` of the `isSF` bit when the walk shares one Bell-basis parity across
+        /// SELECT and SELECT† (SELECT must then be built with `walkSharesSpinParity`), or -1 otherwise.
+        sharedSpinParityFlagIndex : Int,
     }
 
     /// The individual registers sliced out of the target register.
@@ -222,6 +227,9 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         rankFirst : Bool,
         withBEqBFlag : Bool,
     ) : Bool[][] {
+        if R == 0 {
+            return [[false, size = (last - first + 1) * wordBits + (withBEqBFlag ? 1 | 0)]];
+        }
         let bSlots = 1 <<< bBits;
         let rSlots = 1 <<< rankBits;
         let tableSize = if rankFirst { (params.numBases + 1) * rSlots } else { R * bSlots };
@@ -331,12 +339,18 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         return table;
     }
 
-    /// Encode Ry(2θ) as a full-angle word x = 2^b·θ/(2π) for the phase-gradient adder.
+    /// Encode Ry(2θ) as a compressed full-angle word x = 2^b·θ/(2π) in [0, 2^(b-1) - 1] for the phase-gradient adder.
     internal function QuantizeGivensAngle(angle : Double, bRot : Int) : Int {
+        Fact(bRot >= 2, "QuantizeGivensAngle: compressed Givens words require at least two rotation bits");
         Fact(AbsD(angle) <= 4.0 * PI(), "QuantizeGivensAngle: angle must be finite and within [-4π, 4π]");
         let scale = IntAsDouble(2 <<< bRot);
         let raw = Round(scale * angle / (4.0 * PI()));
-        ((raw % (1 <<< bRot)) + (1 <<< bRot)) % (1 <<< bRot)
+        let word = ((raw % (1 <<< bRot)) + (1 <<< bRot)) % (1 <<< bRot);
+        Fact(
+            word < (1 <<< (bRot - 1)),
+            "QuantizeGivensAngle: phase-gradient SELECT expects pre-compressed angles in [0, π) so each word fits in bRot - 1 bits"
+        );
+        word
     }
 
     /// Swap width for one streamed batch table: the clean or dirty selector's best width within
@@ -554,7 +568,7 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         numOuterIndexQubits : Int,
         numOuterPrepareGradientQubits : Int,
         numFreeRiderQubits : Int,
-        sharedSpinParity : Bool,
+        sharedSpinParityFlagIndex : Int,
         outerReg : Qubit[],
         innerReg : Qubit[],
         spinReg : Qubit[],
@@ -571,7 +585,7 @@ namespace QDKChemistry.Utils.SOSSAWalk {
             numOuterIndexQubits,
             numOuterPrepareGradientQubits,
             numFreeRiderQubits,
-            sharedSpinParity,
+            sharedSpinParityFlagIndex,
             outerReg,
             innerReg,
             spinReg,
@@ -595,7 +609,7 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         numOuterIndexQubits : Int,
         numOuterPrepareGradientQubits : Int,
         numFreeRiderQubits : Int,
-        sharedSpinParity : Bool,
+        sharedSpinParityFlagIndex : Int,
         outerReg : Qubit[],
         innerReg : Qubit[],
         spinReg : Qubit[],
@@ -609,6 +623,7 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         } else {
             []
         };
+        let shareParity = sharedSpinParityFlagIndex >= 0;
 
         within {
             outerPrepareOp(outerPrepareReg);
@@ -617,9 +632,9 @@ namespace QDKChemistry.Utils.SOSSAWalk {
             within {
                 freeRiderOp(outerIndexReg, freeRiderReg);
             } apply {
-                // With `sharedSpinParity`, SELECT omits its trailing spin swap and one parity serves it and
+                // With `shareParity`, SELECT omits its trailing spin swap and one parity serves it and
                 // SELECT†'s leading swap: the walk leaves the system unchanged between them (arXiv:2611.09822).
-                use parity = Qubit[sharedSpinParity ? 1 | 0];
+                use parity = Qubit[shareParity ? 1 | 0];
                 within {
                     within {
                         // Only SELECT touches `systemReg`, and it runs in `apply`, so it is idle and lendable here.
@@ -627,10 +642,14 @@ namespace QDKChemistry.Utils.SOSSAWalk {
                         H(spinReg[1]);
                     } apply {
                         selectOp(outerIndexReg, innerReg, spinReg, systemReg, phaseGradientReg);
-                        if sharedSpinParity {
+                        if shareParity {
+                            Fact(
+                                sharedSpinParityFlagIndex < Length(freeRiderReg),
+                                "ApplySOSSABlockEncoding: sharedSpinParityFlagIndex must lie inside freeRiderReg"
+                            );
                             let N = Length(systemReg) / 2;
                             ComputeSpinParity(systemReg[0..N - 1], systemReg[N...], parity[0]);
-                            ApplySpinParityPhase(freeRiderReg[0], spinReg[0], spinReg[1], parity[0]);
+                            ApplySpinParityPhase(freeRiderReg[sharedSpinParityFlagIndex], spinReg[0], spinReg[1], parity[0]);
                         }
                     }
                 } apply {
@@ -670,7 +689,7 @@ namespace QDKChemistry.Utils.SOSSAWalk {
             layout.numOuterIndexQubits,
             layout.numOuterPrepareGradientQubits,
             layout.numFreeRiderQubits,
-            layout.sharedSpinParity,
+            layout.sharedSpinParityFlagIndex,
             regs.outerReg,
             regs.innerReg + innerScratch,
             regs.spinReg,
@@ -742,7 +761,7 @@ namespace QDKChemistry.Utils.SOSSAWalk {
                 layout.numOuterIndexQubits,
                 layout.numOuterPrepareGradientQubits,
                 layout.numFreeRiderQubits,
-                layout.sharedSpinParity,
+                layout.sharedSpinParityFlagIndex,
                 regs.outerReg,
                 regs.innerReg + innerScratch,
                 regs.spinReg,
@@ -1157,7 +1176,8 @@ namespace QDKChemistry.Utils.SOSSAWalk {
     }
 
     /// Loads the window, applies its steps (descending if `forward`, else ascending and adjoint), measures each
-    /// word out after use and repairs the branch phases once at the end; the first step has no clean ancillas.
+    /// word out after use and repairs the branch phases once at the end; only the first step allocates temporary
+    /// clean carries, and every later step reuses the first erased word.
     internal operation StreamControlledAdderBatch(
         sfData : Bool[][],
         dqData : Bool[][],
@@ -1185,7 +1205,14 @@ namespace QDKChemistry.Utils.SOSSAWalk {
             let offset = (j - first) * wordBits;
             let word = rotTarget[offset..offset + wordBits - 1];
             let (p, c) = (j, j + 1);
-            if forward {
+            if IsEmpty(clean) {
+                use firstClean = Qubit[Length(phaseGradientReg) - 1];
+                if forward {
+                    ApplyControlledAdderGivensStep(p, c, sysRegDown, word, phaseGradientReg, firstClean);
+                } else {
+                    Adjoint ApplyControlledAdderGivensStep(p, c, sysRegDown, word, phaseGradientReg, firstClean);
+                }
+            } elif forward {
                 ApplyControlledAdderGivensStep(p, c, sysRegDown, word, phaseGradientReg, clean);
             } else {
                 Adjoint ApplyControlledAdderGivensStep(p, c, sysRegDown, word, phaseGradientReg, clean);
@@ -1223,9 +1250,9 @@ namespace QDKChemistry.Utils.SOSSAWalk {
     }
 
     /// One fermionic Givens step on modes (p, c): Ry(4π·x/2^b) on p controlled on c, made from a single
-    /// adder of `word` into the phase gradient controlled on c (:cite:`Low2026` FIG. 39, Lemma 6), costing
-    /// 2b - 2 Toffolis with b - 1 `clean` ancillas (Gidney) or 3b - 3 without (Muñoz-Coreas-Thapliyal), one below
-    /// Lemma 7 because the gradient's |−⟩ top qubit makes its controlled flip a CZ.
+    /// Gidney controlled adder of `word` into the phase gradient (:cite:`Low2026` FIG. 39, Lemma 6), costing
+    /// 2b - 2 Toffolis with b - 1 `clean` ancillas (one below Lemma 7 because the gradient's |−⟩ top qubit
+    /// makes its controlled flip a CZ).
     internal operation ApplyControlledAdderGivensStep(
         p : Int,
         c : Int,
@@ -1236,6 +1263,7 @@ namespace QDKChemistry.Utils.SOSSAWalk {
     ) : Unit is Adj {
         let n = Length(phaseGradientReg);
         Fact(Length(word) <= n, "ApplyControlledAdderGivensStep: the word must not be wider than the phase gradient");
+        Fact(Length(clean) >= n - 1, "ApplyControlledAdderGivensStep: needs at least b - 1 clean carry ancillas");
         // A compressed word is zero-extended at its top to the gradient's width.
         use pad = Qubit[n - Length(word)];
         let ctrl = sysRegDown[c];
@@ -1244,62 +1272,31 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         within {
             GivensPhaseGradientFrame(p, c, sysRegDown, g);
         } apply {
-            if Length(clean) >= n - 1 {
-                // Carries c_{i+1} = maj(a_i, g_i, c_i) are ANDed into `clean`, then g_i ^= ctrl·(a_i ⊕ c_i) unwinds them.
-                for i in 0..n - 2 {
-                    if i > 0 {
-                        CNOT(clean[i - 1], a[i]);
-                        CNOT(clean[i - 1], g[i]);
-                    }
-                    AND(a[i], g[i], clean[i]);
-                    if i > 0 {
-                        CNOT(clean[i - 1], clean[i]);
-                    }
+            // Carries c_{i+1} = maj(a_i, g_i, c_i) are ANDed into `clean`, then g_i ^= ctrl·(a_i ⊕ c_i) unwinds them.
+            for i in 0..n - 2 {
+                if i > 0 {
+                    CNOT(clean[i - 1], a[i]);
+                    CNOT(clean[i - 1], g[i]);
                 }
-                // The gradient's top qubit is |−⟩, so flipping it on ctrl·(a ⊕ c) is the phase CZ(ctrl, a ⊕ c).
-                CZ(ctrl, a[n - 1]);
-                if n > 1 {
-                    CZ(ctrl, clean[n - 2]);
+                AND(a[i], g[i], clean[i]);
+                if i > 0 {
+                    CNOT(clean[i - 1], clean[i]);
                 }
-                for i in n - 2..-1..0 {
-                    if i > 0 {
-                        CNOT(clean[i - 1], clean[i]);
-                    }
-                    Adjoint AND(a[i], g[i], clean[i]);
-                    CCNOT(ctrl, a[i], g[i]);
-                    if i > 0 {
-                        CNOT(clean[i - 1], a[i]);
-                        CNOT(clean[i - 1], g[i]);
-                    }
+            }
+            // The gradient's top qubit is |−⟩, so flipping it on ctrl·(a ⊕ c) is the phase CZ(ctrl, a ⊕ c).
+            CZ(ctrl, a[n - 1]);
+            if n > 1 {
+                CZ(ctrl, clean[n - 2]);
+            }
+            for i in n - 2..-1..0 {
+                if i > 0 {
+                    CNOT(clean[i - 1], clean[i]);
                 }
-            } else {
-                for i in 1..n - 1 {
-                    CNOT(a[i], g[i]);
-                }
-                for i in n - 2..-1..1 {
-                    CNOT(a[i], a[i + 1]);
-                }
-                for i in 0..n - 2 {
-                    CCNOT(g[i], a[i], a[i + 1]);
-                }
-                for i in n - 1..-1..1 {
-                    if i == n - 1 {
-                        CZ(ctrl, a[i]);
-                    } else {
-                        CCNOT(ctrl, a[i], g[i]);
-                    }
-                    CCNOT(g[i - 1], a[i - 1], a[i]);
-                }
-                for i in 1..n - 2 {
-                    CNOT(a[i], a[i + 1]);
-                }
-                for i in 1..n - 1 {
-                    CNOT(a[i], g[i]);
-                }
-                if n == 1 {
-                    CZ(ctrl, a[0]);
-                } else {
-                    CCNOT(ctrl, a[0], g[0]);
+                Adjoint AND(a[i], g[i], clean[i]);
+                CCNOT(ctrl, a[i], g[i]);
+                if i > 0 {
+                    CNOT(clean[i - 1], a[i]);
+                    CNOT(clean[i - 1], g[i]);
                 }
             }
         }
@@ -1683,6 +1680,10 @@ namespace QDKChemistry.Utils.SOSSAWalk {
     }
 
     /// Build a SELECT using QROM + phase gradient rotation.
+    ///
+    /// Expects `params.OneBodyRotationAngles` and `params.TwoBodyRotationAngles` pre-compressed
+    /// into `[0, π)` so each full-angle word fits in `rotationBitPrecision - 1` bits. Standalone
+    /// DQ rows can carry an outer-row-dependent sign that cancels inside `B = U† · Ref_B · U`.
     function MakeSelectPhaseGradient(
         params : SelectParams
     ) : (Qubit[], Qubit[], Qubit[], Qubit[], Qubit[]) => Unit is Adj + Ctl {

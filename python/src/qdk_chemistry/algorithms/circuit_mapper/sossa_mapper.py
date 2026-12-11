@@ -103,6 +103,8 @@ def _compressed_givens_angles(angles: np.ndarray, rot_bits: int) -> np.ndarray:
     values = np.asarray(angles, dtype=float)
     if not np.all(np.isfinite(values)):
         raise ValueError("Givens rotation angles must be finite.")
+    if not np.all(np.abs(values) <= 4.0 * np.pi):
+        raise ValueError("Givens rotation angles must lie within [-4*pi, 4*pi].")
     full = 1 << (rot_bits - 1)
     half = full >> 1
     scaled = (2.0**rot_bits * values) / (4.0 * np.pi)
@@ -250,15 +252,16 @@ class SOSSAMapper(CircuitMapper):
             )
 
         spin_parity = self._settings.get("spin_swap") == "bell_parity"
-        shared_spin_parity = spin_parity and inner_algorithm != "one_hot"
 
-        one_body_angles = container.select.one_body_rotation_angles
-        two_body_angles = container.select.two_body_rotation_angles
+        one_body_angles = np.asarray(container.select.one_body_rotation_angles, dtype=float)
+        two_body_angles = np.asarray(container.select.two_body_rotation_angles, dtype=float)
+        if not (np.all(np.isfinite(one_body_angles)) and np.all(np.isfinite(two_body_angles))):
+            raise ValueError("Givens rotation angles must be finite.")
         if algorithm in ("qrom_phase_gradient", "one_hot"):
             # The controlled adder's words sit on the one-bit-finer grid of the full angle.
             grid_bits = rot_bits + 1
-            one_body_angles = _compressed_givens_angles(np.asarray(one_body_angles), grid_bits)
-            two_body_angles = _compressed_givens_angles(np.asarray(two_body_angles), grid_bits)
+            one_body_angles = _compressed_givens_angles(one_body_angles, grid_bits)
+            two_body_angles = _compressed_givens_angles(two_body_angles, grid_bits)
 
         one_hot_angles: list[list[float]] = []
         one_hot_dq_index: list[int] = []
@@ -301,7 +304,7 @@ class SOSSAMapper(CircuitMapper):
             "oneHotPairedVectors": one_hot_pairs,
             "bellParitySpinSwap": spin_parity,
             # The mapper only embeds SELECT in the walk, which applies the shared trailing parity swap.
-            "walkSharesSpinParity": shared_spin_parity,
+            "walkSharesSpinParity": spin_parity,
         }
         if algorithm in ("qrom_phase_gradient", "one_hot"):
             return QSHARP_UTILS.SOSSAWalk.MakeSelectPhaseGradient(select_data)
@@ -344,16 +347,18 @@ class SOSSAMapper(CircuitMapper):
             )
 
         inner_algorithm = self._settings.get("inner_prepare_algorithm")
-        num_free_rider_qubits = num_free_rider_bits
+        one_hot_prefix = 0
         if inner_algorithm in ("controlled_alias_sampling", "one_hot"):
             mu_inner = self._settings.get("coefficient_bit_precision")
             if inner_algorithm == "one_hot":
                 # The one-hot x_o register sits before the free-rider bits and is loaded with them.
-                num_free_rider_qubits += container.inner_prepare.conditional_coefficients.shape[0]
+                one_hot_prefix = container.inner_prepare.conditional_coefficients.shape[0]
+            num_free_rider_qubits = num_free_rider_bits + one_hot_prefix
             num_inner_qubits = 2 * inner_prep_bits + 2 * mu_inner + 3 + num_free_rider_qubits
             num_reflect_inner = inner_prep_bits + mu_inner + 1
         elif inner_algorithm == "direct":
             # The extra qubit is the sign bit SELECT phases
+            num_free_rider_qubits = num_free_rider_bits
             num_inner_qubits = inner_prep_bits + 1 + num_free_rider_bits
             num_reflect_inner = inner_prep_bits
         else:
@@ -393,7 +398,7 @@ class SOSSAMapper(CircuitMapper):
             numReflectInner=regs["num_reflect_inner"],
             numFreeRiderQubits=num_free_rider_qubits,
             numPhaseGradientQubits=regs["num_phase_gradient_qubits"],
-            sharedSpinParity=self._settings.get("spin_swap") == "bell_parity" and inner_algorithm != "one_hot",
+            sharedSpinParityFlagIndex=one_hot_prefix if self._settings.get("spin_swap") == "bell_parity" else -1,
         )
         return regs, register_layout
 
