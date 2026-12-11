@@ -14,6 +14,7 @@
 #include <qdk/chemistry/data/symmetry/spin_channel_indices.hpp>
 #include <qdk/chemistry/data/wavefunction.hpp>
 #include <qdk/chemistry/data/wavefunction_containers/amplitude_container.hpp>
+#include <qdk/chemistry/data/wavefunction_containers/mps_wavefunction.hpp>
 #include <qdk/chemistry/data/wavefunction_containers/state_vector.hpp>
 #include <qdk/chemistry/utils/logger.hpp>
 #include <sstream>
@@ -805,6 +806,239 @@ void WavefunctionContainer::_clear_rdms() const {
   _active_two_rdm.reset();
 }
 
+void WavefunctionContainer::_serialize_rdms_to_json(nlohmann::json& j) const {
+  if (!_one_rdm_spin_traced && !_two_rdm_spin_traced && !_active_one_rdm &&
+      !_active_two_rdm) {
+    return;
+  }
+  nlohmann::json rdms;
+  if (_one_rdm_spin_traced) {
+    const bool complex =
+        detail::is_matrix_variant_complex(*_one_rdm_spin_traced);
+    rdms["is_one_rdm_spin_traced_complex"] = complex;
+    rdms["one_rdm_spin_traced"] =
+        matrix_variant_to_json(*_one_rdm_spin_traced, complex);
+  }
+  if (_two_rdm_spin_traced) {
+    const bool complex =
+        detail::is_vector_variant_complex(*_two_rdm_spin_traced);
+    rdms["is_two_rdm_spin_traced_complex"] = complex;
+    rdms["two_rdm_spin_traced"] =
+        vector_variant_to_json(*_two_rdm_spin_traced, complex);
+  }
+  if (_active_one_rdm) {
+    rdms["active_one_rdm"] = std::visit(
+        [](const auto& tensor) { return tensor.to_json(); }, *_active_one_rdm);
+  }
+  if (_active_two_rdm) {
+    rdms["active_two_rdm"] = std::visit(
+        [](const auto& tensor) { return tensor.to_json(); }, *_active_two_rdm);
+  }
+  j["rdms"] = std::move(rdms);
+}
+
+void WavefunctionContainer::_deserialize_rdms_from_json(
+    const nlohmann::json& j) {
+  _clear_rdms();
+  if (!j.contains("rdms")) return;
+  const auto& rdms = j.at("rdms");
+  if (!rdms.is_object()) {
+    throw std::invalid_argument("Stored RDMs must be a JSON object.");
+  }
+  if (rdms.contains("one_rdm_spin_traced")) {
+    _one_rdm_spin_traced =
+        std::make_shared<MatrixVariant>(json_to_matrix_variant(
+            rdms.at("one_rdm_spin_traced"),
+            rdms.value("is_one_rdm_spin_traced_complex", false)));
+  }
+  if (rdms.contains("two_rdm_spin_traced")) {
+    _two_rdm_spin_traced =
+        std::make_shared<VectorVariant>(json_to_vector_variant(
+            rdms.at("two_rdm_spin_traced"),
+            rdms.value("is_two_rdm_spin_traced_complex", false)));
+  }
+  if (rdms.contains("active_one_rdm")) {
+    const auto& tensor = rdms.at("active_one_rdm");
+    if (tensor.at("scalar").get<std::string>() == "complex") {
+      _active_one_rdm = std::make_shared<SymmetryBlockedTensorVariant<2>>(
+          std::move(*SymmetryBlockedTensor<2, std::complex<double>>::from_json(
+              tensor)));
+    } else {
+      _active_one_rdm = std::make_shared<SymmetryBlockedTensorVariant<2>>(
+          std::move(*SymmetryBlockedTensor<2>::from_json(tensor)));
+    }
+  }
+  if (rdms.contains("active_two_rdm")) {
+    const auto& tensor = rdms.at("active_two_rdm");
+    if (tensor.at("scalar").get<std::string>() == "complex") {
+      _active_two_rdm = std::make_shared<SymmetryBlockedTensorVariant<4>>(
+          std::move(*SymmetryBlockedTensor<4, std::complex<double>>::from_json(
+              tensor)));
+    } else {
+      _active_two_rdm = std::make_shared<SymmetryBlockedTensorVariant<4>>(
+          std::move(*SymmetryBlockedTensor<4>::from_json(tensor)));
+    }
+  }
+}
+
+void WavefunctionContainer::_serialize_rdms_to_hdf5(H5::Group& group) const {
+  if (!_one_rdm_spin_traced && !_two_rdm_spin_traced && !_active_one_rdm &&
+      !_active_two_rdm) {
+    return;
+  }
+  auto rdms = group.createGroup("rdms");
+  if (_one_rdm_spin_traced) {
+    save_matrix_variant_to_group_with_complex_attr(
+        _one_rdm_spin_traced, rdms, "one_rdm_spin_traced",
+        "is_one_rdm_spin_traced_complex");
+  }
+  if (_two_rdm_spin_traced) {
+    save_vector_variant_to_group_with_complex_attr(
+        _two_rdm_spin_traced, rdms, "two_rdm_spin_traced",
+        "is_two_rdm_spin_traced_complex");
+  }
+  if (_active_one_rdm) {
+    auto tensor = rdms.createGroup("active_one_rdm");
+    hbool_t complex = _active_one_rdm->index() == 1 ? 1 : 0;
+    tensor
+        .createAttribute("is_complex", H5::PredType::NATIVE_HBOOL,
+                         H5::DataSpace(H5S_SCALAR))
+        .write(H5::PredType::NATIVE_HBOOL, &complex);
+    std::visit([&](const auto& value) { value.to_hdf5(tensor); },
+               *_active_one_rdm);
+  }
+  if (_active_two_rdm) {
+    auto tensor = rdms.createGroup("active_two_rdm");
+    hbool_t complex = _active_two_rdm->index() == 1 ? 1 : 0;
+    tensor
+        .createAttribute("is_complex", H5::PredType::NATIVE_HBOOL,
+                         H5::DataSpace(H5S_SCALAR))
+        .write(H5::PredType::NATIVE_HBOOL, &complex);
+    std::visit([&](const auto& value) { value.to_hdf5(tensor); },
+               *_active_two_rdm);
+  }
+}
+
+void WavefunctionContainer::_deserialize_rdms_from_hdf5(H5::Group& group) {
+  _clear_rdms();
+  if (!group.nameExists("rdms")) return;
+  auto rdms = group.openGroup("rdms");
+  if (rdms.nameExists("one_rdm_spin_traced")) {
+    hbool_t complex = 0;
+    if (rdms.attrExists("is_one_rdm_spin_traced_complex")) {
+      rdms.openAttribute("is_one_rdm_spin_traced_complex")
+          .read(H5::PredType::NATIVE_HBOOL, &complex);
+    }
+    _one_rdm_spin_traced =
+        std::make_shared<MatrixVariant>(load_matrix_variant_from_group(
+            rdms, "one_rdm_spin_traced", complex != 0));
+  }
+  if (rdms.nameExists("two_rdm_spin_traced")) {
+    hbool_t complex = 0;
+    if (rdms.attrExists("is_two_rdm_spin_traced_complex")) {
+      rdms.openAttribute("is_two_rdm_spin_traced_complex")
+          .read(H5::PredType::NATIVE_HBOOL, &complex);
+    }
+    _two_rdm_spin_traced =
+        std::make_shared<VectorVariant>(load_vector_variant_from_group(
+            rdms, "two_rdm_spin_traced", complex != 0));
+  }
+  if (rdms.nameExists("active_one_rdm")) {
+    auto tensor = rdms.openGroup("active_one_rdm");
+    hbool_t complex = 0;
+    tensor.openAttribute("is_complex")
+        .read(H5::PredType::NATIVE_HBOOL, &complex);
+    if (complex) {
+      _active_one_rdm = std::make_shared<SymmetryBlockedTensorVariant<2>>(
+          std::move(*SymmetryBlockedTensor<2, std::complex<double>>::from_hdf5(
+              tensor)));
+    } else {
+      _active_one_rdm = std::make_shared<SymmetryBlockedTensorVariant<2>>(
+          std::move(*SymmetryBlockedTensor<2>::from_hdf5(tensor)));
+    }
+  }
+  if (rdms.nameExists("active_two_rdm")) {
+    auto tensor = rdms.openGroup("active_two_rdm");
+    hbool_t complex = 0;
+    tensor.openAttribute("is_complex")
+        .read(H5::PredType::NATIVE_HBOOL, &complex);
+    if (complex) {
+      _active_two_rdm = std::make_shared<SymmetryBlockedTensorVariant<4>>(
+          std::move(*SymmetryBlockedTensor<4, std::complex<double>>::from_hdf5(
+              tensor)));
+    } else {
+      _active_two_rdm = std::make_shared<SymmetryBlockedTensorVariant<4>>(
+          std::move(*SymmetryBlockedTensor<4>::from_hdf5(tensor)));
+    }
+  }
+}
+
+namespace {
+
+using RowMajorMatrix =
+    Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+
+// Entropy matrices are stored row-major with explicit dimensions.
+void entropy_matrix_to_json(nlohmann::json& j, const std::string& key,
+                            const Eigen::MatrixXd& matrix) {
+  j[key + "_rows"] = matrix.rows();
+  j[key + "_cols"] = matrix.cols();
+  std::vector<double> data(matrix.size());
+  Eigen::Map<RowMajorMatrix>(data.data(), matrix.rows(), matrix.cols()) =
+      matrix;
+  j[key] = data;
+}
+
+std::optional<Eigen::MatrixXd> entropy_matrix_from_json(
+    const nlohmann::json& j, const std::string& key) {
+  if (!j.contains(key)) return std::nullopt;
+  std::vector<double> data = j.at(key);
+  const auto rows = j.value(key + "_rows", static_cast<Eigen::Index>(0));
+  const auto cols = j.value(key + "_cols", static_cast<Eigen::Index>(0));
+  // An empty matrix (a zero dimension and no data) is valid.
+  const bool matches =
+      rows >= 0 && cols >= 0 &&
+      (rows == 0 ? data.empty()
+                 : data.size() / static_cast<std::size_t>(rows) ==
+                           static_cast<std::size_t>(cols) &&
+                       data.size() % static_cast<std::size_t>(rows) == 0);
+  if (!matches) {
+    throw std::runtime_error("Serialized " + key +
+                             " dimensions do not match its data.");
+  }
+  return Eigen::MatrixXd(Eigen::Map<RowMajorMatrix>(data.data(), rows, cols));
+}
+
+void entropy_matrix_to_hdf5(H5::Group& group, const std::string& name,
+                            const Eigen::MatrixXd& matrix) {
+  hsize_t dims[2] = {static_cast<hsize_t>(matrix.rows()),
+                     static_cast<hsize_t>(matrix.cols())};
+  H5::DataSpace space(2, dims);
+  H5::DataSet dataset =
+      group.createDataSet(name, H5::PredType::NATIVE_DOUBLE, space);
+  // Eigen is column-major; transpose to row-major for HDF5
+  const RowMajorMatrix row_major = matrix;
+  dataset.write(row_major.data(), H5::PredType::NATIVE_DOUBLE);
+}
+
+std::optional<Eigen::MatrixXd> entropy_matrix_from_hdf5(
+    H5::Group& group, const std::string& name) {
+  if (!group.nameExists(name)) return std::nullopt;
+  H5::DataSet dataset = group.openDataSet(name);
+  H5::DataSpace space = dataset.getSpace();
+  if (space.getSimpleExtentNdims() != 2) {
+    throw std::runtime_error("Serialized " + name +
+                             " must be a two-dimensional dataset.");
+  }
+  hsize_t dims[2];
+  space.getSimpleExtentDims(dims);
+  RowMajorMatrix row_major(dims[0], dims[1]);
+  dataset.read(row_major.data(), H5::PredType::NATIVE_DOUBLE);
+  return Eigen::MatrixXd(row_major);
+}
+
+}  // namespace
+
 void WavefunctionContainer::_serialize_entropies_to_json(
     nlohmann::json& j) const {
   QDK_LOG_TRACE_ENTERING();
@@ -815,14 +1049,11 @@ void WavefunctionContainer::_serialize_entropies_to_json(
         _entropies.single_orbital->data() + _entropies.single_orbital->size());
   }
   if (_entropies.mutual_information) {
-    const auto& mi = *_entropies.mutual_information;
-    j["mutual_information_rows"] = mi.rows();
-    j["mutual_information_cols"] = mi.cols();
-    std::vector<double> mi_data(mi.rows() * mi.cols());
-    Eigen::Map<
-        Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>(
-        mi_data.data(), mi.rows(), mi.cols()) = mi;
-    j["mutual_information"] = mi_data;
+    entropy_matrix_to_json(j, "mutual_information",
+                           *_entropies.mutual_information);
+  }
+  if (_entropies.two_orbital) {
+    entropy_matrix_to_json(j, "two_orbital_entropies", *_entropies.two_orbital);
   }
 }
 
@@ -906,88 +1137,10 @@ std::unique_ptr<WavefunctionContainer> WavefunctionContainer::from_json(
       entropies.single_orbital =
           Eigen::Map<Eigen::VectorXd>(soe_data.data(), soe_data.size());
     }
-    if (j.contains("mutual_information")) {
-      std::vector<double> mi_data = j["mutual_information"];
-      Eigen::Index mi_rows =
-          j.value("mutual_information_rows", static_cast<Eigen::Index>(0));
-      Eigen::Index mi_cols =
-          j.value("mutual_information_cols", static_cast<Eigen::Index>(0));
-      if (mi_rows > 0 && mi_cols > 0 &&
-          static_cast<size_t>(mi_rows * mi_cols) == mi_data.size()) {
-        entropies.mutual_information =
-            Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic,
-                                     Eigen::RowMajor>>(mi_data.data(), mi_rows,
-                                                       mi_cols);
-      }
-    }
-
-    // Load RDMs if they are available
-    if (j.contains("rdms")) {
-      const auto& rdm_json = j["rdms"];
-
-      std::shared_ptr<MatrixVariant> one_rdm_spin_traced;
-      std::shared_ptr<VectorVariant> two_rdm_spin_traced;
-      std::shared_ptr<const SymmetryBlockedTensorVariant<2>> active_one_rdm;
-      std::shared_ptr<const SymmetryBlockedTensorVariant<4>> active_two_rdm;
-
-      if (rdm_json.contains("one_rdm_spin_traced")) {
-        bool is_complex =
-            rdm_json.value("is_one_rdm_spin_traced_complex", false);
-        one_rdm_spin_traced =
-            std::make_shared<MatrixVariant>(json_to_matrix_variant(
-                rdm_json["one_rdm_spin_traced"], is_complex));
-      }
-      if (rdm_json.contains("two_rdm_spin_traced")) {
-        bool is_complex =
-            rdm_json.value("is_two_rdm_spin_traced_complex", false);
-        two_rdm_spin_traced =
-            std::make_shared<VectorVariant>(json_to_vector_variant(
-                rdm_json["two_rdm_spin_traced"], is_complex));
-      }
-      if (rdm_json.contains("active_one_rdm")) {
-        const auto& sub = rdm_json["active_one_rdm"];
-        if (sub.at("scalar").get<std::string>() == "complex") {
-          active_one_rdm =
-              std::make_shared<SymmetryBlockedTensorVariant<2>>(std::move(
-                  *SymmetryBlockedTensor<2, std::complex<double>>::from_json(
-                      sub)));
-        } else {
-          active_one_rdm = std::make_shared<SymmetryBlockedTensorVariant<2>>(
-              std::move(*SymmetryBlockedTensor<2, double>::from_json(sub)));
-        }
-      }
-      if (rdm_json.contains("active_two_rdm")) {
-        const auto& sub = rdm_json["active_two_rdm"];
-        if (sub.at("scalar").get<std::string>() == "complex") {
-          active_two_rdm =
-              std::make_shared<SymmetryBlockedTensorVariant<4>>(std::move(
-                  *SymmetryBlockedTensor<4, std::complex<double>>::from_json(
-                      sub)));
-        } else {
-          active_two_rdm = std::make_shared<SymmetryBlockedTensorVariant<4>>(
-              std::move(*SymmetryBlockedTensor<4, double>::from_json(sub)));
-        }
-      }
-
-      bool has_any = one_rdm_spin_traced || two_rdm_spin_traced ||
-                     active_one_rdm || active_two_rdm;
-
-      if (has_any) {
-        if (container_type == "state_vector" || container_type == "cas" ||
-            container_type == "sci" || container_type == "sd") {
-          return std::make_unique<StateVectorContainer>(
-              coefficients, determinants, orbitals,
-              std::move(one_rdm_spin_traced), std::move(two_rdm_spin_traced),
-              std::move(active_one_rdm), std::move(active_two_rdm), sector,
-              entropies, type);
-        } else {
-          throw std::runtime_error(
-              "RDMs are only supported for state-vector containers in "
-              "WavefunctionContainer::from_json. Container type: " +
-              container_type);
-        }
-      }
-    }
+    entropies.mutual_information =
+        entropy_matrix_from_json(j, "mutual_information");
+    entropies.two_orbital =
+        entropy_matrix_from_json(j, "two_orbital_entropies");
 
     // Legacy container_type values "cas" and "sci" are accepted here to
     // support forward-looking back-compat: once the deferred 0.1.0 reader is
@@ -995,9 +1148,11 @@ std::unique_ptr<WavefunctionContainer> WavefunctionContainer::from_json(
     // will load through this path without additional changes.
     if (container_type == "state_vector" || container_type == "cas" ||
         container_type == "sci" || container_type == "sd") {
-      return std::make_unique<StateVectorContainer>(
+      auto result = std::make_unique<StateVectorContainer>(
           coefficients, determinants, orbitals, std::nullopt, std::nullopt,
           sector, entropies, type);
+      result->_deserialize_rdms_from_json(j);
+      return result;
     } else {
       throw std::runtime_error(
           "Unrecognized container_type '" + container_type +
@@ -1515,6 +1670,8 @@ std::shared_ptr<Wavefunction> Wavefunction::from_json(const nlohmann::json& j) {
     } else if (container_type == "amplitude" ||
                container_type == "coupled_cluster" || container_type == "mp2") {
       container = AmplitudeContainer::from_json(j["container"]);
+    } else if (container_type == "mps") {
+      container = MPSContainer::from_json(j["container"]);
     } else {
       throw std::runtime_error("Unknown container type: " + container_type);
     }
@@ -1612,6 +1769,8 @@ std::shared_ptr<Wavefunction> Wavefunction::from_hdf5(H5::Group& group) {
     } else if (container_type == "amplitude" ||
                container_type == "coupled_cluster" || container_type == "mp2") {
       container = AmplitudeContainer::from_hdf5(container_group);
+    } else if (container_type == "mps") {
+      container = MPSContainer::from_hdf5(container_group);
     } else {
       throw std::runtime_error("Unknown container type: " + container_type);
     }
@@ -1757,42 +1916,7 @@ void WavefunctionContainer::to_hdf5(H5::Group& group) const {
       get_configuration_set().to_hdf5(config_set_group);
     }
 
-    // Serialize RDMs (if any) — spin-traced via Eigen helpers, active-space
-    // via the canonical SBT serializer.
-    {
-      bool has_any_rdm =
-          _one_rdm_spin_traced != nullptr || _two_rdm_spin_traced != nullptr ||
-          _active_one_rdm != nullptr || _active_two_rdm != nullptr;
-      if (has_any_rdm) {
-        H5::Group rdm_group = group.createGroup("rdms");
-        if (_one_rdm_spin_traced != nullptr) {
-          save_matrix_variant_to_group_with_complex_attr(
-              _one_rdm_spin_traced, rdm_group, "one_rdm_spin_traced",
-              "is_one_rdm_spin_traced_complex");
-        }
-        if (_two_rdm_spin_traced != nullptr) {
-          save_vector_variant_to_group_with_complex_attr(
-              _two_rdm_spin_traced, rdm_group, "two_rdm_spin_traced",
-              "is_two_rdm_spin_traced_complex");
-        }
-        if (_active_one_rdm != nullptr) {
-          H5::Group sub = rdm_group.createGroup("active_one_rdm");
-          hbool_t is_complex = _active_one_rdm->index() == 1 ? 1 : 0;
-          sub.createAttribute("is_complex", H5::PredType::NATIVE_HBOOL,
-                              H5::DataSpace(H5S_SCALAR))
-              .write(H5::PredType::NATIVE_HBOOL, &is_complex);
-          std::visit([&](const auto& t) { t.to_hdf5(sub); }, *_active_one_rdm);
-        }
-        if (_active_two_rdm != nullptr) {
-          H5::Group sub = rdm_group.createGroup("active_two_rdm");
-          hbool_t is_complex = _active_two_rdm->index() == 1 ? 1 : 0;
-          sub.createAttribute("is_complex", H5::PredType::NATIVE_HBOOL,
-                              H5::DataSpace(H5S_SCALAR))
-              .write(H5::PredType::NATIVE_HBOOL, &is_complex);
-          std::visit([&](const auto& t) { t.to_hdf5(sub); }, *_active_two_rdm);
-        }
-      }
-    }
+    _serialize_rdms_to_hdf5(group);
 
     // Serialize entropies if available
     if (_entropies.single_orbital) {
@@ -1804,16 +1928,12 @@ void WavefunctionContainer::to_hdf5(H5::Group& group) const {
                         H5::PredType::NATIVE_DOUBLE);
     }
     if (_entropies.mutual_information) {
-      const auto& mi = *_entropies.mutual_information;
-      hsize_t mi_dims[2] = {static_cast<hsize_t>(mi.rows()),
-                            static_cast<hsize_t>(mi.cols())};
-      H5::DataSpace mi_space(2, mi_dims);
-      H5::DataSet mi_dataset = group.createDataSet(
-          "mutual_information", H5::PredType::NATIVE_DOUBLE, mi_space);
-      // Eigen is column-major; transpose to row-major for HDF5
-      Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>
-          mi_row_major = mi;
-      mi_dataset.write(mi_row_major.data(), H5::PredType::NATIVE_DOUBLE);
+      entropy_matrix_to_hdf5(group, "mutual_information",
+                             *_entropies.mutual_information);
+    }
+    if (_entropies.two_orbital) {
+      entropy_matrix_to_hdf5(group, "two_orbital_entropies",
+                             *_entropies.two_orbital);
     }
 
   } catch (const H5::Exception& e) {
@@ -1931,101 +2051,18 @@ std::unique_ptr<WavefunctionContainer> WavefunctionContainer::from_hdf5(
       soe_dataset.read(soe_vec.data(), H5::PredType::NATIVE_DOUBLE);
       entropies.single_orbital = soe_vec;
     }
-    if (group.nameExists("mutual_information")) {
-      H5::DataSet mi_dataset = group.openDataSet("mutual_information");
-      H5::DataSpace mi_space = mi_dataset.getSpace();
-      hsize_t mi_dims[2];
-      mi_space.getSimpleExtentDims(mi_dims);
-      Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>
-          mi_row_major(mi_dims[0], mi_dims[1]);
-      mi_dataset.read(mi_row_major.data(), H5::PredType::NATIVE_DOUBLE);
-      entropies.mutual_information = Eigen::MatrixXd(mi_row_major);
-    }
-
-    // Load RDMs if they are available
-    if (group.nameExists("rdms")) {
-      H5::Group rdm_group = group.openGroup("rdms");
-
-      std::shared_ptr<MatrixVariant> one_rdm_spin_traced;
-      std::shared_ptr<VectorVariant> two_rdm_spin_traced;
-      std::shared_ptr<const SymmetryBlockedTensorVariant<2>> active_one_rdm;
-      std::shared_ptr<const SymmetryBlockedTensorVariant<4>> active_two_rdm;
-
-      if (rdm_group.nameExists("one_rdm_spin_traced")) {
-        bool is_complex = false;
-        if (rdm_group.attrExists("is_one_rdm_spin_traced_complex")) {
-          hbool_t flag;
-          rdm_group.openAttribute("is_one_rdm_spin_traced_complex")
-              .read(H5::PredType::NATIVE_HBOOL, &flag);
-          is_complex = (flag != 0);
-        }
-        one_rdm_spin_traced =
-            std::make_shared<MatrixVariant>(load_matrix_variant_from_group(
-                rdm_group, "one_rdm_spin_traced", is_complex));
-      }
-      if (rdm_group.nameExists("two_rdm_spin_traced")) {
-        bool is_complex = false;
-        if (rdm_group.attrExists("is_two_rdm_spin_traced_complex")) {
-          hbool_t flag;
-          rdm_group.openAttribute("is_two_rdm_spin_traced_complex")
-              .read(H5::PredType::NATIVE_HBOOL, &flag);
-          is_complex = (flag != 0);
-        }
-        two_rdm_spin_traced =
-            std::make_shared<VectorVariant>(load_vector_variant_from_group(
-                rdm_group, "two_rdm_spin_traced", is_complex));
-      }
-      if (rdm_group.nameExists("active_one_rdm")) {
-        H5::Group sub = rdm_group.openGroup("active_one_rdm");
-        hbool_t is_complex = 0;
-        sub.openAttribute("is_complex")
-            .read(H5::PredType::NATIVE_HBOOL, &is_complex);
-        if (is_complex) {
-          active_one_rdm =
-              std::make_shared<SymmetryBlockedTensorVariant<2>>(std::move(
-                  *SymmetryBlockedTensor<2, std::complex<double>>::from_hdf5(
-                      sub)));
-        } else {
-          active_one_rdm = std::make_shared<SymmetryBlockedTensorVariant<2>>(
-              std::move(*SymmetryBlockedTensor<2, double>::from_hdf5(sub)));
-        }
-      }
-      if (rdm_group.nameExists("active_two_rdm")) {
-        H5::Group sub = rdm_group.openGroup("active_two_rdm");
-        hbool_t is_complex = 0;
-        sub.openAttribute("is_complex")
-            .read(H5::PredType::NATIVE_HBOOL, &is_complex);
-        if (is_complex) {
-          active_two_rdm =
-              std::make_shared<SymmetryBlockedTensorVariant<4>>(std::move(
-                  *SymmetryBlockedTensor<4, std::complex<double>>::from_hdf5(
-                      sub)));
-        } else {
-          active_two_rdm = std::make_shared<SymmetryBlockedTensorVariant<4>>(
-              std::move(*SymmetryBlockedTensor<4, double>::from_hdf5(sub)));
-        }
-      }
-
-      bool has_any = one_rdm_spin_traced || two_rdm_spin_traced ||
-                     active_one_rdm || active_two_rdm;
-
-      if (has_any) {
-        if (container_type == "state_vector" || container_type == "cas" ||
-            container_type == "sci" || container_type == "sd") {
-          return std::make_unique<StateVectorContainer>(
-              coefficients, determinants, orbitals,
-              std::move(one_rdm_spin_traced), std::move(two_rdm_spin_traced),
-              std::move(active_one_rdm), std::move(active_two_rdm), sector,
-              entropies, type);
-        }
-      }
-    }
+    entropies.mutual_information =
+        entropy_matrix_from_hdf5(group, "mutual_information");
+    entropies.two_orbital =
+        entropy_matrix_from_hdf5(group, "two_orbital_entropies");
 
     if (container_type == "state_vector" || container_type == "cas" ||
         container_type == "sci" || container_type == "sd") {
-      return std::make_unique<StateVectorContainer>(
+      auto result = std::make_unique<StateVectorContainer>(
           coefficients, determinants, orbitals, std::nullopt, std::nullopt,
           sector, entropies, type);
+      result->_deserialize_rdms_from_hdf5(group);
+      return result;
     } else {
       throw std::runtime_error(
           "Did not expect to get here for containers other than "
@@ -2084,6 +2121,27 @@ std::string Wavefunction::get_summary() const {
   std::ostringstream oss;
   oss << "Wavefunction Summary:\n";
   oss << "  Container type: " << _container->get_container_type() << "\n";
+  if (has_container_type<MPSContainer>()) {
+    const auto& mps = get_container<MPSContainer>();
+    oss << "  Number of MPS sites: " << mps.num_sites() << "\n";
+    oss << "  Complex: " << (mps.is_complex() ? "yes" : "no") << "\n";
+    oss << "  Orthogonality center: "
+        << (mps.orthogonality_center()
+                ? std::to_string(*mps.orthogonality_center())
+                : "unspecified")
+        << "\n";
+    oss << "  Total particles: "
+        << (mps.has_active_num_particles()
+                ? mps.total_num_particles()->get_summary()
+                : "unavailable")
+        << "\n";
+    oss << "  Active particles: "
+        << (mps.has_active_num_particles()
+                ? mps.active_num_particles()->get_summary()
+                : "unavailable")
+        << "\n";
+    return oss.str();
+  }
   oss << "  Number of determinants: " << size() << "\n";
   oss << "  Wavefunction type: "
       << (get_type() == WavefunctionType::SelfDual ? "SelfDual" : "NotSelfDual")
