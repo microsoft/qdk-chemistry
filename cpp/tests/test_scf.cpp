@@ -756,7 +756,7 @@ TEST_F(ScfTest, LithiumRangeSeparatedDftDirectEnergyUks) {
 
   auto [energy, wavefunction] = scf_solver->run(lithium, 0, 2, "sto-3g");
 
-  EXPECT_NEAR(energy, -7.3499880727469851, testing::scf_energy_tolerance);
+  EXPECT_NEAR(energy, -7.349944245422233, testing::scf_energy_tolerance);
   EXPECT_FALSE(wavefunction->get_orbitals()->is_restricted());
 }
 
@@ -1764,4 +1764,83 @@ TEST_F(ScfTest, C4H_ROHF_LinearlyDependentAO) {
   EXPECT_EQ(orbitals->get_num_molecular_orbitals(), 139);
   // PySCF ROHF reference with the same 1e-6 overlap cutoff.
   EXPECT_NEAR(energy, -151.81510534420579, testing::scf_energy_tolerance);
+}
+
+// Regression test for #832: verify direct ERI screening includes the beta
+// density block in both build_JK and get_gradients by swapping (I, 0) and
+// (0, I) spin densities on H2/sto-3g.
+TEST_F(ScfTest, DirectEriBetaOnlyDensityMatchesAlphaOnly) {
+  namespace qcs = qdk::chemistry::scf;
+  auto h2 = std::make_shared<Structure>(
+      std::vector<Eigen::Vector3d>{{0.0, 0.0, 0.0}, {0.0, 0.0, 1.4}},
+      std::vector<std::string>{"H", "H"});
+  auto mol = qdk::chemistry::utils::microsoft::convert_to_molecule(*h2, 0, 1);
+  auto basis = qcs::BasisSet::from_database_json(
+      mol, "sto-3g", qcs::BasisMode::PSI4, /*pure=*/true);
+
+  qcs::SCFConfig cfg{};
+  cfg.mpi = qcs::ParallelConfig{1, 0, 1, 0};
+  cfg.scf_orbital_type = qcs::SCFOrbitalType::Unrestricted;
+  cfg.eri.method = qcs::ERIMethod::Libint2Direct;
+  cfg.eri.eri_threshold = 1e-12;
+  auto eri = qcs::ERI::create(*basis, cfg, 0.0);
+
+  const int nbf = basis->num_atomic_orbitals;
+  qcs::RowMajorMatrix P_a = qcs::RowMajorMatrix::Zero(2 * nbf, nbf);
+  qcs::RowMajorMatrix P_b = qcs::RowMajorMatrix::Zero(2 * nbf, nbf);
+  P_a.topRows(nbf).setIdentity();
+  P_b.bottomRows(nbf).setIdentity();
+
+  qcs::RowMajorMatrix J_a(2 * nbf, nbf), K_a(2 * nbf, nbf);
+  qcs::RowMajorMatrix J_b(2 * nbf, nbf), K_b(2 * nbf, nbf);
+  eri->build_JK(P_a.data(), J_a.data(), K_a.data(), 1.0, 0.0, 0.0);
+  eri->build_JK(P_b.data(), J_b.data(), K_b.data(), 1.0, 0.0, 0.0);
+  EXPECT_GT(J_a.topRows(nbf).cwiseAbs().maxCoeff(), 1.0);
+  EXPECT_GT(K_a.topRows(nbf).cwiseAbs().maxCoeff(), 1.0);
+  EXPECT_TRUE(J_b.topRows(nbf).isZero(1e-12));
+  EXPECT_TRUE(K_b.topRows(nbf).isZero(1e-12));
+  EXPECT_TRUE(J_b.bottomRows(nbf).isApprox(J_a.topRows(nbf), 1e-12));
+  EXPECT_TRUE(K_b.bottomRows(nbf).isApprox(K_a.topRows(nbf), 1e-12));
+
+  qcs::RowMajorMatrix dJ_a = qcs::RowMajorMatrix::Zero(3, 2);
+  qcs::RowMajorMatrix dK_a = qcs::RowMajorMatrix::Zero(3, 2);
+  qcs::RowMajorMatrix dJ_b = qcs::RowMajorMatrix::Zero(3, 2);
+  qcs::RowMajorMatrix dK_b = qcs::RowMajorMatrix::Zero(3, 2);
+  eri->get_gradients(P_a.data(), dJ_a.data(), dK_a.data(), 1.0, 0.0, 0.0);
+  eri->get_gradients(P_b.data(), dJ_b.data(), dK_b.data(), 1.0, 0.0, 0.0);
+  EXPECT_GT(dJ_a.cwiseAbs().maxCoeff(), 0.1);
+  EXPECT_GT(dK_a.cwiseAbs().maxCoeff(), 0.1);
+  EXPECT_TRUE(dJ_b.isApprox(dJ_a, 1e-12));
+  EXPECT_TRUE(dK_b.isApprox(dK_a, 1e-12));
+}
+
+// Regression test for #832: verify default direct incremental-Fock SCF agrees
+// with incore ERI on open-shell atoms where delta P_alpha vanishes before
+// delta P_beta converges.
+TEST_F(ScfTest, OpenShellDirectEriMatchesIncore) {
+  struct Case {
+    const char* symbol;
+    const char* scf_type;
+  };
+  for (const auto& c : std::array<Case, 3>{{{"Li", "unrestricted"},
+                                            {"Na", "unrestricted"},
+                                            {"Li", "restricted"}}}) {
+    SCOPED_TRACE(std::string(c.symbol) + " " + c.scf_type);
+    auto atom = std::make_shared<Structure>(
+        std::vector<Eigen::Vector3d>{{0.0, 0.0, 0.0}},
+        std::vector<std::string>{c.symbol});
+    auto run = [&](const char* eri_method) {
+      auto solver = ScfSolverFactory::create("qdk");
+      solver->settings().set("method", "hf");
+      solver->settings().set("scf_type", c.scf_type);
+      solver->settings().set("eri_method", eri_method);
+      solver->settings().set("nthreads", 1);
+      return solver->run(atom, 0, 2, "sto-3g").first;
+    };
+    double e_direct = 0.0;
+    double e_incore = 0.0;
+    EXPECT_NO_THROW(e_direct = run("direct"));
+    EXPECT_NO_THROW(e_incore = run("incore"));
+    EXPECT_NEAR(e_direct, e_incore, testing::scf_energy_tolerance);
+  }
 }
