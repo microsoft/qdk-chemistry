@@ -92,6 +92,44 @@ class TestPauliSequenceMapperNonControlled:
         trace = circuit.get_qre_application().get_trace()
         assert (trace.compute_qubits, trace.memory_qubits or 0) == expected_split
 
+    @pytest.mark.parametrize("repetitions", [0, 1, 2, 4, 100])
+    @pytest.mark.parametrize("capacity", [1, 2, 3])
+    @pytest.mark.parametrize("endpoints", [False, True])
+    @pytest.mark.parametrize("variant", [0, 1, 2, 3])
+    def test_repeated_memory_traffic(
+        self, qsharp_test_context, qsharp_test_utils, repetitions, capacity, endpoints, variant
+    ):
+        """Repeated Pauli traffic matches unrolling, including its functors and endpoints."""
+        operation = qsharp_test_utils.LoopTests.TestPauliTraffic
+        args = (repetitions, capacity, endpoints, variant)
+        actual = qsharp_test_context.logical_counts(operation, *args, False)
+        expected = qsharp_test_context.logical_counts(operation, *args, True)
+        for key in ("readFromMemoryCount", "writeToMemoryCount"):
+            assert actual.get(key, 0) == expected.get(key, 0)
+
+    @pytest.mark.parametrize("repetitions", [0, 1, 2, 4, 8])
+    @pytest.mark.parametrize("warmup", [1, 2])
+    @pytest.mark.parametrize("variant", [0, 1, 2, 3])
+    @pytest.mark.parametrize("adjoint_only", [False, True])
+    def test_loop_warms_before_extrapolation(
+        self, qsharp_test_context, qsharp_test_utils, repetitions, warmup, variant, adjoint_only
+    ):
+        """Both loop helpers warm placement before extrapolating forward or reverse traffic."""
+        operation = qsharp_test_utils.LoopTests.TestLoopTraffic
+        args = (repetitions, warmup, 1, variant, adjoint_only)
+        actual = qsharp_test_context.logical_counts(operation, *args, False)
+        expected = qsharp_test_context.logical_counts(operation, *args, True)
+        for key in ("readFromMemoryCount", "writeToMemoryCount"):
+            assert actual.get(key, 0) == expected.get(key, 0)
+
+    @pytest.mark.parametrize("factory", [False, True])
+    def test_repeated_utility_compatibility(self, qsharp_test_context, qsharp_test_utils, factory):
+        """Released cache-name arguments still produce the requested repetitions."""
+        operation = qsharp_test_utils.LoopTests.TestRepeatedCompatibility
+        actual = qsharp_test_context.logical_counts(operation, factory, False)
+        expected = qsharp_test_context.logical_counts(operation, factory, True)
+        assert actual == expected
+
     @pytest.mark.skipif(not QDK_CHEMISTRY_HAS_QISKIT, reason="Qiskit not available.")
     def test_unitary_circuit_matrix(self, simple_unitary):
         """Test that the constructed unitary circuit has the expected matrix."""

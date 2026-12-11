@@ -13,7 +13,9 @@ namespace QDKChemistry.Utils.CircuitComposition {
     }
 
     /// Applies `op` to `target` `power` times, repeating its estimated cost without warm-up.
+    /// `cacheName` is retained for compatibility; repetition no longer uses a cache key.
     operation ApplyRepeated<'T>(
+        cacheName : String,
         op : 'T => Unit is Adj + Ctl,
         power : Int,
         target : 'T
@@ -22,11 +24,13 @@ namespace QDKChemistry.Utils.CircuitComposition {
     }
 
     /// Returns an operation applying `op` `power` times.
+    /// `cacheName` is retained for compatibility.
     function MakeRepeatedOp(
+        cacheName : String,
         op : Qubit[] => Unit is Adj + Ctl,
         power : Int
     ) : (Qubit[] => Unit is Adj + Ctl) {
-        ApplyRepeated(op, power, _)
+        ApplyRepeated(cacheName, op, power, _)
     }
 
     /// Adapts a control-register operation to the single-control-qubit shape phase estimation takes.

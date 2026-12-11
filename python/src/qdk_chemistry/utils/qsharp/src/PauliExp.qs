@@ -47,7 +47,7 @@ namespace QDKChemistry.Utils.PauliExp {
         PauliExp(params.pauliIndices[prefix], params.pauliOps[prefix], params.pauliCoefficients[prefix], systems);
         ResourceEstimateLoop(
             params.repetitions,
-            0,
+            1,
             _ => PauliExp(params.pauliIndices[step], params.pauliOps[step], params.pauliCoefficients[step], systems)
         );
         PauliExp(params.pauliIndices[suffix], params.pauliOps[suffix], params.pauliCoefficients[suffix], systems);
