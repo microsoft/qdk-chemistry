@@ -306,9 +306,10 @@ def test_tutorial_choose_active_space_results(tmp_path: Path):
 
     result = tutorial_module.run_active_space_workflow()
     assert abs(result.hartree_fock_energy - (-108.418633697214)) < 1e-8
-    assert abs(result.valence_energy - (-108.778369520882)) < 1e-8
+    # The tutorial runs SCF at its default 1e-7 orbital-gradient threshold.
+    assert abs(result.valence_energy - (-108.778369520882)) < 1e-7
     assert abs(result.natural_orbital_energy - result.valence_energy) < 1e-10
-    assert abs(result.refined_energy - (-108.771051792909)) < 1e-8
+    assert abs(result.refined_energy - (-108.771051792909)) < 1e-7
     assert result.valence_indices == list(range(2, 10))
     assert result.num_valence_determinants == comb(8, 5) ** 2 == 3136
     assert result.inactive_indices == list(range(4))

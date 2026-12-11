@@ -1765,3 +1765,135 @@ TEST_F(ScfTest, C4H_ROHF_LinearlyDependentAO) {
   // PySCF ROHF reference with the same 1e-6 overlap cutoff.
   EXPECT_NEAR(energy, -151.81510534420579, testing::scf_energy_tolerance);
 }
+
+TEST_F(ScfTest, ReturnedEnergyMatchesOrbitalsAcrossMethodsAndSpins) {
+  auto water = testing::create_water_structure();
+  auto oh = testing::create_oh_structure();
+  auto hamiltonian_constructor = HamiltonianConstructorFactory::create("qdk");
+
+  struct Case {
+    const char* label;
+    std::shared_ptr<Structure> structure;
+    int multiplicity;
+    const char* scf_type;
+    bool enable_gdm;
+    int gdm_max_diis_iteration;
+  };
+
+  const std::vector<Case> cases = {
+      {"rhf_diis", water, 1, "restricted", false, 50},
+      {"rhf_diis_gdm", water, 1, "restricted", true, 50},
+      {"rhf_gdm_engaged", water, 1, "restricted", true, 2},
+      {"rohf_diis", oh, 2, "restricted", false, 50},
+      {"rohf_diis_gdm", oh, 2, "restricted", true, 2},
+      {"uhf_diis", oh, 2, "unrestricted", false, 50},
+      {"uhf_diis_gdm", oh, 2, "unrestricted", true, 2},
+  };
+
+  for (const auto& test_case : cases) {
+    SCOPED_TRACE(test_case.label);
+    auto solver = ScfSolverFactory::create("qdk");
+    solver->settings().set("method", "hf");
+    solver->settings().set("scf_type", std::string(test_case.scf_type));
+    solver->settings().set("convergence_threshold", 1e-3);
+    solver->settings().set("enable_gdm", test_case.enable_gdm);
+    solver->settings().set("gdm_max_diis_iteration",
+                           test_case.gdm_max_diis_iteration);
+    auto [energy, wavefunction] =
+        solver->run(test_case.structure, 0, test_case.multiplicity, "cc-pvdz");
+
+    auto hamiltonian =
+        hamiltonian_constructor->run(wavefunction->get_orbitals());
+    Ansatz mean_field_ansatz(hamiltonian, wavefunction);
+    EXPECT_NEAR(mean_field_ansatz.calculate_energy(), energy, 1e-9);
+
+    const auto orbitals = wavefunction->get_orbitals();
+    ASSERT_TRUE(orbitals->has_energies());
+    const auto& eps_alpha = orbitals->energies()->block({axes::alpha()});
+    const auto& eps_beta = orbitals->energies()->block({axes::beta()});
+    EXPECT_TRUE(eps_alpha.allFinite());
+    EXPECT_TRUE(eps_beta.allFinite());
+    EXPECT_GT(eps_alpha.cwiseAbs().maxCoeff(), 0.0);
+  }
+}
+
+TEST_F(ScfTest, DampedDiisReturnedEnergyMatchesOrbitals) {
+  namespace qcs = qdk::chemistry::scf;
+  auto water = testing::create_water_structure();
+  auto molecule =
+      qdk::chemistry::utils::microsoft::convert_to_molecule(*water, 0, 1);
+
+  qcs::SCFConfig config{};
+  config.mpi = qcs::ParallelConfig{1, 0, 1, 0};
+  config.basis = "cc-pvdz";
+  config.scf_algorithm.method = qcs::SCFAlgorithmName::DIIS;
+  config.scf_algorithm.max_iteration = 100;
+  config.scf_algorithm.og_threshold = 1e-3;
+  config.scf_algorithm.density_threshold = 1e-1;
+  config.scf_algorithm.enable_damping = true;
+  config.scf_algorithm.damping_factor = 0.5;
+  config.scf_algorithm.damping_threshold = 0.0;
+  config.density_init_method = qcs::DensityInitializationMethod::Atom;
+  config.scf_orbital_type = qcs::SCFOrbitalType::Restricted;
+  config.exc.xc_name = "hf";
+  config.eri.method = qcs::ERIMethod::Libint2Direct;
+  config.k_eri = config.eri;
+  config.grad_eri = config.eri;
+
+  qcs::SCFImpl solver(molecule, config);
+  const auto& ctx = solver.run();
+  ASSERT_TRUE(ctx.result.converged);
+
+  const auto& C = solver.get_orbitals_matrix();
+  const auto& P = solver.get_density_matrix();
+  const int n_occ = solver.get_num_electrons()[0];
+  const auto C_occ = C.leftCols(n_occ);
+  const qcs::RowMajorMatrix P_from_C = 2.0 * C_occ * C_occ.transpose();
+  EXPECT_TRUE(P_from_C.isApprox(P, 1e-12));
+
+  const auto [orbital_energy, fock_from_C] =
+      solver.evaluate_trial_density_energy_and_fock(P_from_C);
+  EXPECT_NEAR(ctx.result.scf_total_energy, orbital_energy, 1e-9);
+  EXPECT_TRUE(fock_from_C.isApprox(solver.get_fock_matrix(), 1e-9));
+}
+
+TEST_F(ScfTest, PureGdmZeroVirtualPopulatesOrbitalsAndMatchesEnergy) {
+  namespace qcs = qdk::chemistry::scf;
+  auto he =
+      std::make_shared<Structure>(std::vector<Eigen::Vector3d>{{0.0, 0.0, 0.0}},
+                                  std::vector<std::string>{"He"});
+  auto molecule =
+      qdk::chemistry::utils::microsoft::convert_to_molecule(*he, 0, 1);
+
+  qcs::SCFConfig config{};
+  config.mpi = qcs::ParallelConfig{1, 0, 1, 0};
+  config.basis = "sto-3g";
+  config.scf_algorithm.method = qcs::SCFAlgorithmName::GDM;
+  config.scf_algorithm.max_iteration = 50;
+  config.density_init_method = qcs::DensityInitializationMethod::Atom;
+  config.scf_orbital_type = qcs::SCFOrbitalType::Restricted;
+  config.exc.xc_name = "hf";
+  config.eri.method = qcs::ERIMethod::Libint2Direct;
+  config.k_eri = config.eri;
+  config.grad_eri = config.eri;
+
+  qcs::SCFImpl solver(molecule, config);
+  const auto& ctx = solver.run();
+  ASSERT_TRUE(ctx.result.converged);
+
+  const auto& C = solver.get_orbitals_matrix();
+  const auto& S = solver.overlap();
+  const auto& P = solver.get_density_matrix();
+  const auto& eps = solver.get_eigenvalues();
+  const qcs::RowMajorMatrix P_from_C = 2.0 * C * C.transpose();
+  EXPECT_FALSE(C.isZero());
+  EXPECT_TRUE((C.transpose() * S * C)
+                  .isApprox(qcs::RowMajorMatrix::Identity(1, 1), 1e-12));
+  EXPECT_TRUE(P_from_C.isApprox(P, 1e-12));
+  EXPECT_TRUE(eps.allFinite());
+  EXPECT_LT(eps(0, 0), 0.0);
+
+  const double orbital_energy =
+      solver.evaluate_trial_density_energy_and_fock(P_from_C).first;
+  EXPECT_NEAR(ctx.result.scf_total_energy, orbital_energy, 1e-9);
+}
