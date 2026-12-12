@@ -7,6 +7,7 @@
 
 import warnings
 from contextlib import suppress
+from dataclasses import asdict
 from typing import Any
 
 from qdk import qsharp
@@ -143,8 +144,7 @@ class PSPMapper(CircuitMapper):
         """Repeat a PSP step, sharing estimates only across powers of the same configured oracle."""
         if power == 1:
             return step
-        single_step = LCUContainer(prepare=lcu.prepare, select=lcu.select)
-        cache_name = f"PSP_{self.hash(single_step, use_walk)}"
+        cache_name = f"PSP_{self.hash(lcu.prepare, asdict(lcu.select), use_walk)}"
         return QSHARP_UTILS.CircuitComposition.MakeRepeatedOp(cache_name, step, power)
 
     def build_select_ops(self, container: UnitaryContainer) -> tuple[Any, int]:
@@ -265,23 +265,20 @@ class PSPMapper(CircuitMapper):
 
         qsharp_op = self.repeat_step(qsharp_op, lcu, use_quantum_walk, container.power)
 
+        num_qubits = num_system_qubits + num_block_ancillas + num_gradient_qubits
         qsharp_factory = QsharpFactoryData(
-            program=QSHARP_UTILS.PrepSelPrep.MakePrepSelPrepCircuit,
+            program=QSHARP_UTILS.PrepSelPrep.RunPrepSelPrepOp,
             parameter={
-                "prepareOp": prepare_op,
-                "selectOp": select_op,
-                "numSystemQubits": num_system_qubits,
-                "numSelectQubits": num_select_qubits,
-                "numBlockAncillaQubits": num_block_ancillas,
+                "op": qsharp_op,
+                "numQubits": num_qubits,
                 "numPhaseGradientQubits": num_gradient_qubits,
-                "power": container.power,
-                "useWalk": use_quantum_walk,
+                "isControlled": False,
             },
         )
 
         return Circuit(
             qsharp_factory=qsharp_factory,
             qsharp_op=qsharp_op,
-            num_qubits=num_system_qubits + num_block_ancillas + num_gradient_qubits,
+            num_qubits=num_qubits,
             metadata=CircuitMetadata(num_phase_gradient_ancillas=num_gradient_qubits),
         )

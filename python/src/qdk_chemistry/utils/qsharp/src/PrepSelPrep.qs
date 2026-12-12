@@ -10,6 +10,7 @@
 /// the two callables and this module handles the stitching.
 namespace QDKChemistry.Utils.PrepSelPrep {
 
+    import QDKChemistry.Utils.CircuitComposition.MakeSharedAncillaOp;
     import Std.Canon.ApplyToEachCA;
     import Std.Core.Length;
     import Std.Diagnostics.Fact;
@@ -180,6 +181,23 @@ namespace QDKChemistry.Utils.PrepSelPrep {
             if useWalk {
                 Reflect(blockAncilla);
             }
+        }
+    }
+
+    /// Runs a mapped (possibly repeated) operation with its phase gradient prepared once.
+    /// `numQubits` includes the optional leading control and the trailing gradient register.
+    operation RunPrepSelPrepOp(
+        op : Qubit[] => Unit is Adj + Ctl,
+        numQubits : Int,
+        numPhaseGradientQubits : Int,
+        isControlled : Bool,
+    ) : Unit {
+        use qs = Qubit[numQubits];
+        let standalone = MakeSharedAncillaOp(op, PreparePhaseGradientState, numPhaseGradientQubits);
+        if isControlled {
+            Controlled standalone([qs[0]], qs[1...]);
+        } else {
+            standalone(qs);
         }
     }
 

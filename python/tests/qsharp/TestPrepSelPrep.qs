@@ -10,6 +10,22 @@
 namespace QDKChemistry.TestUtils.PrepSelPrepTests {
 
     import QDKChemistry.Utils.PrepSelPrep.MakePrepSelPrepOp;
+    import Std.Diagnostics.Fact;
+    import Std.ResourceEstimation.BeginEstimateCaching;
+    import Std.ResourceEstimation.EndEstimateCaching;
+
+    /// Allows a warm-up and a cache-fill evaluation, but fails on a third logical evaluation.
+    operation TestBudgetedSelect(ancilla : Qubit[], systems : Qubit[]) : Unit is Adj + Ctl {
+        Fact(Length(ancilla) == 0, "A no-PREPARE SELECT needs no index qubits.");
+        if BeginEstimateCaching("TestBudgetedSelect", 0) {
+            EndEstimateCaching();
+        } elif BeginEstimateCaching("TestBudgetedSelect", 1) {
+            EndEstimateCaching();
+        } else {
+            fail "Standalone estimation evaluated SELECT more than twice.";
+        }
+        Rz(0.25, systems[0]);
+    }
 
     /// # Summary
     /// One-system-qubit, one-ancilla block encoding used to drive block-encoding-agnostic
