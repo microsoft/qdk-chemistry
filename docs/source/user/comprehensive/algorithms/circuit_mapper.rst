@@ -57,6 +57,19 @@ Settings
 They execute ``prefix_terms`` and ``suffix_terms`` once, preserving the body's symbolic ``step_reps``; declared layers do not cross these segment boundaries.
 The :ref:`CSWAP mapper <cswap-pauli-sequence-mapper>` also supports nonempty prefix and suffix terms, subject to independent section-wise vacuum validation.
 
+.. rubric:: Standalone Pauli evolution placement
+
+Use placement when estimating a machine with fewer compute slots than logical qubits in the evolution.
+Comparing memory reads and writes at different capacities shows how much data movement a smaller compute area requires without changing the circuit.
+For the uncontrolled mapper, ``create("circuit_mapper", "pauli_sequence", compute_capacity=N)`` limits the compute area to ``N`` qubits and uses least-recently-used placement during direct Q# resource estimation.
+As in the standard and unary phase-estimation builders, only ``-1`` (the default) disables placement; zero and values below ``-1`` are rejected so that an invalid capacity cannot silently disable it.
+The mapper counts the first repeated Pauli step separately before extrapolating its steady-state memory traffic.
+Composable operations do not inherit this setting; configure placement on the enclosing circuit instead.
+
+Placement is an estimation execution policy, not part of the gate-level circuit identity.
+For these mapper circuits, serialization and persisted caches retain QIR rather than the Q# factory, so they do not retain this placement configuration.
+For placement-aware estimates after loading saved data, rebuild the circuit with the configured mapper and estimate that live circuit directly.
+
 .. rubric:: Creating a mapper
 
 .. tab:: Python API

@@ -7,6 +7,7 @@
 
 import warnings
 from contextlib import suppress
+from dataclasses import asdict
 from typing import Any
 
 from qdk import qsharp
@@ -139,6 +140,13 @@ class PSPMapper(CircuitMapper):
             "PSPMapper requires LCUContainer or LCUWalkContainer."
         )
 
+    def repeat_step(self, step: Any, lcu: LCUContainer, use_walk: bool, power: int) -> Any:
+        """Repeat a PSP step, sharing estimates only across powers of the same configured oracle."""
+        if power == 1:
+            return step
+        cache_name = f"PSP_{self.hash(lcu.prepare, asdict(lcu.select), use_walk)}"
+        return QSHARP_UTILS.CircuitComposition.MakeRepeatedOp(cache_name, step, power)
+
     def build_select_ops(self, container: UnitaryContainer) -> tuple[Any, int]:
         """Return the SELECT oracle and the width of the system register it targets.
 
@@ -244,7 +252,7 @@ class PSPMapper(CircuitMapper):
 
         """
         container = unitary.get_container()
-        _, use_quantum_walk = self.resolve_lcu(container)
+        lcu, use_quantum_walk = self.resolve_lcu(container)
         select_op, num_system_qubits = self.build_select_ops(container)
         prepare_op, num_select_qubits, num_block_ancillas, num_gradient_qubits = self.build_prep_ops(container)
 
@@ -255,30 +263,22 @@ class PSPMapper(CircuitMapper):
             reflection_op = QSHARP_UTILS.PrepSelPrep.MakeAncillaReflectionOp(num_system_qubits, num_block_ancillas)
             qsharp_op = QSHARP_UTILS.PrepSelPrep.MakeWalkOp(qsharp_op, reflection_op)
 
-        if container.power != 1:
-            qsharp_op = QSHARP_UTILS.CircuitComposition.MakeRepeatedOp(
-                "PSPWalk" if use_quantum_walk else "PrepSelPrep",
-                qsharp_op,
-                container.power,
-            )
+        qsharp_op = self.repeat_step(qsharp_op, lcu, use_quantum_walk, container.power)
 
+        num_qubits = num_system_qubits + num_block_ancillas + num_gradient_qubits
         qsharp_factory = QsharpFactoryData(
-            program=QSHARP_UTILS.PrepSelPrep.MakePrepSelPrepCircuit,
+            program=QSHARP_UTILS.PrepSelPrep.RunPrepSelPrepOp,
             parameter={
-                "prepareOp": prepare_op,
-                "selectOp": select_op,
-                "numSystemQubits": num_system_qubits,
-                "numSelectQubits": num_select_qubits,
-                "numBlockAncillaQubits": num_block_ancillas,
+                "op": qsharp_op,
+                "numQubits": num_qubits,
                 "numPhaseGradientQubits": num_gradient_qubits,
-                "power": container.power,
-                "useWalk": use_quantum_walk,
+                "isControlled": False,
             },
         )
 
         return Circuit(
             qsharp_factory=qsharp_factory,
             qsharp_op=qsharp_op,
-            num_qubits=num_system_qubits + num_block_ancillas + num_gradient_qubits,
+            num_qubits=num_qubits,
             metadata=CircuitMetadata(num_phase_gradient_ancillas=num_gradient_qubits),
         )

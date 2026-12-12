@@ -74,6 +74,95 @@ class TestPauliSequenceMapperNonControlled:
         num_qubits = len(qsc_json["qubits"])
         assert num_qubits == 2
 
+    @pytest.mark.parametrize("compute_capacity", [0, -2])
+    def test_invalid_compute_capacity(self, simple_unitary, compute_capacity):
+        """Reject invalid capacities before producing a Q# circuit."""
+        mapper = create("circuit_mapper", "pauli_sequence", compute_capacity=compute_capacity)
+        with pytest.raises(ValueError, match="compute_capacity must be -1 or a positive integer"):
+            mapper.run(simple_unitary)
+
+    @pytest.mark.parametrize(
+        ("settings", "expected_split"),
+        [({}, (2, 0)), ({"compute_capacity": 1}, (1, 1)), ({"compute_capacity": 2}, (2, 0))],
+    )
+    def test_compute_capacity_places_qubits_in_memory(self, simple_unitary, settings, expected_split):
+        """Only a capacity below the two-qubit system width should require memory."""
+        pytest.importorskip("qdk.qre")
+        circuit = create("circuit_mapper", "pauli_sequence", **settings).run(simple_unitary)
+        trace = circuit.get_qre_application().get_trace()
+        assert (trace.compute_qubits, trace.memory_qubits or 0) == expected_split
+
+    @pytest.mark.parametrize("repetitions", [0, 1, 2, 4, 100])
+    @pytest.mark.parametrize("capacity", [1, 2, 3])
+    @pytest.mark.parametrize("endpoints", [False, True])
+    @pytest.mark.parametrize("variant", [0, 1, 2, 3])
+    def test_repeated_memory_traffic(
+        self, qsharp_test_context, qsharp_test_utils, repetitions, capacity, endpoints, variant
+    ):
+        """Repeated Pauli traffic matches unrolling, including its functors and endpoints."""
+        operation = qsharp_test_utils.LoopTests.TestPauliTraffic
+        args = (repetitions, capacity, endpoints, variant)
+        actual = qsharp_test_context.logical_counts(operation, *args, False)
+        expected = qsharp_test_context.logical_counts(operation, *args, True)
+        for key in ("readFromMemoryCount", "writeToMemoryCount"):
+            assert actual.get(key, 0) == expected.get(key, 0)
+
+    def test_layered_controlled_pauli_traffic(self, qsharp_test_context, qsharp_test_utils):
+        """A prefix touching the first layer must not hide misses on subsequent steps."""
+        operation = qsharp_test_utils.LoopTests.TestLayeredPauliTraffic
+        actual = qsharp_test_context.logical_counts(operation, False)
+        expected = qsharp_test_context.logical_counts(operation, True)
+        for key in ("readFromMemoryCount", "writeToMemoryCount"):
+            assert actual[key] == expected[key] > 0
+
+    def test_loop_adjoint_reverses_indices(self, qsharp_test_utils):
+        """Reversing X and a CNOT it controls changes the second output bit."""
+        operation = qsharp_test_utils.LoopTests.TestLoopAdjointOrder
+        assert operation(False) == operation(True)
+
+    @pytest.mark.parametrize("repetitions", [0, 1, 2, 4, 8])
+    @pytest.mark.parametrize("warmup", [1, 2])
+    @pytest.mark.parametrize("variant", [0, 1, 2, 3])
+    @pytest.mark.parametrize("adjoint_only", [False, True])
+    def test_loop_warms_before_extrapolation(
+        self, qsharp_test_context, qsharp_test_utils, repetitions, warmup, variant, adjoint_only
+    ):
+        """Both loop helpers warm placement before extrapolating forward or reverse traffic."""
+        operation = qsharp_test_utils.LoopTests.TestLoopTraffic
+        args = (repetitions, warmup, 1, variant, adjoint_only)
+        actual = qsharp_test_context.logical_counts(operation, *args, False)
+        expected = qsharp_test_context.logical_counts(operation, *args, True)
+        for key in ("readFromMemoryCount", "writeToMemoryCount"):
+            assert actual.get(key, 0) == expected.get(key, 0)
+        if repetitions - warmup == 1:
+            assert actual["rotationDepth"] == expected["rotationDepth"]
+
+    @pytest.mark.parametrize("factory", [False, True])
+    def test_repeated_utility_compatibility(self, qsharp_test_context, qsharp_test_utils, factory):
+        """Released cache-name arguments still produce the requested repetitions."""
+        operation = qsharp_test_utils.LoopTests.TestRepeatedCompatibility
+        actual = qsharp_test_context.logical_counts(operation, factory, False)
+        expected = qsharp_test_context.logical_counts(operation, factory, True)
+        assert actual == expected
+
+    @pytest.mark.parametrize("psp", [False, True])
+    def test_direct_trace_repetition_preserves_dynamic_placement(self, qsharp_test_utils, psp):
+        """Dynamic placement must see the repeated qubit accesses, not scaled cold misses."""
+        qre = pytest.importorskip("qdk.qre")
+        applications = pytest.importorskip("qdk.qre.application")
+        instructions = pytest.importorskip("qdk.qre.instruction_ids")
+        operation = qsharp_test_utils.LoopTests.TestRepeatedTrace
+        placement = qre.DynamicMemoryCompute(compute_capacity_percentage=0.5)
+        counts = []
+        for unroll in (False, True):
+            app = applications.QSharpApplication(operation, (psp, unroll), use_trace_backend=True)
+            trace = placement.transform(app.get_trace())
+            assert trace is not None
+            counts.append(trace.gate_counts)
+        actual, expected = counts
+        for gate in (instructions.READ_FROM_MEMORY, instructions.WRITE_TO_MEMORY):
+            assert actual.get(gate, 0) == expected[gate] > 0
+
     @pytest.mark.skipif(not QDK_CHEMISTRY_HAS_QISKIT, reason="Qiskit not available.")
     def test_unitary_circuit_matrix(self, simple_unitary):
         """Test that the constructed unitary circuit has the expected matrix."""

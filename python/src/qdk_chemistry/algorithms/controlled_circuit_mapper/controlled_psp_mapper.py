@@ -119,7 +119,7 @@ class ControlledPSPMapper(ControlledCircuitMapper):
 
         block_mapper = self._block_mapper()
         container = unitary.get_container()
-        _, use_quantum_walk = block_mapper.resolve_lcu(container)
+        lcu, use_quantum_walk = block_mapper.resolve_lcu(container)
         select_op, num_system_qubits = block_mapper.build_select_ops(container)
         prepare_op, num_select_qubits, num_block_ancillas, num_gradient_qubits = block_mapper.build_prep_ops(container)
 
@@ -130,30 +130,23 @@ class ControlledPSPMapper(ControlledCircuitMapper):
             reflection_op = QSHARP_UTILS.PrepSelPrep.MakeAncillaReflectionOp(num_system_qubits, num_block_ancillas)
             step_op = QSHARP_UTILS.PrepSelPrep.MakeWalkOp(step_op, reflection_op)
 
-        repeated_op = QSHARP_UTILS.CircuitComposition.MakeRepeatedOp(
-            "ControlledPSPWalk" if use_quantum_walk else "ControlledPrepSelPrep",
-            step_op,
-            container.power,
-        )
+        repeated_op = block_mapper.repeat_step(step_op, lcu, use_quantum_walk, container.power)
         controlled_op = QSHARP_UTILS.CircuitComposition.MakeControlledOp(repeated_op)
 
+        num_qubits = 1 + num_system_qubits + num_block_ancillas + num_gradient_qubits
         qsharp_factory = QsharpFactoryData(
-            program=QSHARP_UTILS.PrepSelPrep.MakeControlledPrepSelPrepCircuit,
+            program=QSHARP_UTILS.PrepSelPrep.RunPrepSelPrepOp,
             parameter={
-                "prepareOp": prepare_op,
-                "selectOp": select_op,
-                "numSystemQubits": num_system_qubits,
-                "numSelectQubits": num_select_qubits,
-                "numBlockAncillaQubits": num_block_ancillas,
+                "op": repeated_op,
+                "numQubits": num_qubits,
                 "numPhaseGradientQubits": num_gradient_qubits,
-                "power": container.power,
-                "useWalk": use_quantum_walk,
+                "isControlled": True,
             },
         )
 
         return Circuit(
             qsharp_factory=qsharp_factory,
             qsharp_op=QSHARP_UTILS.CircuitComposition.MakeSingleControlOp(controlled_op),
-            num_qubits=1 + num_system_qubits + num_block_ancillas + num_gradient_qubits,
+            num_qubits=num_qubits,
             metadata=CircuitMetadata(num_phase_gradient_ancillas=num_gradient_qubits),
         )

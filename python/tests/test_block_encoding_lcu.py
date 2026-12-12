@@ -16,13 +16,14 @@ import pytest
 from qdk.test_utils import dump_operation_on_state
 
 from qdk_chemistry.algorithms import registry
+from qdk_chemistry.algorithms.circuit_mapper.psp_mapper import PSPMapper
 from qdk_chemistry.algorithms.hamiltonian_unitary_builder.block_encoding.lcu import LCUBuilder
 from qdk_chemistry.data import AlgorithmRef, QubitOperator
 from qdk_chemistry.data.qubit_operator.containers.sparse_pauli_decomposition import SparsePauliTerms
 from qdk_chemistry.data.unitary_representation.base import UnitaryRepresentation
 from qdk_chemistry.data.unitary_representation.containers.block_encoding import BlockEncodingContainer, LCUContainer
 from qdk_chemistry.data.unitary_representation.containers.quantum_walk import LCUWalkContainer
-from qdk_chemistry.utils.qsharp import get_qsharp_context
+from qdk_chemistry.utils.qsharp import get_qsharp_context, use_qsharp_context
 
 from .reference_tolerances import (
     float_comparison_absolute_tolerance,
@@ -323,10 +324,38 @@ class TestLCUBuilder:
         )
 
         circuit = mapper.run(unitary)
-
         assert circuit.num_qubits == 15
-        assert circuit._qsharp_factory.parameter["numSelectQubits"] == 2
-        assert circuit._qsharp_factory.parameter["numBlockAncillaQubits"] == 13
+        context = get_qsharp_context()
+        prepare, *_ = mapper.build_prep_ops(unitary.get_container())
+        select, _ = mapper.build_select_ops(unitary.get_container())
+        expected = context.logical_counts(
+            context.code.QDKChemistry.Utils.PrepSelPrep.MakePrepSelPrepCircuit,
+            prepare,
+            select,
+            2,
+            2,
+            13,
+            0,
+            1,
+            False,
+        )
+        assert circuit.estimate().logical_counts == expected
+
+    @pytest.mark.parametrize(
+        ("mapper_type", "rotations_per_step"), [("circuit_mapper", 1), ("controlled_circuit_mapper", 2)]
+    )
+    def test_powered_no_prepare_caches_standalone_select(
+        self, mapper_type, rotations_per_step, qsharp_test_context, qsharp_test_utils, monkeypatch
+    ):
+        """A powered zero-ancilla LCU counts every SELECT without evaluating every repetition."""
+        single = LCUBuilder().run(QubitOperator(["X"], np.array([1.0]))).get_container()
+        power = 10
+        unitary = UnitaryRepresentation(LCUContainer(prepare=None, select=single.select, power=power))
+        select = qsharp_test_utils.PrepSelPrepTests.TestBudgetedSelect
+        monkeypatch.setattr(PSPMapper, "build_select_ops", lambda _self, _container: (select, 1))
+        with use_qsharp_context(qsharp_test_context):
+            circuit = registry.create(mapper_type, "prepare_select_prepare").run(unitary)
+            assert circuit.estimate().logical_counts["rotationCount"] == power * rotations_per_step
 
     def test_alias_sampling_block_encodes_the_hamiltonian(self):
         r"""Verify :math:`\langle 0|_\mathrm{anc} B[H] |0\rangle_\mathrm{anc} = H/\lambda`."""
