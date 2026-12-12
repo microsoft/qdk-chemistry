@@ -1017,7 +1017,30 @@ class TestSelectFullFidelity:
             assert abs(np.vdot(reference, run(data, 3))) < 1 - 1e-6, config
         assert checked == 10
 
-    def test_one_hot_vector_pairing_halves_the_one_hot_register(self, qsharp_test_context):
+    def test_givens_step_uses_only_present_high_bits(self, qsharp_test_context):
+        """Short and full-width words rotate by their unsigned values, including the top-bit phase."""
+        step = qsharp_test_context.code.QDKChemistry.TestUtils.SOSSAWalkTests.TestGivensWord
+        n = 4
+        for width, value in [(1, 1), (n - 1, 3), (n, 11)]:
+            theta = 2 * np.pi * value / (1 << n)
+            expected = np.array([1.0, -np.sin(theta), np.cos(theta), 0.0]) / np.sqrt(2)
+            state = _run_and_dump(qsharp_test_context, step, n, width, value)
+            overlap = sum(expected[index] * amplitude for index, amplitude in state.items())
+            assert abs(overlap) == pytest.approx(1.0, abs=1e-9)
+
+        compressed = qsharp_test_context.logical_counts(step, n, n - 1, 3)
+        full = qsharp_test_context.logical_counts(step, n, n, 11)
+        assert compressed["numQubits"] + 1 == full["numQubits"]
+
+    def test_bell_swap_releases_parity_before_the_rotation_peak(self, qsharp_test_context):
+        """The local Bell-parity qubit must not overlap a resident rotation register."""
+        select = qsharp_test_context.code.QDKChemistry.TestUtils.SOSSAWalkTests.TestSelectOnSystemState
+        data = self._select_data(3, 4, num_ranks=3, num_bases=2)
+        default = qsharp_test_context.logical_counts(select, data, 0, 0, True, [])
+        bell = qsharp_test_context.logical_counts(select, {**data, "bellParitySpinSwap": True}, 0, 0, True, [])
+        assert bell["numQubits"] == default["numQubits"]
+
+    def test_one_hot_vector_pairing_reduces_peak_width(self, qsharp_test_context):
         """Check paired-vector qubit savings and compressed-word Toffoli counts."""
         select = qsharp_test_context.code.QDKChemistry.TestUtils.SOSSAWalkTests.TestSelectOnSystemState
         counts = [
@@ -1031,7 +1054,8 @@ class TestSelectFullFidelity:
             )
             for paired in (False, True)
         ]
-        assert counts[0]["numQubits"] - counts[1]["numQubits"] == 4
+        # Eleven vector flags become six pair flags plus a selector; the net peak saving is three.
+        assert counts[0]["numQubits"] - counts[1]["numQubits"] == 3
         assert counts[1]["cczCount"] + counts[1]["ccixCount"] <= counts[0]["cczCount"] + counts[0]["ccixCount"]
 
     def test_a_mutated_decode_or_a_skipped_parity_pair_is_detected(self, qsharp_test_context):

@@ -489,19 +489,10 @@ namespace QDKChemistry.Utils.SOSSAWalk {
             within {
                 SelectSpins(isSF, spinDQ, spinSF, flag, [], []);
             } apply {
-                use parity = Qubit();
-                within {
-                    ComputeSpinParity(sysRegDown, sysRegUp, parity);
-                } apply {
-                    CZ(flag, parity);
-                }
+                ApplyBellSpinSwap(flag, sysRegDown, sysRegUp);
                 rotatedMajorana();
                 if not params.walkSharesSpinParity {
-                    within {
-                        ComputeSpinParity(sysRegDown, sysRegUp, parity);
-                    } apply {
-                        CZ(flag, parity);
-                    }
+                    ApplyBellSpinSwap(flag, sysRegDown, sysRegUp);
                 }
             }
         } else {
@@ -510,6 +501,16 @@ namespace QDKChemistry.Utils.SOSSAWalk {
             } apply {
                 rotatedMajorana();
             }
+        }
+    }
+
+    /// Keep the parity scratch live only for this spin swap, not through the Givens rotations.
+    internal operation ApplyBellSpinSwap(flag : Qubit, registerDown : Qubit[], registerUp : Qubit[]) : Unit is Adj + Ctl {
+        use parity = Qubit();
+        within {
+            ComputeSpinParity(registerDown, registerUp, parity);
+        } apply {
+            CZ(flag, parity);
         }
     }
 
@@ -1264,8 +1265,8 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         let n = Length(phaseGradientReg);
         Fact(Length(word) <= n, "ApplyControlledAdderGivensStep: the word must not be wider than the phase gradient");
         Fact(Length(clean) >= n - 1, "ApplyControlledAdderGivensStep: needs at least b - 1 clean carry ancillas");
-        // A compressed word is zero-extended at its top to the gradient's width.
-        use pad = Qubit[n - Length(word)];
+        // The carry chain only indexes the low n - 1 bits. An absent top bit contributes no phase.
+        use pad = Qubit[MaxI(0, n - 1 - Length(word))];
         let ctrl = sysRegDown[c];
         let a = word + pad;
         let g = phaseGradientReg;
@@ -1284,7 +1285,9 @@ namespace QDKChemistry.Utils.SOSSAWalk {
                 }
             }
             // The gradient's top qubit is |−⟩, so flipping it on ctrl·(a ⊕ c) is the phase CZ(ctrl, a ⊕ c).
-            CZ(ctrl, a[n - 1]);
+            if Length(word) == n {
+                CZ(ctrl, word[n - 1]);
+            }
             if n > 1 {
                 CZ(ctrl, clean[n - 2]);
             }

@@ -22,6 +22,7 @@ namespace QDKChemistry.TestUtils.SOSSAWalkTests {
     import Std.TableLookup.Select;
     import QDKChemistry.Utils.PhaseGradient.PreparePhaseGradientState;
     import QDKChemistry.Utils.SelectSwapDirty.SelectSwapDirtyBorrowedQubits;
+    import QDKChemistry.Utils.SOSSAWalk.ApplyControlledAdderGivensStep;
     import QDKChemistry.Utils.SOSSAWalk.ComputeSpinParity;
     import QDKChemistry.Utils.SOSSAWalk.ControlledSelectWithUnlookup;
     import QDKChemistry.Utils.SOSSAWalk.LoadRotationWord;
@@ -249,6 +250,25 @@ namespace QDKChemistry.TestUtils.SOSSAWalkTests {
         use target = Qubit[Length(data[0])];
         LoadRotationWord(data, numSwapBits, false, [], address, isSF, [], target);
         ResetAll(target);
+    }
+
+    /// Keep a vacuum branch as a phase reference for the rotated single excitation.
+    operation TestGivensWord(n : Int, wordBits : Int, value : Int) : Unit {
+        use system = Qubit[2];
+        H(system[0]);
+        {
+            use word = Qubit[wordBits];
+            use gradient = Qubit[n];
+            within {
+                ApplyXorInPlace(value, word);
+                PreparePhaseGradientState(gradient);
+            } apply {
+                use carries = Qubit[n - 1];
+                ApplyControlledAdderGivensStep(0, 1, system, word, gradient, carries);
+            }
+        }
+        DumpMachine();
+        ResetAll(system);
     }
 
     /// Applies SELECT to unequal superpositions of every valid (x_o, b) and both spins, with the system Choi-entangled to a reference.
