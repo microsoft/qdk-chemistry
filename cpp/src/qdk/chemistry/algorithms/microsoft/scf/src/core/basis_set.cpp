@@ -318,12 +318,23 @@ BasisSet::BasisSet(std::shared_ptr<Molecule> mol, const std::string& path,
 void BasisSet::calc_atom2ao() {
   QDK_LOG_TRACE_ENTERING();
   int bf_idx = 0;
+  std::vector<bool> atom_has_shells(mol->n_atoms, false);
   atom2ao_ = std::vector<uint8_t>(mol->n_atoms * num_atomic_orbitals, 0);
   for (auto& sh : shells) {
+    if (sh.atom_index < mol->n_atoms) {
+      atom_has_shells[sh.atom_index] = true;
+    }
     int sz = pure ? 2 * sh.angular_momentum + 1
                   : (sh.angular_momentum + 1) * (sh.angular_momentum + 2) / 2;
     for (int i = 0; i < sz; i++, bf_idx++) {
       atom2ao_[sh.atom_index * num_atomic_orbitals + bf_idx] = 1;
+    }
+  }
+  for (size_t i = 0; i < mol->n_atoms; ++i) {
+    if (!atom_has_shells[i]) {
+      throw std::invalid_argument(
+          "No basis shells found for atom " + std::to_string(i) +
+          " (Z=" + std::to_string(mol->atomic_nums[i]) + ")");
     }
   }
 }
@@ -588,8 +599,8 @@ std::shared_ptr<BasisSet> BasisSet::from_serialized_json(
   bs->mol->n_electrons = bs->mol->total_nuclear_charge - bs->mol->charge;
 
   // Compute derived quantities
-  bs->shell_pairs_ = OneBodyIntegral::compute_shell_pairs(bs->shells);
   bs->calc_atom2ao();
+  bs->shell_pairs_ = OneBodyIntegral::compute_shell_pairs(bs->shells);
 
   return bs;
 }

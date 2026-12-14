@@ -11,6 +11,7 @@ from typing import Any
 
 import numpy as np
 
+from qdk_chemistry.algorithms.phase_estimation.circuit_builder.unary_phase_estimation_builder import cosine_window_state
 from qdk_chemistry.algorithms.qubit_mapper.sum_of_squares import SumOfSquaresQubitMapper
 from qdk_chemistry.data import (
     Ansatz,
@@ -438,18 +439,13 @@ def create_random_wavefunction(
 
 
 def apply_operation(
-    operation: str | Callable[..., Any], state: np.ndarray, *, split_control: bool = False
+    operation: str | Callable[..., Any],
+    state: np.ndarray,
+    *,
+    split_control: bool = False,
+    num_qubits: int | None = None,
 ) -> np.ndarray:
-    """Return the state ``operation`` produces from a real-amplitude ``state``.
-
-    ``operation`` is either Q# source or a Q# callable of type ``Qubit[] => Unit``. With ``split_control`` it is
-    a ``(Qubit, Qubit[]) => Unit`` callable, such as a controlled circuit mapper's, and the most significant
-    qubit is its control.
-
-    This dumps the whole machine rather than using ``dump_operation_on_state``, whose ``DumpRegister``
-    rejects states with nonzero amplitudes below its zero cutoff as not separable, which long
-    evolutions reach. Every helper qubit is released by then, so the machine is the register.
-    """
+    """Apply to real amplitudes with optional MSB control and zero-padding, returning the input-length prefix."""
     context = get_qsharp_context()
     if not hasattr(context.code, "_TestDumpControlled"):
         for name, signature, call in (
@@ -464,7 +460,8 @@ def apply_operation(
                 " Std.Diagnostics.DumpMachine();"
                 " ResetAll(qubits); }"
             )
-    num_qubits = round(math.log2(len(state)))
+    if num_qubits is None:
+        num_qubits = round(math.log2(len(state)))
     run = context.run(
         context.code._TestDumpControlled if split_control else context.code._TestDumpMachine,
         1,
@@ -475,7 +472,8 @@ def apply_operation(
     )
     result = np.zeros(len(state), dtype=complex)
     for index, amplitude in run[0]["events"][-1].state_dump().get_dict().items():
-        result[index] = amplitude
+        if index < len(state):
+            result[index] = amplitude
     return result
 
 
@@ -486,6 +484,21 @@ def random_state(num_qubits: int, seed: int, support: int | None = None) -> np.n
     indices = rng.choice(len(state), size=support, replace=False) if support else slice(None)
     state[indices] = rng.normal(size=state[indices].shape)
     return state / np.linalg.norm(state)
+
+
+def unary_qpe_window_distance(counts: dict[str, int], num_queries: int, doubled_phase: float) -> float:
+    """Return the total variation distance of folded unary-QPE counts from the cosine window's prediction."""
+    num_bins = 1 << num_queries.bit_length()
+    window = np.array(cosine_window_state(num_queries))[: num_queries + 1]
+    offsets = np.arange(num_bins) / num_bins - doubled_phase
+    probabilities = np.abs(np.exp(2j * np.pi * np.outer(offsets, np.arange(num_queries + 1))) @ window) ** 2
+    measured = np.zeros(num_bins)
+    for bits, count in counts.items():
+        measured[int(bits, 2)] += count
+    folded = np.minimum(np.arange(num_bins), num_bins - np.arange(num_bins))
+    expected = np.bincount(folded, weights=probabilities / num_bins)
+    observed = np.bincount(folded, weights=measured / measured.sum())
+    return 0.5 * float(np.abs(observed - expected).sum())
 
 
 def controlled_product_formula_state(container: PauliProductFormulaContainer, state: np.ndarray) -> np.ndarray:
