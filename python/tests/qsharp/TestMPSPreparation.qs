@@ -42,4 +42,16 @@ namespace QDKChemistry.TestUtils.MPSPreparationTests {
             Adjoint op(qs);
         }
     }
+
+    /// Returns `op` on `[state | phaseGradient]` with its trailing `numGradientQubits` prepared and restored here.
+    /// `CircuitComposition.MakeSharedAncillaOp` requires Ctl, which the measurement-based MPS operations lack.
+    function TestMakeSharedPhaseGradientOp(op : Qubit[] => Unit is Adj, numGradientQubits : Int) : Qubit[] => Unit {
+        (qs) => {
+            within {
+                PreparePhaseGradientState(qs[Length(qs) - numGradientQubits...]);
+            } apply {
+                op(qs);
+            }
+        }
+    }
 }
