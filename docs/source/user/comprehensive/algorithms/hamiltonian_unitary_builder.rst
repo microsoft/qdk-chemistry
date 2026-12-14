@@ -759,8 +759,18 @@ Circuit precision and shared registers
 
 .. rubric:: SOSSA circuit mapper settings
 
+Opt-in variants follow :cite:`Low2026,Shirobokov2026,Caesura2025`.
 These settings apply to both ``circuit_mapper`` / ``sossa`` and
 ``controlled_circuit_mapper`` / ``sossa``.
+
+Recommended workflow for choosing settings:
+
+1. Start with the defaults for resource estimation (or ``"direct"`` inner PREPARE and SELECT for small-system statevector simulation).
+2. Tune ``coefficient_bit_precision`` and ``rotation_bit_precision`` to the target discretization accuracy.
+3. If qubit width is the bottleneck, increase ``max_givens_rotation_batches`` (and optionally cap ``max_swap_address_bits`` or switch ``lookup_method``).
+4. Compare advanced variants (``"one_hot"``, ``"bell_parity"``, ``"dirty_select_swap"``, ``"skew_tree"``) with resource estimates for your Hamiltonian; none is an unconditional upgrade in both qubits and Toffolis.
+
+Note that ``"one_hot"`` refers to two distinct mechanisms: in ``inner_prepare_algorithm`` it retains a decoded outer-index register across the block to avoid 2D QROAM lookups, whereas in ``select_algorithm`` it loads a one-hot register over distinct Givens angle vectors instead of binary angle words. Their qubit/Toffoli tradeoffs differ and they may be enabled independently.
 
 .. list-table::
    :header-rows: 1
@@ -771,28 +781,40 @@ These settings apply to both ``circuit_mapper`` / ``sossa`` and
      - Description
    * - ``outer_prepare_algorithm``
      - :class:`~qdk_chemistry.data.AlgorithmRef`
-     - Outer PREPARE implementation. Default: ``state_prep`` / ``alias_sampling``.
+     - Outer PREPARE implementation, configured independently of ``lookup_method``. Default: ``state_prep`` / ``alias_sampling``.
    * - ``inner_prepare_algorithm``
      - str
-     - Inner PREPARE implementation: ``"direct"`` or ``"controlled_alias_sampling"``. Default: ``"controlled_alias_sampling"``.
+     - ``["controlled_alias_sampling", "one_hot", "direct"]``: 2D alias QROAM (default), decoded one-hot outer index (fewer Toffolis when outer dimension is modest, at extra ancilla width), or exact statevector simulation.
    * - ``select_algorithm``
      - str
-     - SELECT implementation: ``"direct"`` or ``"qrom_phase_gradient"``. Default: ``"qrom_phase_gradient"``.
+     - ``["qrom_phase_gradient", "one_hot", "direct"]``: QROM-loaded angle words with phase-gradient adders (default), one-hot register over distinct angle vectors (can save Toffolis when distinct vectors are few, requires ``max_givens_rotation_batches=1``), or continuous controlled-``Ry`` rotations for simulation.
+   * - ``spin_swap``
+     - str
+     - ``["controlled_swap", "bell_parity"]``: ``N`` controlled SWAPs (default) or Bell-basis singlet parity sharing the middle parity across ``Reflect`` (saves ``N - 2`` Toffolis per block at +1 parity ancilla).
    * - ``coefficient_bit_precision``
      - int
      - Alias-sampling coefficient precision, from 1 through 30. Default: 10.
    * - ``rotation_bit_precision``
      - int
-     - Givens-rotation angle precision, from 1 through 30. Default: 10.
+     - For angle-word SELECT (``"qrom_phase_gradient"`` and ``"one_hot"``), sets both the angular grid (:math:`2\pi / 2^b`, stored in ``b - 1`` bits) and phase-gradient width, from 2 through 30. Does not quantize ``"direct"`` SELECT (which applies continuous rotations with no phase gradient and accepts 1 through 30). Outer QROM PREPARE must separately set a matching width. Default: 10.
    * - ``max_givens_rotation_batches``
      - int
-     - Maximum number of Givens-rotation batches for ``"qrom_phase_gradient"`` SELECT, from 1 through 4096; for ``N > 1`` spatial orbitals, also at most ``N - 1``. More batches shrink the resident angle register at the cost of additional lookups. Ignored by ``"direct"`` SELECT. Default: 1.
+     - Upper bound on Givens-angle streaming passes to trade extra lookups for fewer angle-register qubits. Dependencies: ``"qrom_phase_gradient"`` enforces ``1 <= max_givens_rotation_batches <= min(4096, N - 1)`` for ``N > 1``; ``"one_hot"`` requires ``1``; ``"direct"`` ignores it. Default: 1.
    * - ``lookup_method``
      - str
-     - Routing for Givens and inner alias-sampling tables: ``"select"`` (plain lookup), ``"select_swap"`` (clean QROAM), or ``"dirty_select_swap"`` (borrowed idle qubits). Each uses plain lookup when its cost model prefers it. Outer PREPARE uses its own settings. Default: ``"select_swap"``.
+     - ``["select", "select_swap", "dirty_select_swap", "skew_tree"]``: plain unary iteration, clean QROAM (default), dirty QROAM borrowing idle system qubits, or box-restricted skew-tree lookup. Default: ``"select_swap"``.
    * - ``max_swap_address_bits``
      - int
-     - Cap on each clean/dirty QROAM swap-address width. ``-1`` lets the loader choose, ``0`` forces plain lookup, and a positive value caps the width at that many address bits. Ignored by ``"select"``. Default: -1.
+     - Cap on a QROAM swap network's address width ``λ`` (``2^λ`` parallel copies, not total qubits): ``-1`` automatic, ``0`` no swaps, up to 30. Default: -1.
+
+Angle-word SELECT always uses range-reduced words, controlled-adder Givens steps, and measurement-based lookup erasure.
+
+``lookup_method`` scope by stage:
+
+- **Resident** (``max_givens_rotation_batches=1``) and ``"one_hot"`` **SELECT** use no swap network; ``"skew_tree"`` replaces plain ``Select`` on those unswapped Givens loads, while ``"select_swap"`` and ``"dirty_select_swap"`` add no swaps there.
+- **Streamed** ``"qrom_phase_gradient"`` **SELECT** (``max_givens_rotation_batches > 1``) and ``"controlled_alias_sampling"`` **inner PREPARE** can use clean (``"select_swap"``) or borrowed-qubit (``"dirty_select_swap"``) swap networks.
+- ``"skew_tree"`` applies only to unswapped Givens-angle loads and retains clean select-swap fallbacks (for inner alias tables and whenever a clean swap network beats the skew tree on a streamed batch).
+- **Outer PREPARE** is configured separately through ``outer_prepare_algorithm``.
 
 ``coefficient_bit_precision`` and ``rotation_bit_precision`` control
 different approximations and do not define a total energy-error budget.
