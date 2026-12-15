@@ -138,8 +138,10 @@ such as the uniform bonds of an Ising or Heisenberg lattice, are phased together
 Hamming-weight phasing :cite:`Kan2025`: an adder tree writes their Hamming weight into scratch
 qubits, and a few controlled rotations on it replace the per-term rotations. Phasing a formula
 without ``layer_offsets`` raises a :class:`ValueError`. Phasing is off by default.
-With phasing enabled, both controlled Pauli mappers estimate each repetition explicitly because scratch qubit placement can change from step to step.
-Estimation time then grows with the number of repetitions.
+Both controlled Pauli mappers estimate one representative phased step by default.
+With memory placement enabled, standard QPE requests every phased step explicitly because scratch qubit placement can change between steps.
+For a custom enclosing circuit that enables placement, set ``placement_enabled=True`` on the controlled mapper to request the same behavior.
+This flag does not allocate memory or change the standalone circuit's placement policy.
 
 .. rubric:: Settings
 

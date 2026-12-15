@@ -7,7 +7,7 @@ namespace QDKChemistry.TestUtils.LoopTests {
     import QDKChemistry.Utils.CircuitComposition.MakeRepeatedOp;
     import QDKChemistry.Utils.ControlledPauliExp.ControlledPauliLayers;
     import QDKChemistry.Utils.ControlledPauliExp.RepControlledPauliExp;
-    import QDKChemistry.Utils.ControlledSwapPauliExp.RepControlledSwapPauliExp;
+    import QDKChemistry.Utils.HammingWeightPhasing.ComputeHammingWeight;
     import QDKChemistry.Utils.Loop.ResourceEstimateLoop;
     import QDKChemistry.Utils.Loop.ResourceEstimateLoopAdjoint;
     import QDKChemistry.Utils.PauliExp.PauliExp;
@@ -15,7 +15,9 @@ namespace QDKChemistry.TestUtils.LoopTests {
     import QDKChemistry.Utils.PauliExp.RepPauliExpParams;
     import QDKChemistry.Utils.PrepSelPrep.ApplyPrepSelPrepPower;
     import QDKChemistry.Utils.PrepSelPrep.NoOpPrepare;
-    import Std.Arrays.MappedOverRange;
+    import Std.Diagnostics.Fact;
+    import Std.Diagnostics.StartCountingOperation;
+    import Std.Diagnostics.StopCountingOperation;
     import Std.Measurement.MResetZ;
     import Std.ResourceEstimation.EnableMemoryComputeArchitecture;
     import Std.ResourceEstimation.LeastRecentlyUsed;
@@ -109,26 +111,18 @@ namespace QDKChemistry.TestUtils.LoopTests {
         }
     }
 
-    operation TestPhasedLayerTraffic(useSwap : Bool, expand : Bool) : Unit {
-        EnableMemoryComputeArchitecture(2, LeastRecentlyUsed());
+    operation TestPhasedLayerTraffic(
+        op : (Qubit, Qubit[]) => Unit is Adj, capacity : Int, expectedEvaluations : Int
+    ) : Unit {
+        if capacity > 0 {
+            EnableMemoryComputeArchitecture(capacity, LeastRecentlyUsed());
+        }
         use control = Qubit();
         use systems = Qubit[3];
-        // Expand inside the same control/swap boundary, not as repeated sandwiches.
-        let numLayers = expand ? 4 | 1;
-        let params = new RepPauliExpParams {
-            pauliIndices = MappedOverRange(i -> [i % 3], 0..3 * numLayers - 1),
-            pauliOps = [[PauliZ], size = 3 * numLayers],
-            pauliCoefficients = [0.125, size = 3 * numLayers],
-            repetitions = expand ? 1 | 4,
-            numPrefixTerms = 0,
-            numSuffixTerms = 0,
-        };
-        let offsets = MappedOverRange(i -> 3 * i, 0..numLayers);
-        if useSwap {
-            RepControlledSwapPauliExp(params, offsets, true, -1, -1.5, control, systems);
-        } else {
-            RepControlledPauliExp(params, offsets, true, -1, control, systems);
-        }
+        StartCountingOperation(ComputeHammingWeight);
+        op(control, systems);
+        let calls = StopCountingOperation(ComputeHammingWeight);
+        Fact(calls == expectedEvaluations, $"Expected {expectedEvaluations} phased layers, evaluated {calls}.");
     }
 
     operation TestLoopAdjointOrder(unroll : Bool) : Result[] {

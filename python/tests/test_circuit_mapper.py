@@ -22,6 +22,8 @@ from qdk_chemistry.algorithms import create
 from qdk_chemistry.algorithms.circuit_mapper.pauli_sequence_mapper import (
     PauliSequenceMapper,
 )
+from qdk_chemistry.algorithms.phase_estimation.circuit_builder.standard_builder import QdkStandardQpeCircuitBuilder
+from qdk_chemistry.data import AlgorithmRef, LayeredPartition, QubitOperator
 from qdk_chemistry.data.circuit import Circuit
 from qdk_chemistry.data.unitary_representation.base import UnitaryRepresentation
 from qdk_chemistry.data.unitary_representation.containers.pauli_product_formula import (
@@ -115,14 +117,35 @@ class TestPauliSequenceMapperNonControlled:
         for key in ("readFromMemoryCount", "writeToMemoryCount"):
             assert actual[key] == expected[key] > 0
 
-    @pytest.mark.parametrize("use_swap", [False, True])
-    def test_phased_layer_memory_traffic(self, qsharp_test_context, qsharp_test_utils, use_swap):
-        """Repeated Hamming-weight scratch accesses match four explicitly expanded layers."""
+    @pytest.mark.parametrize("mapper", ["pauli_sequence", "cswap_pauli_sequence"])
+    @pytest.mark.parametrize("capacity", [-1, 2])
+    def test_phased_layer_memory_traffic(self, qsharp_test_context, qsharp_test_utils, mapper, capacity):
+        """Only placement needs every scratch access; otherwise estimate one representative layer."""
+        hamiltonian = QubitOperator(
+            ["IIZ", "IZI", "ZII"], np.ones(3), term_partition=LayeredPartition(strategy="test", groups=(((0, 1, 2),),))
+        )
+        builder = QdkStandardQpeCircuitBuilder(
+            num_bits=3,
+            compute_capacity=capacity,
+            unitary_builder=AlgorithmRef("hamiltonian_unitary_builder", "trotter", time=0.125, num_divisions=1),
+            controlled_circuit_mapper=AlgorithmRef(
+                "controlled_circuit_mapper", mapper, use_hamming_weight_phasing=True
+            ),
+        )
+        terms = [ExponentiatedPauliTerm({i: "Z"}, 0.125) for i in range(3)]
+        expanded = PauliProductFormulaContainer(terms * 4, 1, 3, layer_offsets=(0, 3, 6, 9, 12))
+        with use_qsharp_context(qsharp_test_context):
+            compact, _ = builder._create_controlled_circuit(hamiltonian, power=4)
+            reference = create("controlled_circuit_mapper", mapper, use_hamming_weight_phasing=True).run(
+                UnitaryRepresentation(expanded)
+            )
         operation = qsharp_test_utils.LoopTests.TestPhasedLayerTraffic
-        actual = qsharp_test_context.logical_counts(operation, use_swap, False)
-        expanded = qsharp_test_context.logical_counts(operation, use_swap, True)
-        for key in ("readFromMemoryCount", "writeToMemoryCount"):
-            assert actual[key] == expanded[key] > 0
+        actual = qsharp_test_context.logical_counts(operation, compact._qsharp_op, capacity, 4 if capacity > 0 else 1)
+        expected = qsharp_test_context.logical_counts(operation, reference._qsharp_op, capacity, 4)
+        assert actual["rotationCount"] == expected["rotationCount"] > 0
+        if capacity > 0:
+            for key in ("readFromMemoryCount", "writeToMemoryCount"):
+                assert actual[key] == expected[key] > 0
 
     def test_loop_adjoint_reverses_indices(self, qsharp_test_utils):
         """Reversing X and a CNOT it controls changes the second output bit."""

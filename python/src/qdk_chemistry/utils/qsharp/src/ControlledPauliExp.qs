@@ -165,6 +165,18 @@ namespace QDKChemistry.Utils.ControlledPauliExp {
         control : Qubit,
         systems : Qubit[]
     ) : Unit is Adj + Ctl {
+        RepControlledPauliExpImpl(params, layerOffsets, useHammingWeightPhasing, maxBatchSize, false, control, systems);
+    }
+
+    internal operation RepControlledPauliExpImpl(
+        params : RepPauliExpParams,
+        layerOffsets : Int[],
+        useHammingWeightPhasing : Bool,
+        maxBatchSize : Int,
+        placementEnabled : Bool,
+        control : Qubit,
+        systems : Qubit[]
+    ) : Unit is Adj + Ctl {
         if Length(layerOffsets) == 0 {
             Controlled RepPauliExp([control], (params, systems));
         } else {
@@ -172,10 +184,11 @@ namespace QDKChemistry.Utils.ControlledPauliExp {
             let last = IndexOf(offset -> offset == Length(params.pauliCoefficients) - params.numSuffixTerms, layerOffsets);
             let stepOffsets = layerOffsets[first..last];
             ControlledPauliLayers(params, layerOffsets[0..first], useHammingWeightPhasing, maxBatchSize, control, systems);
-            // Hamming-weight scratch can change placement costs on every iteration.
+            // Phased scratch costs can change on every step, but only placement needs the access order.
+            let warmup = useHammingWeightPhasing ? (placementEnabled ? params.repetitions | 0) | 1;
             ResourceEstimateLoop(
                 params.repetitions,
-                useHammingWeightPhasing ? params.repetitions | 1,
+                warmup,
                 _ => ControlledPauliLayers(params, stepOffsets, useHammingWeightPhasing, maxBatchSize, control, systems)
             );
             ControlledPauliLayers(params, layerOffsets[last...], useHammingWeightPhasing, maxBatchSize, control, systems);
@@ -211,6 +224,17 @@ namespace QDKChemistry.Utils.ControlledPauliExp {
         useHammingWeightPhasing : Bool,
         maxBatchSize : Int
     ) : ((Qubit, Qubit[]) => Unit is Adj + Ctl) {
-        RepControlledPauliExp(params, layerOffsets, useHammingWeightPhasing, maxBatchSize, _, _)
+        MakeRepControlledPauliExpOpWithPlacement(params, layerOffsets, useHammingWeightPhasing, maxBatchSize, false)
+    }
+
+    /// `placementEnabled` describes the enclosing circuit; this callable does not set a placement policy.
+    function MakeRepControlledPauliExpOpWithPlacement(
+        params : RepPauliExpParams,
+        layerOffsets : Int[],
+        useHammingWeightPhasing : Bool,
+        maxBatchSize : Int,
+        placementEnabled : Bool
+    ) : ((Qubit, Qubit[]) => Unit is Adj + Ctl) {
+        RepControlledPauliExpImpl(params, layerOffsets, useHammingWeightPhasing, maxBatchSize, placementEnabled, _, _)
     }
 }
