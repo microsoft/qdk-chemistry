@@ -8,6 +8,7 @@
 import math
 import tempfile
 import warnings
+from dataclasses import replace
 from pathlib import Path
 
 import h5py
@@ -356,6 +357,18 @@ class TestLCUBuilder:
         with use_qsharp_context(qsharp_test_context):
             circuit = registry.create(mapper_type, "prepare_select_prepare").run(unitary)
             assert circuit.estimate().logical_counts["rotationCount"] == power * rotations_per_step
+
+    @pytest.mark.parametrize("mapper_type", ["circuit_mapper", "controlled_circuit_mapper"])
+    def test_powered_select_accepts_object_phases(self, mapper_type):
+        """Powered SELECT accepts the same integer signs in native and object arrays."""
+        lcu = _lcu_container()
+        counts = []
+        for dtype in (int, object):
+            select = replace(lcu.select, phases=np.array([1, -1], dtype=dtype))
+            unitary = UnitaryRepresentation(LCUContainer(prepare=lcu.prepare, select=select, power=3))
+            circuit = registry.create(mapper_type, "prepare_select_prepare").run(unitary)
+            counts.append(circuit.estimate().logical_counts)
+        assert counts[0] == counts[1]
 
     def test_alias_sampling_block_encodes_the_hamiltonian(self):
         r"""Verify :math:`\langle 0|_\mathrm{anc} B[H] |0\rangle_\mathrm{anc} = H/\lambda`."""
