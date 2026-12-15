@@ -44,6 +44,11 @@ enum class SpinChannel { aa, bb, aaaa, aabb, bbbb };
  * Note that this class does not store two-electron integrals; derived classes
  * are expected to implement storage and access for these integrals.
  *
+ * Two-electron integrals are real, in chemist notation (pq|rs), with the
+ * beta-alpha block (pq|rs)_ba = (rs|pq)_ab. Restricted integrals and the
+ * same-spin blocks of a Hermitian Hamiltonian are expected to be 4-fold,
+ * (pq|rs) = (rs|pq) = (qp|sr); the alpha-beta block only (pq|rs) = (qp|sr).
+ *
  * This class implies that all inactive orbitals are fully occupied when
  * constructing inactive-orbital contributions to the constant energy term and
  * inactive Fock matrix.
@@ -294,8 +299,10 @@ class HamiltonianContainer {
    * @param filename Path to FCIDUMP file to create/overwrite
    * @param nalpha Number of alpha electrons
    * @param nbeta Number of beta electrons
-   * @throws std::runtime_error if I/O error occurs or Hamiltonian is
-   * unrestricted
+   * @throws std::runtime_error if I/O error occurs, the Hamiltonian is
+   * unrestricted, or its two-body integrals are not 8-fold symmetric
+   * @throws std::invalid_argument if the active space has differing alpha and
+   * beta sizes, or a two-body integral is not finite
    */
   virtual void to_fcidump_file(const std::string& filename, size_t nalpha,
                                size_t nbeta) const;
@@ -355,6 +362,13 @@ class Hamiltonian : public DataClass,
    * @param container Unique pointer to HamiltonianContainer holding the data
    */
   Hamiltonian(std::unique_ptr<HamiltonianContainer> container);
+
+  /**
+   * @brief Share an immutable container with another owner (e.g. Python).
+   */
+  template <typename Container>
+  explicit Hamiltonian(std::shared_ptr<Container> container)
+      : _container(std::move(container)) {}
 
   /**
    * @brief Copy constructor
@@ -632,7 +646,10 @@ class Hamiltonian : public DataClass,
    * @param filename Path to FCIDUMP file to create/overwrite
    * @param nalpha Number of alpha electrons
    * @param nbeta Number of beta electrons
-   * @throws std::runtime_error if I/O error occurs
+   * @throws std::runtime_error if I/O error occurs, the Hamiltonian is
+   * unrestricted, or its two-body integrals are not 8-fold symmetric
+   * @throws std::invalid_argument if the active space has differing alpha and
+   * beta sizes, or a two-body integral is not finite
    */
   void to_fcidump_file(const std::string& filename, size_t nalpha,
                        size_t nbeta) const;
@@ -641,7 +658,7 @@ class Hamiltonian : public DataClass,
   void hash_update(qdk::chemistry::utils::HashContext& ctx) const override;
 
   /// Container holding the Hamiltonian implementation
-  std::unique_ptr<const HamiltonianContainer> _container;
+  std::shared_ptr<const HamiltonianContainer> _container;
 
   /// Serialization version
   static constexpr const char* SERIALIZATION_VERSION = "0.1.0";

@@ -1,7 +1,10 @@
 target_sources(chemistry PRIVATE
     ansatz.cpp
+    auxiliary_basis.cpp
+    basis_library.cpp
     basis_set.cpp
     configuration.cpp
+    lattice_geometry.cpp
     lattice_graph.cpp
     configuration_set.cpp
     element_data.cpp
@@ -10,7 +13,7 @@ target_sources(chemistry PRIVATE
     hamiltonian.cpp
     hamiltonian_containers/canonical_four_center.cpp
     hamiltonian_containers/cholesky.cpp
-    hamiltonian_containers/factorized.cpp
+    hamiltonian_containers/dfthc.cpp
     hamiltonian_containers/sparse.cpp
     majorana_map_engine.cpp
     majorana_mapping.cpp
@@ -20,6 +23,7 @@ target_sources(chemistry PRIVATE
     nuclear_hessian.cpp
     pauli_operator.cpp
     settings.cpp
+    shell.cpp
     stability_result.cpp
     structure.cpp
     symmetry/symmetry.cpp
@@ -30,5 +34,6 @@ target_sources(chemistry PRIVATE
     tapering.cpp
     wavefunction.cpp
     wavefunction_containers/amplitude_container.cpp
+    wavefunction_containers/mps_wavefunction.cpp
     wavefunction_containers/state_vector.cpp
 )

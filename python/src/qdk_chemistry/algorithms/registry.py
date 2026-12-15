@@ -918,7 +918,11 @@ def _register_python_algorithms():
     from qdk_chemistry.algorithms.controlled_circuit_mapper import (  # noqa: PLC0415
         ControlledPauliSequenceMapper,
         ControlledPSPMapper,
+        ControlledSOSSAMapper,
         ControlledSwapPauliSequenceMapper,
+    )
+    from qdk_chemistry.algorithms.controlled_circuit_mapper.controlled_hubbard_plaquette_mapper import (  # noqa: PLC0415
+        ControlledHubbardPlaquetteMapper,
     )
     from qdk_chemistry.algorithms.expectation_estimator.qdk import QdkExpectationEstimator  # noqa: PLC0415
     from qdk_chemistry.algorithms.hadamard_test.circuit_builder.qdk_builder import (  # noqa: PLC0415
@@ -931,6 +935,9 @@ def _register_python_algorithms():
     from qdk_chemistry.algorithms.hamiltonian_unitary_builder.block_encoding.sossa import (  # noqa: PLC0415
         SOSSABuilder,
     )
+    from qdk_chemistry.algorithms.hamiltonian_unitary_builder.time_evolution.hubbard_plaquette_trotter import (  # noqa: PLC0415
+        HubbardPlaquetteTrotter,
+    )
     from qdk_chemistry.algorithms.hamiltonian_unitary_builder.time_evolution.partially_randomized import (  # noqa: PLC0415
         PartiallyRandomized,
     )
@@ -942,6 +949,9 @@ def _register_python_algorithms():
     from qdk_chemistry.algorithms.phase_estimation.circuit_builder.iterative_builder import (  # noqa: PLC0415
         QdkIterativeQpeCircuitBuilder,
     )
+    from qdk_chemistry.algorithms.phase_estimation.circuit_builder.robust_builder import (  # noqa: PLC0415
+        RobustPhaseEstimationCircuitBuilder,
+    )
     from qdk_chemistry.algorithms.phase_estimation.circuit_builder.standard_builder import (  # noqa: PLC0415
         QdkStandardQpeCircuitBuilder,
     )
@@ -950,6 +960,9 @@ def _register_python_algorithms():
     )
     from qdk_chemistry.algorithms.phase_estimation.iterative_phase_estimation import (  # noqa: PLC0415
         IterativePhaseEstimation,
+    )
+    from qdk_chemistry.algorithms.phase_estimation.robust_phase_estimation import (  # noqa: PLC0415
+        RobustPhaseEstimation,
     )
     from qdk_chemistry.algorithms.phase_estimation.standard_phase_estimation import (  # noqa: PLC0415
         StandardPhaseEstimation,
@@ -988,6 +1001,8 @@ def _register_python_algorithms():
     register(lambda: IdentityTermGrouper())
     register(lambda: VacuumAnnihilatingTermGrouper())
     register(lambda: Trotter())
+    register(lambda: HubbardPlaquetteTrotter())
+    register(lambda: ControlledHubbardPlaquetteMapper())
     register(lambda: Zassenhaus())
     register(lambda: QDrift())
     register(lambda: PartiallyRandomized())
@@ -1000,6 +1015,7 @@ def _register_python_algorithms():
     register(lambda: ControlledPauliSequenceMapper())
     register(lambda: ControlledSwapPauliSequenceMapper())
     register(lambda: SOSSAMapper())
+    register(lambda: ControlledSOSSAMapper())
     register(lambda: SOSSABuilder())
     register(lambda: SumOfSquaresQubitMapper())
     register(lambda: EulerIntegrator())
@@ -1013,7 +1029,9 @@ def _register_python_algorithms():
     register(lambda: IterativePhaseEstimation())
     register(lambda: HadamardTest())
     register(lambda: QdkHadamardTestCircuitBuilder())
+    register(lambda: RobustPhaseEstimationCircuitBuilder())
     register(lambda: StandardPhaseEstimation())
+    register(lambda: RobustPhaseEstimation())
     register(lambda: UnaryPhaseEstimation())
     register(lambda: AmplitudeAmplification())
     register(lambda: QPESubspaceMarking())

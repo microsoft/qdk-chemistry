@@ -6,10 +6,7 @@ namespace QDKChemistry.Utils.UnaryPhaseEstimation {
 
     import Std.Arrays.Reversed;
     import Std.Canon.ApplyQFT;
-    import Std.Canon.ApplyToEach;
-    import Std.Canon.ApplyXorInPlace;
     import Std.Diagnostics.Fact;
-    import Std.Math.AbsI;
     import Std.ResourceEstimation.EnableMemoryComputeArchitecture;
     import Std.ResourceEstimation.IsResourceEstimating;
     import Std.ResourceEstimation.LeastRecentlyUsed;
@@ -97,6 +94,10 @@ namespace QDKChemistry.Utils.UnaryPhaseEstimation {
     /// Lee et al. Even More Efficient Quantum Computations of Chemistry Through Tensor Hypercontraction.
     /// https://journals.aps.org/prxquantum/abstract/10.1103/PRXQuantum.2.030305
     ///
+    /// `phaseQubitPrep` must put the window amplitude of slot `t` on the register value `t` with
+    /// `phaseQubits[0]` as the most significant bit, as the schedule and the inverse QFT read it, and
+    /// leave values past `numQueries` empty.
+    ///
     /// `numAncillas` counts the block ancilla the walk reflects about. The `numSharedAncillas`
     /// shared qubits sit past them: `prepareSharedOp` initializes them once around the query
     /// schedule and whoever consumes them leaves them in that state. Set `statePrepUsesShared` or
@@ -167,85 +168,5 @@ namespace QDKChemistry.Utils.UnaryPhaseEstimation {
 
         ResetAll(qs[numPhaseQubits...]);
         return results;
-    }
-
-    /// Checks the generic schedule against the explicit walk power.
-    internal function MakeTestSignedPowerScheduleAgainstWalkOp(
-        applyBlockEncoding : (Qubit[] => Unit is Adj),
-        applyReflection : (Qubit[] => Unit is Adj + Ctl),
-        numQueries : Int,
-        addressValue : Int,
-        systemAngle : Double,
-    ) : (Qubit[] => Unit) {
-        return qs => {
-            let numAddressQubits = AddressQubits(numQueries + 1);
-            let address = qs[0..numAddressQubits - 1];
-            let targets = qs[numAddressQubits...];
-
-            ApplyXorInPlace(addressValue, address);
-            Ry(systemAngle, targets[0]);
-
-            ApplySignedPowerSchedule(applyBlockEncoding, applyReflection, numQueries, address, targets);
-
-            let walk = (register) => {
-                applyBlockEncoding(register);
-                applyReflection(register);
-            };
-            let power = numQueries - 2 * addressValue;
-            for _ in 1..AbsI(power) {
-                if power > 0 {
-                    Adjoint walk(targets);
-                } else {
-                    walk(targets);
-                }
-            }
-
-            ApplyXorInPlace(addressValue, address);
-        };
-    }
-
-    /// Compares the estimator-specialized schedule with its literal implementation.
-    internal operation TestSignedPowerScheduleResources(numQueries : Int, useOptimizedSchedule : Bool) : Unit {
-        let numAddressQubits = AddressQubits(numQueries + 1);
-        use qs = Qubit[numAddressQubits + 1];
-        let address = qs[0..numAddressQubits - 1];
-        let targets = qs[numAddressQubits...];
-        let applyBlockEncoding = (register) => T(register[0]);
-        let applyReflection = (register) => Z(register[0]);
-
-        if useOptimizedSchedule {
-            ApplySignedPowerSchedule(applyBlockEncoding, applyReflection, numQueries, address, targets);
-        } else {
-            ApplySignedPowerScheduleDirect(applyBlockEncoding, applyReflection, numQueries, address, targets);
-        }
-
-        ResetAll(qs);
-    }
-
-    /// Runs `MakeUnaryQPECircuit` on a synthetic one-qubit walk with an exact eigenphase.
-    internal operation TestUnaryQpeSyntheticWalk(numQueries : Int, theta : Double, systemAngle : Double) : Result[] {
-        Fact(
-            2^PhaseRegisterSize(numQueries) == numQueries + 1,
-            "numQueries must be one less than a power of two",
-        );
-
-        return MakeUnaryQPECircuit(
-            (systems) => Ry(systemAngle, systems[0]),
-            (qubits) => {
-                Rz(-theta, qubits[0]);
-                X(qubits[0]);
-                Rz(theta, qubits[0]);
-            },
-            (qubits) => X(qubits[0]),
-            ApplyToEach(H, _),
-            QDKChemistry.Utils.PrepSelPrep.NoOpPrepare,
-            numQueries,
-            1,
-            0,
-            0,
-            false,
-            false,
-            -1
-        );
     }
 }

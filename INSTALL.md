@@ -18,7 +18,7 @@ Most users should start with the PyPI install.
 
 ### Prerequisites
 
-- Python 3.10 or newer
+- Python 3.11 or newer
 - pip (on Ubuntu/Debian you may need `sudo apt install python3-pip python3-venv`)
 
 Prebuilt wheels are published for the following platforms:
@@ -41,6 +41,11 @@ simplest option when you need PySCF.
 
 > **NOTE:** Commands below are given for Linux/macOS (`bash`) and Windows (PowerShell). Where the
 > Linux/macOS commands use `python3`, use `python` on Windows.
+
+Standard (GIL-enabled) CPython 3.11 and newer share a `cp311-abi3` QDK Chemistry
+wheel per platform and architecture. Pip installs the matching `nanobind-backend`
+wheel for your interpreter. The backend and other dependencies must also support
+your Python version.
 
 ### Step 1: Create a virtual environment
 
@@ -109,7 +114,7 @@ The examples and test suite live in the source repository. Clone it and check ou
 pip show qdk-chemistry          # check your installed version
 git clone https://github.com/microsoft/qdk-chemistry.git
 cd qdk-chemistry
-git checkout v2.2.0              # match the tag to your installed version
+git checkout v2.4.0              # match the tag to your installed version
 ```
 
 > **NOTE:** The `main` branch is the active development branch and may be incompatible with the released pip package. Check out the release tag matching the exact version reported by `pip show qdk-chemistry`.
@@ -122,6 +127,7 @@ If you chose the minimal `pip install qdk-chemistry` above, you can add specific
 
 | Extra | Description | Included Packages |
 |-------|-------------|-------------------|
+| `azure-quantum` | Azure Quantum circuit executor backend | azure-identity, azure-quantum (no win-arm64 wheels) |
 | `coverage` | Coverage reporting tools | coverage, pytest, pytest-cov, gcovr |
 | `discovery` | Microsoft Discovery remote backend | azure-ai-discovery, azure-identity, azure-storage-blob |
 | `jupyter` | Jupyter notebook support | ipykernel, pandas |
@@ -131,10 +137,10 @@ If you chose the minimal `pip install qdk-chemistry` above, you can add specific
 | `openfermion-extras` | OpenFermion ecosystem packages | openfermion |
 | `networkx-extras` | NetworkX ecosystem packages | networkx |
 | `docs` | [Sphinx documentation build tools](docs/README.md) | sphinx, sphinx-rtd-theme, myst-parser, breathe, sphinx-autodoc-typehints, sphinx-inline-tabs, sphinxcontrib-napoleon, sphinxcontrib-bibtex, sphinx_copybutton |
-| `qre` | Quantum Resource Estimator support | qdk[qre,jupyter]>=1.31.0 |
+| `qre` | Quantum Resource Estimator support | qdk[qre,jupyter]>=1.34.0 |
 | `dev` | Development and testing tools | pytest, ruff, mypy, and related tooling |
-| `test` | Testing tools and optional runtime dependencies; does not include `docs` | qdk-chemistry[coverage,discovery,jupyter,mcp,networkx-extras,openfermion-extras,plugins,qiskit-extras,qre], nbclient, nbformat, pennylane, rdkit, requests>=2.33.0 |
-| `all` | Union of all defined extras | coverage, dev, discovery, docs, jupyter, mcp, networkx-extras, openfermion-extras, plugins, qiskit-extras, qre, test |
+| `test` | Testing tools and optional runtime dependencies; does not include `docs` | qdk-chemistry[azure-quantum,coverage,discovery,jupyter,mcp,networkx-extras,openfermion-extras,plugins,qiskit-extras,qre], nbclient, nbformat, pennylane, rdkit, requests>=2.33.0 |
+| `all` | Union of all defined extras | azure-quantum, coverage, dev, discovery, docs, jupyter, mcp, networkx-extras, openfermion-extras, plugins, qiskit-extras, qre, test |
 
 To build the documentation, install the `docs` extra (for example,
 `python3 -m pip install 'qdk-chemistry[docs]'`), install the Doxygen system
@@ -168,8 +174,7 @@ pytest python/tests
 ### Notes for Windows Users
 
 Windows is a supported platform on both x86_64 and arm64: the project is built and tested on both
-architectures in CI, and wheels are published for both (x86_64 from Python 3.10, arm64 from Python
-3.11, which is the first version CPython ships a win-arm64 build for). The following caveats apply
+architectures in CI, and wheels are published for both from Python 3.11 onwards. The following caveats apply
 to native Windows installs; none of them apply under
 [WSL](https://learn.microsoft.com/windows/wsl/install).
 
@@ -177,7 +182,7 @@ to native Windows installs; none of them apply under
 |-------|--------|
 | Visual C++ runtime | Install the current [Microsoft Visual C++ v14 Redistributable x64 package](https://aka.ms/vc14/vc_redist.x64.exe), which includes both x64 and ARM64 runtimes. It is a machine-level prerequisite and may require administrator approval. |
 | PySCF plugin | PySCF publishes no Windows wheels, so the `plugins` extra installs no PySCF and the PySCF plugin is unavailable. The native implementations are unaffected. |
-| arm64 dependencies and extras | MCP is omitted from the `all` and `test` extras because its `cryptography` dependency publishes no win-arm64 wheel. A base, `all`, or `test` install therefore needs neither Rust nor a source build of `cryptography`; installing the `mcp` extra explicitly may require an ARM64 Rust toolchain, MSVC C/C++ build tools, and ARM64 OpenSSL development libraries. Qiskit (and Qiskit Aer, Nature, IBM Runtime), PennyLane and RDKit are skipped because they require `rustworkx`, which also publishes no win-arm64 wheel. The Microsoft Discovery backend (`azure-ai-discovery`, `azure-identity`, `azure-storage-blob`) is skipped as well. The features that depend on those skipped extras are unavailable. |
+| arm64 dependencies and extras | MCP is omitted from the `all` and `test` extras because its `cryptography` dependency publishes no win-arm64 wheel. A base, `all`, or `test` install therefore needs neither Rust nor a source build of `cryptography`; installing the `mcp` extra explicitly may require an ARM64 Rust toolchain, MSVC C/C++ build tools, and ARM64 OpenSSL development libraries. Qiskit (and Qiskit Aer, Nature, IBM Runtime), PennyLane and RDKit are skipped because they require `rustworkx`, which also publishes no win-arm64 wheel. The Microsoft Discovery backend (`azure-ai-discovery`, `azure-identity`, `azure-storage-blob`) is skipped as well, as is the Azure Quantum backend (`azure-quantum`, `azure-identity`), which depends on the same `cryptography` wheel. The features that depend on those skipped extras are unavailable. |
 | OpenMP | Shared-memory threading via OpenMP is disabled on Windows. |
 
 ---
@@ -206,7 +211,7 @@ After the initial build, restart VS Code and reopen in the container to ensure t
 
 ### Step 4: Develop
 
-The dev container installs the Python package in editable mode, so changes to pure Python files are available immediately. After changing pybind11 sources, rebuild the Python package:
+The dev container installs the Python package in editable mode, so changes to pure Python files are available immediately. After changing nanobind sources, rebuild the Python package:
 
 ```bash
 python -m pip install --no-build-isolation --check-build-dependencies --no-deps \
@@ -253,7 +258,7 @@ QDK/Chemistry requires both a C and a C++ compiler supporting the ISO C++20 stan
 |-----------------|-----------------|----------|
 | GNU  | 13+ | Linux |
 | AppleClang | 17+ | macOS |
-| MSVC | Visual Studio 2022 Build Tools | Windows |
+| MSVC | Visual Studio 2026 Build Tools | Windows |
 | clang-cl | 17+ | Windows |
 
 **NOTE**: Before installing dependencies on Ubuntu/Debian, update package indices with:
@@ -269,20 +274,20 @@ sudo dnf makecache
 ```
 
 On Windows, dependencies come from two places: the compiler, CMake, and Ninja ship with the
-Visual Studio 2022 Build Tools, and the C++ libraries come from
+Visual Studio 2026 Build Tools, and the C++ libraries come from
 [vcpkg](https://learn.microsoft.com/vcpkg/). The Windows column below gives the vcpkg port name for
 each library; they are all declared in [`vcpkg.json`](vcpkg.json), so a single
 `vcpkg install --overlay-ports=vcpkg-overlay/ports` resolves the whole set.
 
 | Dependency | Description | Requirements | Source Location | Ubuntu / Debian | Redhat | Windows |
 |------------|-------------|--------------------|-----------------|-----------------|---------|-----------------|
-| Python 3 | Python interpreter and package tools | Version 3.10+ | [source](https://www.python.org/) | `apt install python3 python3-pip python3-venv` | `dnf install python3 python3-pip` | `winget install --id Python.Python.3.12 -e -s winget` |
-| CMake | Build system manager | Version > 3.15 | [source](https://github.com/Kitware/CMake) | `apt install cmake` | `dnf install cmake` | VS Build Tools |
+| Python 3 | Python interpreter and package tools | Version 3.11+ | [source](https://www.python.org/) | `apt install python3 python3-pip python3-venv` | `dnf install python3 python3-pip` | `winget install --id Python.Python.3.12 -e -s winget` |
+| CMake | Build system manager | Version 3.28+ | [source](https://github.com/Kitware/CMake) | `apt install cmake` | `dnf install cmake` | VS Build Tools |
 | Ninja | Build tool used for the Windows builds | N/A | [source](https://github.com/ninja-build/ninja) | `apt install ninja-build` | `dnf install ninja-build` | VS Build Tools |
 | Eigen | C++ linear algebra templates | Version > 3.4.0 | [source](https://libeigen.gitlab.io/) | `apt install libeigen3-dev` | `dnf install eigen3-devel` | `eigen3` |
 | LAPACK | C library for linear algebra. See [this note](#note-on-lapack-usage) for further information | N/A | e.g. [source](https://github.com/OpenMathLib/OpenBLAS) | e.g. `apt install libopenblas-dev` | e.g. `dnf install openblas-devel`| `openblas` |
 | HDF5 | A portable data file library | Version > 1.12 + C++ bindings | [source](https://www.hdfgroup.org/download-hdf5/) | `apt install libhdf5-serial-dev` | `dnf install hdf5-devel`| `hdf5[cpp]` |
-| Boost | A collection of useful C++ libraries | Version > 1.80 | [source](https://github.com/boostorg/wiki/wiki/Getting-Started%3A-Overview) | `apt install libboost-all-dev` | `dnf install boost-devel` | `boost-headers`, `boost-container-hash`, `boost-dynamic-bitset`, `boost-sort` |
+| Boost | A collection of useful C++ libraries | Version > 1.80 (1.85+ with MSVC), including the compiled Locale, Random, and Regex libraries | [source](https://github.com/boostorg/wiki/wiki/Getting-Started%3A-Overview) | `apt install libboost-all-dev` | `dnf install boost-devel` | `boost-headers`, `boost-container`, `boost-container-hash`, `boost-dynamic-bitset`, `boost-hana`, `boost-interval`, `boost-locale`, `boost-multiprecision`, `boost-numeric-conversion`, `boost-random`, `boost-range`, `boost-regex`, `boost-sort`, `boost-spirit` |
 
 See [Python dependencies](#python-dependencies) for a list of dependencies installed by `pip`.
 
@@ -296,11 +301,11 @@ sudo apt install python3 python3-pip python3-venv cmake ninja-build libeigen3-de
 
 #### Quick install (Windows)
 
-Install the Visual Studio 2022 Build Tools with the C++ workload, which also provides CMake and
+Install the Visual Studio 2026 Build Tools with the C++ workload, which also provides CMake and
 Ninja:
 
 ```powershell
-winget install --id Microsoft.VisualStudio.2022.BuildTools -e -s winget `
+winget install --id Microsoft.VisualStudio.BuildTools -e -s winget `
     --override "--quiet --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
 ```
 
@@ -323,10 +328,14 @@ These dependencies are automatically downloaded and built by the CMake build sys
 | Libecpint | A C++ library for molecular integrals involving [effective core potentials](https://en.wikipedia.org/wiki/Pseudopotential) | v1.0.7 | [source](https://github.com/robashaw/libecpint) | `apt install libecpint-dev` | N/A | N/A |
 | GauXC | A C++ library for molecular integrals on numerical grids | v1.0 | [source](https://github.com/wavefunction91/gauxc) | N/A | N/A | N/A |
 | MACIS | A C++ library for configuration interaction methods | N/A | [source](https://github.com/wavefunction91/macis) | N/A | N/A | N/A |
+| SeQuant | A C++ library for symbolic tensor algebra in many-body methods | be93107 | [source](https://github.com/ValeevGroup/SeQuant) | N/A | N/A | N/A |
+| BTAS | A C++ tensor library, used as SeQuant's numerical backend | 5b435cf | [source](https://github.com/BTAS/btas) | N/A | N/A | N/A |
 
 **NOTE**: As Libint and GauXC exhibit very long build times, it is **strongly encouraged** that these dependencies are separately installed to avoid excessive build costs. See the [Libint2](https://github.com/evaleev/libint) and [GauXC](https://github.com/wavefunction91/gauxc) project documentation for build instructions.
 
 **NOTE**: The source code of MACIS is included in the `external` directory of QDK/Chemistry. `MACIS` carries its own set of dependencies which are automatically managed by the `MACIS` build system. While building `MACIS` and its dependencies can be time consuming, it is strongly encouraged to allow the QDK/Chemistry build system handle this dependency to ensure proper interaction of up- and down-stream components.
+
+**NOTE**: SeQuant is built from source at its pinned revision, with BTAS as its numerical backend. BTAS uses the BLAS++/LAPACK++ libraries that `MACIS` brings in. Builds with `QDK_ALLOW_DEPENDENCY_FETCH=OFF` use an installed SeQuant instead: install the standalone project [`cpp/cmake/sequant`](cpp/cmake/sequant/CMakeLists.txt), which applies the same pins and patches, into the prefix that holds BLAS++/LAPACK++.
 
 ### Note on LAPACK Usage
 
@@ -388,7 +397,7 @@ cd ..
 
 **Windows (PowerShell):**
 
-Run from a **Developer PowerShell for VS 2022** so that the compiler is on `PATH`, with the vcpkg
+Run from a Visual Studio 2026 **Developer PowerShell** so that the compiler is on `PATH`, with the vcpkg
 dependencies already installed. The [build scripts](#building-on-windows) do both for you.
 
 ```powershell
@@ -411,7 +420,7 @@ $env:CMAKE_BUILD_PARALLEL_LEVEL = 1
 python -m pip install ".[all]"
 ```
 
-> **For active developers:** The pip source build includes a full C++ compilation, which is slow. For faster iteration, [build and install the C++ library separately](#building-the-c-library) first, then [link the Python build to it](#linking-to-an-existing-c-installation). That way `pip install` only rebuilds the pybind11 bindings.
+> **For active developers:** The pip source build includes a full C++ compilation, which is slow. For faster iteration, [build and install the C++ library separately](#building-the-c-library) first, then [link the Python build to it](#linking-to-an-existing-c-installation). That way `pip install` only rebuilds the nanobind bindings.
 
 #### Building on Windows
 
@@ -556,7 +565,7 @@ cmake --build cpp/build
 
 **Windows (PowerShell):**
 
-From a Developer PowerShell for VS 2022, with the vcpkg dependencies already installed:
+From a Visual Studio 2026 Developer PowerShell, with the vcpkg dependencies already installed:
 
 ```powershell
 cd C:\full\path\to\qdk-chemistry

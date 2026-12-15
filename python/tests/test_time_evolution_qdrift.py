@@ -13,7 +13,7 @@ from scipy.linalg import expm
 
 from qdk_chemistry.algorithms import create
 from qdk_chemistry.algorithms.hamiltonian_unitary_builder.time_evolution.qdrift import QDrift, QDriftSettings
-from qdk_chemistry.data import QubitOperator, UnitaryRepresentation
+from qdk_chemistry.data import AlgorithmRef, QubitOperator, UnitaryRepresentation
 from qdk_chemistry.data.unitary_representation.containers.pauli_product_formula import (
     ExponentiatedPauliTerm,
     PauliProductFormulaContainer,
@@ -29,7 +29,7 @@ class TestQDriftSettings:
     def test_default_settings(self):
         """Verify default settings are properly initialized."""
         settings = QDriftSettings()
-        assert settings.get("num_samples") == 100
+        assert settings.get("num_samples") == -1
         assert settings.get("seed") == -1
         assert settings.get("merge_duplicate_terms") is True
         assert settings.get("target_accuracy") == 0.0
@@ -106,6 +106,13 @@ class TestQDriftConstruction:
         unitary = builder.run(hamiltonian)
 
         assert len(unitary.get_container().step_terms) == num_samples
+
+    def test_automatic_reference_uses_standalone_default(self) -> None:
+        """Without an enclosing sample policy, an ordinary reference still draws 100 rotations."""
+        ref = AlgorithmRef("hamiltonian_unitary_builder", "qdrift", time=0.1, seed=42, merge_duplicate_terms=False)
+        builder = create(ref.algorithm_type, ref.algorithm_name, **ref.settings.to_dict())
+        unitary = builder.run(QubitOperator(["X", "Z"], [1.0, 0.5]))
+        assert len(unitary.get_container().step_terms) == 100
 
     def test_reproducible_with_seed(self):
         """Test that results are reproducible when using a seed."""
@@ -632,3 +639,21 @@ class TestQDriftScale:
             rtol=1e-10,
             atol=1e-12,
         )
+
+    @pytest.mark.parametrize("power_strategy", ["repeat", "rescale"])
+    @pytest.mark.parametrize("energy", [-0.5, 0.5])
+    def test_powered_phase_inversion_survives_serialization(self, power_strategy, energy):
+        """Powered qDRIFT retains total evolution time through a JSON round-trip."""
+        time = 0.7
+        power = 3
+        phase = (-energy * time * power / (2 * np.pi)) % 1.0
+        hamiltonian = QubitOperator(pauli_strings=["X", "Z"], coefficients=[1.0, 0.5])
+        builder = QDrift(time=time, power=power, power_strategy=power_strategy, seed=42)
+        container = builder.run(hamiltonian).get_container()
+        restored = PauliProductFormulaContainer.from_json(container.to_json())
+
+        for candidate in (container, restored):
+            assert candidate.scale == pytest.approx(time * power)
+            assert isinstance(candidate.eigenvalue_from_phase(phase), float)
+            assert candidate.eigenvalue_from_phase(phase) == pytest.approx(energy)
+            assert candidate.eigenvalue_branches_from_phase(phase) == pytest.approx((energy,))

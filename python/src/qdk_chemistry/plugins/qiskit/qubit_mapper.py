@@ -19,6 +19,7 @@ from qiskit_nature.second_q.mappers import (
     ParityMapper,
 )
 
+from qdk_chemistry._core.data import _fourfold_symmetrized, _reversal_symmetrized
 from qdk_chemistry.algorithms.qubit_mapper import QubitMapper, QubitMapperSettings
 from qdk_chemistry.data import Hamiltonian, QubitOperator
 from qdk_chemistry.data._spin_channels import spin_channel_indices
@@ -122,6 +123,7 @@ class QiskitQubitMapper(QubitMapper):
 
         Raises:
             NotImplementedError: If ``mapping.base_encoding`` is not a supported Qiskit encoding.
+            ValueError: If the Hamiltonian is not Hermitian.
 
         """
         Logger.trace_entering()
@@ -135,26 +137,37 @@ class QiskitQubitMapper(QubitMapper):
                 f"Supported encodings: {sorted(_SUPPORTED_ENCODINGS.keys())}."
             )
 
+        if not hamiltonian.is_hermitian():
+            raise ValueError(
+                "Qiskit's raw-integral interface represents only Hermitian Hamiltonians. "
+                "Use the 'qdk' or 'openfermion' qubit mapper instead."
+            )
+
         h1_a, h1_b = hamiltonian.get_one_body_integrals()
         h2_aa, h2_ab, h2_bb = hamiltonian.get_two_body_integrals()
         num_orbs = len(spin_channel_indices(hamiltonian.get_orbitals().active_indices(), axes.alpha()))
         is_restricted = hamiltonian.get_orbitals().is_restricted()
+        shape = (num_orbs, num_orbs, num_orbs, num_orbs)
+        consumer = "Qiskit qubit mapper"
 
+        # Pass the Hermitian part, in physicist order.
         if is_restricted:
             electronic_hamiltonian = ElectronicEnergy.from_raw_integrals(
-                h1_a=h1_a, h2_aa=h2_aa.reshape(num_orbs, num_orbs, num_orbs, num_orbs)
+                h1_a=h1_a,
+                h2_aa=_fourfold_symmetrized(h2_aa.reshape(shape), consumer).transpose(0, 2, 3, 1),
+                auto_index_order=False,
             )
         else:
-            # h2_ab is eri_aabb in chemist notation: (aa|bb).
-            # Qiskit's h2_ba parameter expects (bb|aa) = eri_aabb transposed.
-            # By Coulomb symmetry (pq|rs)=(rs|pq), this is eri_aabb[r,s,p,q].
-            h2_ab_4d = h2_ab.reshape(num_orbs, num_orbs, num_orbs, num_orbs)
+            h2_aa = _fourfold_symmetrized(h2_aa.reshape(shape), f"{consumer} (alpha-alpha block)")
+            h2_bb = _fourfold_symmetrized(h2_bb.reshape(shape), f"{consumer} (beta-beta block)")
+            h2_ab = _reversal_symmetrized(h2_ab.reshape(shape), f"{consumer} (alpha-beta block)")
             electronic_hamiltonian = ElectronicEnergy.from_raw_integrals(
                 h1_a=h1_a,
-                h2_aa=h2_aa.reshape(num_orbs, num_orbs, num_orbs, num_orbs),
+                h2_aa=h2_aa.transpose(0, 2, 3, 1),
                 h1_b=h1_b,
-                h2_bb=h2_bb.reshape(num_orbs, num_orbs, num_orbs, num_orbs),
-                h2_ba=h2_ab_4d.transpose(2, 3, 0, 1),
+                h2_bb=h2_bb.transpose(0, 2, 3, 1),
+                h2_ba=h2_ab.transpose(2, 0, 1, 3),
+                auto_index_order=False,
             )
 
         fermionic_op = electronic_hamiltonian.second_q_op()

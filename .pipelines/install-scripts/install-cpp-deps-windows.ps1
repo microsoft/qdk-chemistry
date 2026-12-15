@@ -4,7 +4,8 @@
 
 .DESCRIPTION
     Reads dependency versions from the cgmanifest JSON files, runs vcpkg for
-    vcpkg-managed packages, then builds libint2, ecpint, and gauxc from source.
+    vcpkg-managed packages, then builds libint2, ecpint, gauxc, BLAS++/LAPACK++,
+    and SeQuant with BTAS from source.
     gauxc fetches its own transitive deps (ExchCXX, IntegratorXX, gau2grid,
     linalg-cmake-modules) via CMake FetchContent. Mirrors the approach of
     .devcontainer/scripts/install_cpp_dependencies.sh for Linux/macOS.
@@ -116,11 +117,11 @@ New-Item -ItemType Directory -Force -Path $DepsInstallDir | Out-Null
 New-Item -ItemType Directory -Force -Path $buildDir       | Out-Null
 
 # ─── Memory-aware build parallelism ──────────────────────────────────────────
-# Cap by RAM (~3.5 GB/job) to avoid OOM on machines with many cores but limited
+# Cap by RAM (~8 GB/job) to avoid OOM on machines with many cores but limited
 # memory. On typical CI runners this equals NUMBER_OF_PROCESSORS.
 $cpu   = [int]$env:NUMBER_OF_PROCESSORS
 $ramGB = [math]::Floor((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
-$jobs  = [math]::Min($cpu, [math]::Max(1, [math]::Floor($ramGB / 3.5)))
+$jobs  = [math]::Min($cpu, [math]::Max(1, [math]::Floor($ramGB / 8)))
 Write-Host "CPUs=$cpu  RAM=${ramGB}GB  -> CMAKE_BUILD_PARALLEL_LEVEL=$jobs"
 $env:CMAKE_BUILD_PARALLEL_LEVEL = $jobs
 
@@ -147,15 +148,33 @@ function Get-ManifestUrl([string]$ManifestPath, [string]$Name) {
     return $reg.component.other.downloadUrl
 }
 
+# The SHA-256 lives in `sha256` because CG accepts only SHA-1 in `hash`.
+function Get-ManifestSha256([string]$ManifestPath, [string]$Name) {
+    $data = Get-Content $ManifestPath -Raw | ConvertFrom-Json
+    $reg  = $data.registrations |
+            Where-Object { $_.component.type -eq 'other' -and
+                           $_.component.other.name -eq $Name } |
+            Select-Object -First 1
+    if (-not $reg) { throw "No '$Name' entry in $ManifestPath" }
+    return $reg.component.other.sha256
+}
+
 $cppManifest  = "$SrcDir\cpp\manifest\qdk-chemistry\cgmanifest.json"
 $libintUrl    = Get-ManifestUrl    $cppManifest 'Libint'
 $ecpintCommit = Get-ManifestCommit $cppManifest 'robashaw/libecpint'
 $gauxcCommit  = Get-ManifestCommit $cppManifest 'wavefunction91/gauxc'
 
+$macisManifest   = "$SrcDir\external\macis\manifest\cgmanifest.json"
+$linalgppVersion = (Get-ManifestCommit $macisManifest 'icl-utk-edu/blaspp') + '/' +
+                   (Get-ManifestCommit $macisManifest 'icl-utk-edu/lapackpp')
+$sequantCommit   = Get-ManifestCommit $cppManifest 'ValeevGroup/SeQuant'
+
 Write-Host "=== Dependency versions ==="
 Write-Host "  libint2 : $libintUrl"
 Write-Host "  ecpint  : $ecpintCommit"
 Write-Host "  gauxc   : $gauxcCommit"
+Write-Host "  linalgpp: $linalgppVersion"
+Write-Host "  sequant : $sequantCommit"
 
 # ─── Dependency build plan ───────────────────────────────────────────────────
 # The single source of truth for everything that determines what gets built.
@@ -213,6 +232,18 @@ $plan = [ordered]@{
                 '-DGAUXC_ENABLE_MPI=OFF',
                 '-DGAUXC_ENABLE_OPENMP=OFF'
             )
+        },
+        [ordered]@{
+            Name       = 'linalgpp'
+            Version    = $linalgppVersion
+            ConfigGlob = 'lobpcgxx*'
+            CMakeArgs  = @('-DLOBPCGXX_ENABLE_TESTS=OFF')
+        },
+        [ordered]@{
+            Name       = 'sequant'
+            Version    = $sequantCommit
+            ConfigGlob = 'sequant*'
+            CMakeArgs  = @()
         }
     )
 }
@@ -266,10 +297,46 @@ function Invoke-CMakeDep([string]$Name, [string]$SrcPath, [string[]]$ExtraArgs) 
     }
 }
 
+# Shallow-fetch a single pinned commit instead of a full clone. `git clone --branch` only resolves branch/tag
+# ref names, not an arbitrary commit SHA, so this is needed for our raw-commit pins; GitHub allows fetching any
+# reachable SHA this way. Mirrors .pipelines/install-scripts/common.sh's shallow_checkout for Linux/macOS.
+function Get-ShallowCheckout([string]$RepoUrl, [string]$Commit, [string]$Dest) {
+    New-Item -ItemType Directory -Force -Path $Dest | Out-Null
+    git -C $Dest init -q
+    if ($LASTEXITCODE -ne 0) { throw "git init failed for $Dest" }
+    git -C $Dest remote add origin $RepoUrl
+    git -C $Dest fetch -q --depth 1 origin $Commit
+    if ($LASTEXITCODE -ne 0) { throw "git fetch failed for $RepoUrl @ $Commit" }
+    git -C $Dest checkout -q FETCH_HEAD
+    if ($LASTEXITCODE -ne 0) { throw "git checkout failed for $RepoUrl @ $Commit" }
+}
+
+# Download an "other" type cgmanifest component and verify it against the declared `sha256`, so a
+# compromised or silently-changed upstream release asset is caught before it's extracted and built. Mirrors
+# .pipelines/install-scripts/common.sh's download_and_verify for Linux/macOS.
+function Get-DownloadAndVerify([string]$ManifestPath, [string]$Name, [string]$Dest) {
+    $url  = Get-ManifestUrl  $ManifestPath $Name
+    $hash = Get-ManifestSha256 $ManifestPath $Name
+    if (-not $hash) { throw "No sha256 declared for '$Name' in $ManifestPath -- cannot verify the download" }
+
+    Invoke-WebRequest $url -OutFile $Dest
+    $actual = (Get-FileHash $Dest -Algorithm SHA256).Hash
+    if ($actual -ine $hash) {
+        Remove-Item $Dest -Force -ErrorAction SilentlyContinue
+        throw "SHA-256 mismatch for '$Name' ($url): expected $hash, got $actual"
+    }
+}
+
 # ─── vcpkg install ────────────────────────────────────────────────────────────
 # Provides eigen3, openblas, hdf5, boost-headers, spdlog, nlohmann-json, etc.
 $vcpkgInstalled = "$SrcDir\vcpkg_installed"
 $env:X_VCPKG_ASSET_SOURCES = 'x-azurl,https://vcpkg.storage.devpackages.microsoft.io/artifacts/'
+# Build the ports with the CMake and Ninja that our vcpkg baseline pins, not
+# whatever the agent image provides. Otherwise vcpkg picks up any system CMake
+# new enough for it, so an image update silently changes the CMake every port
+# is configured with. That happened with CMake 4.5, which rejects
+# boost-locale 1.91's source_group(TREE) call ("... is not a prefix of file").
+$env:VCPKG_FORCE_DOWNLOADED_BINARIES = '1'
 Write-Host "=== vcpkg install ==="
 & "$VcpkgRoot\vcpkg.exe" install `
     --triplet $Triplet `
@@ -285,7 +352,7 @@ if (-not (Test-DepInstalled 'libint2' $libintUrl 'libint2*')) {
     New-Item -ItemType Directory -Force -Path $libintExtract | Out-Null
 
     $tarball = Join-Path $libintExtract (Split-Path $libintUrl -Leaf)
-    Invoke-WebRequest $libintUrl -OutFile $tarball
+    Get-DownloadAndVerify $cppManifest 'Libint' $tarball
     tar xzf $tarball -C $libintExtract
     Remove-Item $tarball
 
@@ -326,8 +393,7 @@ if (-not (Test-DepInstalled 'libint2' $libintUrl 'libint2*')) {
 if (-not (Test-DepInstalled 'ecpint' $ecpintCommit 'ecpint*')) {
     Write-Host "=== Installing ecpint ==="
     $ecpintSrc = "$buildDir\ecpint-src"
-    git clone https://github.com/robashaw/libecpint $ecpintSrc
-    git -C $ecpintSrc checkout $ecpintCommit
+    Get-ShallowCheckout https://github.com/robashaw/libecpint $ecpintCommit $ecpintSrc
 
     if (-not $isClangCl) {
         Write-Host "Applying ecpint MSVC patches..."
@@ -347,8 +413,7 @@ if (-not (Test-DepInstalled 'ecpint' $ecpintCommit 'ecpint*')) {
 if (-not (Test-DepInstalled 'gauxc' $gauxcCommit 'gauxc*')) {
     Write-Host "=== Installing gauxc ==="
     $gauxcSrc = "$buildDir\gauxc-src"
-    git clone https://github.com/wavefunction91/gauxc.git $gauxcSrc
-    git -C $gauxcSrc checkout $gauxcCommit
+    Get-ShallowCheckout https://github.com/wavefunction91/gauxc.git $gauxcCommit $gauxcSrc
 
     if ($isClangCl) {
         Write-Host "Applying GauXC clang-cl compatibility patch..."
@@ -361,6 +426,24 @@ if (-not (Test-DepInstalled 'gauxc' $gauxcCommit 'gauxc*')) {
     Remove-Item $gauxcSrc -Recurse -Force
     Set-DepStamp 'gauxc' $gauxcCommit
 } else { Write-Host "=== gauxc already installed; skipping ===" }
+
+# ─── BLAS++ / LAPACK++ ───────────────────────────────────────────────────────
+# Built by MACIS's lobpcgxx setup (pins, MSVC patches), so MACIS and BTAS share this copy.
+if (-not (Test-DepInstalled 'linalgpp' $linalgppVersion 'lobpcgxx*')) {
+    Write-Host "=== Installing BLAS++/LAPACK++ ==="
+    Invoke-CMakeDep 'linalgpp' "$SrcDir\external\macis\src\lobpcgxx" `
+        ((Get-DepPlan 'linalgpp').CMakeArgs + "-DQDK_CMAKE_PATCHES_DIR=$($SrcDir -replace '\\', '/')/cpp/cmake/patches")
+    Set-DepStamp 'linalgpp' $linalgppVersion
+} else { Write-Host "=== BLAS++/LAPACK++ already installed; skipping ===" }
+
+# ─── SeQuant ─────────────────────────────────────────────────────────────────
+# Set up exactly as the qdk-chemistry build does. Only the Windows builds turn off dependency fetching.
+if (-not (Test-DepInstalled 'sequant' $sequantCommit 'sequant*')) {
+    Write-Host "=== Installing SeQuant ==="
+    Invoke-CMakeDep 'sequant' "$SrcDir\cpp\cmake\sequant" `
+        ((Get-DepPlan 'sequant').CMakeArgs + "-DCMAKE_PREFIX_PATH=$DepsInstallDir")
+    Set-DepStamp 'sequant' $sequantCommit
+} else { Write-Host "=== SeQuant already installed; skipping ===" }
 
 # ─── Cleanup ─────────────────────────────────────────────────────────────────
 if (-not $KeepBuildDir) {

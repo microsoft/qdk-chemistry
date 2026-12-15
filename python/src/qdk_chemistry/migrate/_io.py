@@ -24,21 +24,33 @@ import numpy as np
 _JSON_SUFFIXES = {".json"}
 _HDF5_SUFFIXES = {".h5", ".hdf5", ".he5"}
 
-_TYPE_TOKENS = ("orbitals", "hamiltonian", "wavefunction", "ansatz", "qpe_result")
+_TYPE_TOKENS = (
+    "basis_set",
+    "orbitals",
+    "hamiltonian",
+    "wavefunction",
+    "ansatz",
+    "qpe_result",
+    "lattice_graph",
+    "unitary_representation",
+    "pauli_product_formula_container",
+)
 
 
 def migrate_doc(steps: dict, read_doc: dict, label: str) -> dict:
     """Upgrade ``read_doc`` to the current serialization version by following ``steps``.
 
     ``steps`` maps a serialization version to a ``(next_version, transform)`` pair.
-    The chain is walked from the document's own ``_source_version`` until no further
-    step applies. A version with no registered step is rejected rather than silently
-    reinterpreted, so an already-current (or otherwise unsupported) file fails fast.
+    The chain is walked from the document's ``_step_key``, or its own ``_source_version``
+    when it has none, until no further step applies. A version with no registered step
+    is rejected rather than silently reinterpreted, so an already-current (or otherwise
+    unsupported) file fails fast.
     """
-    version = read_doc["_source_version"]
+    version = read_doc.get("_step_key", read_doc["_source_version"])
     if version not in steps:
         raise ValueError(
-            f"No migration step is registered for the {label} serialization version {version!r}. "
+            f"No migration step is registered for the {label} serialization version "
+            f"{read_doc['_source_version']!r}. "
             "The file may already be at the current serialization version, or a new step must be "
             "added to its qdk_chemistry.migrate STEPS table."
         )
@@ -114,13 +126,12 @@ def read_attr(obj, name: str, default=None):
 
 
 def subgroup_to_json(group: h5py.Group, data_class, type_token: str) -> dict:
-    """Serialize an embedded, schema-unchanged sub-object to JSON.
+    """Serialize an embedded, current-schema sub-object to JSON.
 
     Copies ``group`` into a standalone temporary HDF5 file and loads it with the
-    given data class' (current, unchanged-schema) ``from_hdf5_file``, then emits
-    JSON. Used for nested objects whose serialization schema is unchanged across the
-    migrated versions (e.g. ``BasisSet``), so the migration need not know their
-    internal layout.
+    given data class' current ``from_hdf5_file``, then emits JSON. Used for nested
+    objects already in the current schema (e.g. ``Structure``, or a ``BasisSet``
+    migrated beforehand), so the migration need not know their internal layout.
     """
     with tempfile.TemporaryDirectory() as tmp:
         h5_path = Path(tmp) / f"sub.{type_token}.h5"

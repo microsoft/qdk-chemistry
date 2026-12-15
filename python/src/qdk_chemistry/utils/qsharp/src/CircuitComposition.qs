@@ -10,7 +10,7 @@ namespace QDKChemistry.Utils.CircuitComposition {
     import Std.ResourceEstimation.SingleVariant;
 
     /// Returns the controlled version of `op`, taking the control register as its first argument.
-    function MakeControlledOp<'T>(op : 'T => Unit is Adj + Ctl) : ((Qubit[], 'T) => Unit is Adj + Ctl) {
+    function MakeControlledOp(op : Qubit[] => Unit is Adj + Ctl) : ((Qubit[], Qubit[]) => Unit is Adj + Ctl) {
         Controlled op
     }
 
@@ -32,31 +32,31 @@ namespace QDKChemistry.Utils.CircuitComposition {
     /// Returns an operation applying `op` `power` times.
     /// Parameters:
     /// - `cacheName`: A string used for caching the resource estimation
-    function MakeRepeatedOp<'T>(
+    function MakeRepeatedOp(
         cacheName : String,
-        op : 'T => Unit is Adj + Ctl,
+        op : Qubit[] => Unit is Adj + Ctl,
         power : Int
-    ) : ('T => Unit is Adj + Ctl) {
+    ) : (Qubit[] => Unit is Adj + Ctl) {
         ApplyRepeated(cacheName, op, power, _)
     }
 
     /// Adapts a control-register operation to the single-control-qubit shape phase estimation takes.
-    function MakeSingleControlOp<'T>(op : (Qubit[], 'T) => Unit is Adj + Ctl) : ((Qubit, 'T) => Unit is Adj + Ctl) {
+    function MakeSingleControlOp(op : (Qubit[], Qubit[]) => Unit is Adj + Ctl) : ((Qubit, Qubit[]) => Unit is Adj + Ctl) {
         (control, target) => op([control], target)
     }
 
     /// Applies two operations sequentially on the same system register.
     operation ApplySequential(
-        first : Qubit[] => Unit,
-        second : Qubit[] => Unit,
+        first : Qubit[] => Unit is Adj,
+        second : Qubit[] => Unit is Adj,
         systems : Qubit[]
-    ) : Unit {
+    ) : Unit is Adj {
         first(systems);
         second(systems);
     }
 
     /// Returns a composed operation that applies ``first`` and then ``second``.
-    function MakeSequentialOp(first : Qubit[] => Unit, second : Qubit[] => Unit) : Qubit[] => Unit {
+    function MakeSequentialOp(first : Qubit[] => Unit is Adj, second : Qubit[] => Unit is Adj) : Qubit[] => Unit is Adj {
         ApplySequential(first, second, _)
     }
 
@@ -81,7 +81,7 @@ namespace QDKChemistry.Utils.CircuitComposition {
     function MaxInt(values : Int[]) : Int {
         // Caller is responsible for not passing an empty array.
         mutable max = values[0];
-        for idx in 1 .. Length(values) - 1 {
+        for idx in 1..Length(values) - 1 {
             let value = values[idx];
             if (value > max) {
                 set max = value;
@@ -92,13 +92,12 @@ namespace QDKChemistry.Utils.CircuitComposition {
 
     /// Creates a circuit for sequentially applying two operations on the same target qubits.
     operation MakeSequentialCircuit(
-        first : Qubit[] => Unit,
-        second : Qubit[] => Unit,
+        first : Qubit[] => Unit is Adj,
+        second : Qubit[] => Unit is Adj,
         targets : Int[]
-    ) : Unit {
+    ) : Unit is Adj {
         if (Length(targets) == 0) {
             // No target indices: do nothing.
-            return ();
         } else {
             // Allocate enough qubits so that all indices in 'targets' are valid.
             let maxTarget = MaxInt(targets);

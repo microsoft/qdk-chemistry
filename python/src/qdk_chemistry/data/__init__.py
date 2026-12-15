@@ -10,25 +10,36 @@ Exposed classes are:
 - :class:`AmplitudeType`: Enumeration of amplitude expansion types (MP2, CCSD, Unspecified).
 - :class:`Ansatz`: Quantum chemical ansatz combining a Hamiltonian and wavefunction for energy calculations.
 - :class:`AOType`: Enumeration of basis set types (STO-3G, 6-31G, etc.).
+- :class:`AuxiliaryBasis`: Secondary basis supplied to algorithms that require one, such as density fitting.
+- :class:`AuxiliaryBasisCollection`: Role-tagged collection of auxiliary bases for algorithm inputs.
+- :class:`AuxiliaryBasisRole`: Algorithm-facing purpose served by an auxiliary basis.
 - :class:`BasisSet`: Gaussian basis set definitions for quantum calculations.
+- :class:`BondFlavorDefinition`: Mapping from one shell-axis class to an opaque semantic flavor ID.
 - :class:`CanonicalFourCenterHamiltonianContainer`: Container for four-center two-electron integrals in canonical form.
 - :class:`CholeskyHamiltonianContainer`: Container for Hamiltonians represented using Cholesky-decomposed integrals.
 - :class:`Circuit`: Quantum circuit information.
 - :class:`Configuration`: Electronic configuration state information.
 - :class:`ConfigurationSet`: Collection of electronic configurations with associated orbital information.
 - :class:`DataClass`: Base data class.
+- :class:`DFTHCHamiltonianContainer`: Container for double-factorized tensor hypercontraction Hamiltonians.
+- :class:`EdgeLabel`: Geometric shell and optional semantic flavor of a lattice graph edge.
 - :class:`ElectronicStructureSettings`: Specialized settings for electronic structure calculations.
 - :class:`Element`: Represents a chemical element with its properties.
 - :class:`EnergyExpectationResult`: Result for Hamiltonian energy expectation value and variance.
-- :class:`FactorizedHamiltonianContainer`: Container for factorized hamiltonians.
+- :class:`FermiHubbardModelHamiltonianDescription`: Fermi-Hubbard model on a lattice.
 - :class:`Hamiltonian`: Quantum mechanical Hamiltonian operator representation.
 - :class:`HamiltonianContainer`: Abstract base class for different Hamiltonian storage formats.
+- :class:`HamiltonianDescription`: Abstract base for data classes that describe a Hamiltonian.
 - :class:`HamiltonianType`: Enumeration of Hamiltonian types (Hermitian, NonHermitian).
+- :class:`LatticeGeometry`: Immutable two-dimensional geometry of a built-in lattice.
 - :class:`LatticeGraph`: Lattice graph defining the connectivity and geometry of a model Hamiltonian.
 - :class:`MajoranaMapping`: Majorana-to-Pauli mapping data class for fermion-to-qubit encodings.
 - :class:`MeasurementData`: Measurement bitstring data and metadata for QubitOperator objects.
+- :class:`ModelHamiltonianDescription`: Abstract lattice model Hamiltonian with its model parameters.
 - :class:`SparseHamiltonianContainer`: Container for lattice model Hamiltonians with sparse internal storage.
 - :class:`ModelOrbitals`: Simple orbital representation for model systems without full basis set information.
+- :class:`MPSContainer`: Storage-only matrix product state with optional producer metadata.
+- :class:`MPSSite`: Explicit rank-3 site tensor with its own physical basis and sector orders.
 - :class:`NuclearGradients`: Nuclear gradient values associated with a molecular structure.
 - :class:`NuclearHessian`: Nuclear Hessian matrix associated with a molecular structure.
 - :class:`Orbitals`: Molecular orbital information and properties.
@@ -47,6 +58,7 @@ Exposed classes are:
 - :class:`Symmetries`: Physical symmetries of an electronic state.
 - :class:`TermPartition`: Index-based partition of Hamiltonian terms.
   See :class:`FlatPartition` and :class:`LayeredPartition`.
+- :class:`TwoBodyPermutationGroup`: Permutation group of sparse two-body symmetry representatives (FourFold, EightFold).
 - :class:`UnitaryRepresentation`: Unitary representation.
 - :class:`UnitaryContainer`: Abstract base class for different unitary representations.
 - :class:`Wavefunction`: Electronic wavefunction data and coefficients.
@@ -67,6 +79,7 @@ Exposed exceptions are:
 
 import warnings
 from contextlib import suppress
+from typing import TYPE_CHECKING
 
 from qdk_chemistry._core.data import (
     AlgorithmRef,
@@ -74,20 +87,28 @@ from qdk_chemistry._core.data import (
     AmplitudeType,
     Ansatz,
     AOType,
+    AuxiliaryBasis,
+    AuxiliaryBasisCollection,
+    AuxiliaryBasisRole,
     BasisSet,
+    BondFlavorDefinition,
     CanonicalFourCenterHamiltonianContainer,
     CholeskyHamiltonianContainer,
     Configuration,
     ConfigurationSet,
+    DFTHCHamiltonianContainer,
+    EdgeLabel,
     ElectronicStructureSettings,
     Element,
-    FactorizedHamiltonianContainer,
     Hamiltonian,
     HamiltonianContainer,
     HamiltonianType,
+    LatticeGeometry,
     LatticeGraph,
     MajoranaMapping,
     ModelOrbitals,
+    MPSContainer,
+    MPSSite,
     NuclearGradients,
     NuclearHessian,
     Orbitals,
@@ -106,21 +127,24 @@ from qdk_chemistry._core.data import (
     StateVectorContainer,
     Structure,
     TaperingSpecification,
+    TwoBodyPermutationGroup,
     Wavefunction,
     WavefunctionContainer,
     WavefunctionType,
     get_current_ciaaw_version,
+    with_auxiliary_basis,
 )
 from qdk_chemistry.data.base import DataClass
 from qdk_chemistry.data.circuit import Circuit
 from qdk_chemistry.data.circuit_executor_data import CircuitExecutorData
 from qdk_chemistry.data.enums.fermion_mode_order import FermionModeOrder
 from qdk_chemistry.data.estimator_data import EnergyExpectationResult, MeasurementData
+from qdk_chemistry.data.hamiltonian_description.base import HamiltonianDescription
+from qdk_chemistry.data.hamiltonian_description.fermi_hubbard import FermiHubbardModelHamiltonianDescription
+from qdk_chemistry.data.hamiltonian_description.model_hamiltonian import ModelHamiltonianDescription
 from qdk_chemistry.data.noise_models import QuantumErrorProfile
 from qdk_chemistry.data.qpe_result import QpeResult
-
-# ``QubitHamiltonian`` is re-exported as a deprecated alias of ``QubitOperator``.
-from qdk_chemistry.data.qubit_operator import QubitHamiltonian, QubitOperator
+from qdk_chemistry.data.qubit_operator import QubitOperator
 from qdk_chemistry.data.registry import available_dataclasses, get_dataclass_type, register_dataclass
 from qdk_chemistry.data.symmetries import Symmetries
 from qdk_chemistry.data.term_partition import FlatPartition, LayeredPartition, TermPartition
@@ -131,6 +155,9 @@ from qdk_chemistry.data.time_dependent_qubit_hamiltonian.driven import DrivenQub
 from qdk_chemistry.data.unitary_representation.base import UnitaryRepresentation
 from qdk_chemistry.data.unitary_representation.containers.base import UnitaryContainer
 from qdk_chemistry.data.unitary_representation.containers.pauli_product_formula import PauliProductFormulaContainer
+
+if TYPE_CHECKING:
+    QubitHamiltonian = QubitOperator
 
 # Give Users the option to use "Error" suffix for exceptions if they prefer
 SettingNotFoundError = SettingNotFound
@@ -144,29 +171,40 @@ __all__ = [
     "AmplitudeContainer",
     "AmplitudeType",
     "Ansatz",
+    "AuxiliaryBasis",
+    "AuxiliaryBasisCollection",
+    "AuxiliaryBasisRole",
     "BasisSet",
+    "BondFlavorDefinition",
     "CanonicalFourCenterHamiltonianContainer",
     "CholeskyHamiltonianContainer",
     "Circuit",
     "CircuitExecutorData",
     "Configuration",
     "ConfigurationSet",
+    "DFTHCHamiltonianContainer",
     "DataClass",
     "DrivenContainer",
     "DrivenQubitHamiltonian",
+    "EdgeLabel",
     "ElectronicStructureSettings",
     "Element",
     "EnergyExpectationResult",
-    "FactorizedHamiltonianContainer",
+    "FermiHubbardModelHamiltonianDescription",
     "FermionModeOrder",
     "FlatPartition",
     "Hamiltonian",
     "HamiltonianContainer",
+    "HamiltonianDescription",
     "HamiltonianType",
+    "LatticeGeometry",
     "LatticeGraph",
     "LayeredPartition",
+    "MPSContainer",
+    "MPSSite",
     "MajoranaMapping",
     "MeasurementData",
+    "ModelHamiltonianDescription",
     "ModelOrbitals",
     "NuclearGradients",
     "NuclearHessian",
@@ -198,6 +236,7 @@ __all__ = [
     "TermPartition",
     "TimeDependentQubitHamiltonian",
     "TimeDependentQubitHamiltonianContainer",
+    "TwoBodyPermutationGroup",
     "UnitaryContainer",
     "UnitaryRepresentation",
     "Wavefunction",
@@ -207,14 +246,15 @@ __all__ = [
     "get_current_ciaaw_version",
     "get_dataclass_type",
     "register_dataclass",
+    "with_auxiliary_basis",
 ]
 
 
 # v1 names removed or renamed in v2.0, kept as deprecated aliases to their v2
 # replacement. The constructor signatures of the v2 replacements may differ from
-# the v1 classes; see the v1 -> v2 migration guide for details. These names are
-# intentionally omitted from ``__all__`` so ``import *`` does not pull them in.
+# the v1 classes; see the v1 -> v2 migration guide for details.
 _DEPRECATED_ALIASES = {
+    "QubitHamiltonian": "QubitOperator",
     "SlaterDeterminantContainer": "StateVectorContainer",
     "CasWavefunctionContainer": "StateVectorContainer",
     "SciWavefunctionContainer": "StateVectorContainer",

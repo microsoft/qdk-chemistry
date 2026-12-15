@@ -7,6 +7,7 @@
 
 import math
 import tempfile
+import warnings
 from pathlib import Path
 
 import h5py
@@ -17,12 +18,22 @@ from qdk.test_utils import dump_operation_on_state
 from qdk_chemistry.algorithms import registry
 from qdk_chemistry.algorithms.hamiltonian_unitary_builder.block_encoding.lcu import LCUBuilder
 from qdk_chemistry.data import AlgorithmRef, QubitOperator
+from qdk_chemistry.data.qubit_operator.containers.sparse_pauli_decomposition import SparsePauliTerms
 from qdk_chemistry.data.unitary_representation.base import UnitaryRepresentation
 from qdk_chemistry.data.unitary_representation.containers.block_encoding import BlockEncodingContainer, LCUContainer
 from qdk_chemistry.data.unitary_representation.containers.quantum_walk import LCUWalkContainer
 from qdk_chemistry.utils.qsharp import get_qsharp_context
 
-from .reference_tolerances import float_comparison_absolute_tolerance, float_comparison_relative_tolerance
+from .reference_tolerances import (
+    float_comparison_absolute_tolerance,
+    float_comparison_relative_tolerance,
+)
+
+
+def _lcu_container() -> LCUContainer:
+    """Build a small LCU block encoding to wrap in a walk operator."""
+    hamiltonian = QubitOperator(pauli_strings=["XX", "ZZ"], coefficients=np.array([0.25, 0.5]))
+    return LCUBuilder().run(hamiltonian).get_container()
 
 
 def _reverse_bits(value: int, num_bits: int) -> int:
@@ -54,6 +65,21 @@ def _block_encoding_action(circuit, num_system_qubits: int, system_amplitudes: n
         circuit._qsharp_op, circuit.num_qubits, initial_state, context=get_qsharp_context()
     )
     return np.array([statevector[_reverse_bits(index, num_system_qubits) * stride] for index in range(dimension)])
+
+
+def _assert_block_encodes(circuit, hamiltonian: QubitOperator, coefficients: np.ndarray, atol: float) -> None:
+    r"""Check :math:`\langle 0|_\mathrm{anc} B[H] |0\rangle_\mathrm{anc} = H/\lambda` up to a global sign."""
+    num_system_qubits = hamiltonian.num_qubits
+    dimension = 2**num_system_qubits
+    expected_block = hamiltonian.to_matrix() / np.sum(np.abs(coefficients))
+    for system_state in [*np.eye(dimension), np.full(dimension, 1.0 / math.sqrt(dimension))]:
+        actual = _block_encoding_action(circuit, num_system_qubits, system_state)
+        expected = expected_block @ system_state
+        assert np.abs(actual.imag).max() <= atol, f"unexpected phase in {actual}"
+        sign = 1.0 if np.vdot(actual, expected).real >= 0.0 else -1.0
+        assert np.allclose(sign * actual, expected, rtol=0.0, atol=atol), (
+            f"block encoding failed on {system_state}: got {sign * actual}, expected {expected}"
+        )
 
 
 class TestLCUBuilder:
@@ -95,6 +121,49 @@ class TestLCUBuilder:
         builder3 = LCUBuilder()
         result3 = builder3.run(hamiltonian3)
         assert result3.get_container().num_prepare_ancillas == 2
+
+        # A below-threshold term is dropped from PREPARE and SELECT, so it does not widen the register.
+        roundoff = QubitOperator(pauli_strings=["XX", "ZZ", "XZ"], coefficients=np.array([0.25, 0.5, 1e-17]))
+        container = LCUBuilder().run(roundoff).get_container()
+        assert container.num_prepare_ancillas == 1
+        assert len(container.select.controlled_operations) == 2
+
+        single = QubitOperator(pauli_strings=["XX", "ZZ", "XZ"], coefficients=np.array([0.25, 1e-12, 1e-17]))
+        container = LCUBuilder().run(single).get_container()
+        assert container.num_prepare_ancillas == 0
+        assert [op.operation for op in container.select.controlled_operations] == ["XX"]
+
+    @pytest.mark.parametrize("sparse", [False, True])
+    @pytest.mark.parametrize("quantum_walk", [False, True])
+    @pytest.mark.parametrize("coefficients", [[6e-13, 6e-13], [1e-12, -1e-12]])
+    def test_rejects_all_filtered_terms(self, sparse: bool, quantum_walk: bool, coefficients: list[float]) -> None:
+        """A positive raw L1 norm does not make an empty filtered Hamiltonian encodable."""
+        hamiltonian = (
+            QubitOperator.from_sparse_terms(2, [{0: "X"}, {1: "Z"}], np.array(coefficients))
+            if sparse
+            else QubitOperator(["IX", "ZI"], np.array(coefficients))
+        )
+        with pytest.raises(ValueError, match="non-empty Hamiltonian after coefficient filtering"):
+            LCUBuilder(quantum_walk=quantum_walk).run(hamiltonian)
+
+    def test_sparse_labels_are_materialized_once(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Sizing, PREPARE and SELECT reuse the same retained labels instead of expanding them repeatedly."""
+        hamiltonian = QubitOperator.from_sparse_terms(
+            1000, [{0: "X"}, {999: "Z"}, {2: "Y"}], np.array([0.25, 0.5, 1e-17])
+        )
+        label_reads: list[int] = []
+        original = SparsePauliTerms.__getitem__
+
+        def track_label(terms: SparsePauliTerms, index: int) -> str:
+            """Record each full-width label expansion."""
+            label_reads.append(index)
+            return original(terms, index)
+
+        monkeypatch.setattr(SparsePauliTerms, "__getitem__", track_label)
+        container = LCUBuilder().run(hamiltonian).get_container()
+        assert label_reads == [0, 1]
+        assert container.num_prepare_ancillas == 1
+        assert [op.operation for op in container.select.controlled_operations] == ["I" * 999 + "X", "Z" + "I" * 999]
 
     def test_lcu_builder_registered_in_registry(self):
         """Verify block encoding builder is accessible via the registry."""
@@ -184,13 +253,59 @@ class TestLCUBuilder:
         assert isinstance(container_no_walk, LCUContainer)
         assert not isinstance(container_no_walk, LCUWalkContainer)
 
-    def test_rejects_zero_l1_norm(self):
+    def test_rejects_zero_coefficients(self):
         """Verify LCUBuilder raises ValueError when all coefficients are zero."""
         hamiltonian = QubitOperator(
             pauli_strings=["XX", "ZZ"],
             coefficients=np.array([0.0, 0.0]),
         )
         builder = LCUBuilder()
+        with pytest.raises(ValueError, match="non-empty Hamiltonian after coefficient filtering"):
+            builder.run(hamiltonian)
+
+    def test_rejects_l1_norm_below_tolerance(self) -> None:
+        """The norm tolerance remains independent of per-coefficient filtering."""
+        hamiltonian = QubitOperator(["XX", "ZZ"], np.array([0.25, 0.5]))
+        builder = LCUBuilder()
+        builder.settings().set("tolerance", 1.0)
+        with pytest.raises(ValueError, match="L1 norm is too small"):
+            builder.run(hamiltonian)
+
+    @pytest.mark.parametrize("sparse", [False, True])
+    @pytest.mark.parametrize("quantum_walk", [False, True])
+    @pytest.mark.parametrize("retained_coefficients", [[2e-12], [2e-12, -4e-12]])
+    def test_normalization_uses_retained_coefficients(
+        self, sparse: bool, quantum_walk: bool, retained_coefficients: list[float]
+    ) -> None:
+        """Discarded coefficients contribute neither to PREPARE normalization nor to the quantum-walk scale."""
+        labels = ["IX", "ZI"][: len(retained_coefficients)] + ["YI"] * 100
+        coefficients = np.array(retained_coefficients + [6e-13] * 100)
+        hamiltonian = (
+            QubitOperator.from_sparse_terms(
+                2, [LCUBuilder._pauli_label_to_map(label) for label in labels], coefficients
+            )
+            if sparse
+            else QubitOperator(labels, coefficients)
+        )
+        container = LCUBuilder(quantum_walk=quantum_walk).run(hamiltonian).get_container()
+        lcu = container.block_encoding if quantum_walk else container
+        retained_norm = sum(abs(coefficient) for coefficient in retained_coefficients)
+        expected_amplitudes = np.sqrt(np.abs(retained_coefficients) / retained_norm)
+        np.testing.assert_allclose(
+            lcu.prepare.get_coefficients(),
+            expected_amplitudes,
+            rtol=float_comparison_relative_tolerance,
+            atol=float_comparison_absolute_tolerance,
+        )
+        assert len(lcu.select.controlled_operations) == len(retained_coefficients)
+        if quantum_walk:
+            assert container.scale == pytest.approx(retained_norm, rel=float_comparison_relative_tolerance, abs=0.0)
+
+    def test_norm_tolerance_uses_retained_coefficients(self) -> None:
+        """A large discarded coefficient sum cannot bypass the retained Hamiltonian's minimum-norm check."""
+        hamiltonian = QubitOperator(["IX"] + ["YI"] * 100, np.array([2e-12] + [6e-13] * 100))
+        builder = LCUBuilder()
+        builder.settings().set("tolerance", 3e-12)
         with pytest.raises(ValueError, match="L1 norm is too small"):
             builder.run(hamiltonian)
 
@@ -224,21 +339,7 @@ class TestLCUBuilder:
             prepare=AlgorithmRef("state_prep", "alias_sampling", bits_precision=bits_precision),
         ).run(LCUBuilder().run(hamiltonian))
 
-        num_system_qubits = hamiltonian.num_qubits
-        dimension = 2**num_system_qubits
-        expected_block = hamiltonian.to_matrix() / np.sum(np.abs(coefficients))
-        alias_tolerance = 2.0**-bits_precision
-
-        inputs = [*np.eye(dimension), np.full(dimension, 1.0 / math.sqrt(dimension))]
-        for system_state in inputs:
-            actual = _block_encoding_action(circuit, num_system_qubits, system_state)
-            expected = expected_block @ system_state
-
-            assert np.abs(actual.imag).max() < alias_tolerance, f"unexpected phase in {actual}"
-            sign = 1.0 if np.vdot(actual, expected).real >= 0.0 else -1.0
-            assert np.allclose(sign * actual, expected, rtol=0.0, atol=alias_tolerance), (
-                f"block encoding failed on {system_state}: got {sign * actual}, expected {expected}"
-            )
+        _assert_block_encodes(circuit, hamiltonian, coefficients, atol=2.0**-bits_precision)
 
 
 class TestPSPMapperPrepareGuards:
@@ -250,19 +351,75 @@ class TestPSPMapperPrepareGuards:
         hamiltonian = QubitOperator(pauli_strings=["XX", "ZZ", "XZ"], coefficients=np.array([0.25, 0.5, 0.1]))
         return LCUBuilder().run(hamiltonian)
 
-    def test_rejects_a_prepare_that_wants_a_phase_gradient(self):
-        """QROM state prep declares shared ancilla this mapper never allocates.
+    @pytest.mark.parametrize("allocate_phase_gradient", [True, False])
+    def test_qrom_prepare_uses_an_outside_phase_gradient(self, allocate_phase_gradient: bool):
+        """QROM PREPARE always rotates through a gradient the caller prepares, declared at the tail."""
+        prepare = AlgorithmRef(
+            "state_prep", "qrom", rotation_bit_precision=4, allocate_phase_gradient=allocate_phase_gradient
+        )
+        circuit = registry.create("circuit_mapper", "prepare_select_prepare", prepare=prepare).run(self._unitary())
 
-        Only when it is asked to share one: left to its default the callable allocates and
-        prepares its own gradient internally, declares none, and embeds fine.
-        """
+        assert circuit.metadata.num_phase_gradient_ancillas == 4
+        assert circuit.num_qubits == 2 + 2 + 4
+
+    @pytest.mark.parametrize(
+        ("prepare", "warns"), [("alias_sampling", True), ("qrom", True), ("dense_pure_state", False)]
+    )
+    def test_table_lookup_prepare_warns_about_qir_export(self, prepare: str, warns: bool):
+        """A table-lookup PREPARE warns that the block encoding cannot be exported to QIR yet."""
         mapper = registry.create(
+            "circuit_mapper", "prepare_select_prepare", prepare=AlgorithmRef("state_prep", prepare)
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            mapper.run(self._unitary())
+
+        qir_warnings = [w for w in caught if "QIR" in str(w.message)]
+        assert len(qir_warnings) == int(warns)
+        if warns:
+            assert issubclass(qir_warnings[0].category, UserWarning)
+            assert prepare in str(qir_warnings[0].message)
+
+
+class TestPSPMapperSelectMethod:
+    """Tests for the ``select_method`` setting."""
+
+    _PAULIS = ("XX", "ZZ", "XZ", "YY", "ZI")
+    _COEFFICIENTS = np.array([0.25, -0.5, 0.1, -0.3, 0.2])
+
+    def test_defaults(self):
+        """Defaults are unary_iteration SELECT and dense PREPARE; unknown methods are rejected."""
+        settings = registry.create("circuit_mapper", "prepare_select_prepare").settings()
+        assert settings.get("select_method") == "unary_iteration"
+        assert settings.get("prepare").algorithm_name == "dense_pure_state"
+        with pytest.raises(ValueError, match="select_method"):
+            registry.create("circuit_mapper", "prepare_select_prepare", select_method="sparse")
+
+    @pytest.mark.parametrize("num_terms", [1, 2, 3, 5])
+    def test_unary_select_block_encodes_the_hamiltonian(self, num_terms: int):
+        """The unary SELECT block-encodes H exactly."""
+        coefficients = self._COEFFICIENTS[:num_terms]
+        hamiltonian = QubitOperator(pauli_strings=list(self._PAULIS[:num_terms]), coefficients=coefficients)
+        circuit = registry.create(
             "circuit_mapper",
             "prepare_select_prepare",
-            prepare=AlgorithmRef("state_prep", "qrom", rotation_bit_precision=4, allocate_phase_gradient=False),
-        )
-        with pytest.raises(ValueError, match="phase gradient ancilla"):
-            mapper.run(self._unitary())
+            select_method="unary_iteration",
+            prepare=AlgorithmRef("state_prep", "dense_pure_state"),
+        ).run(LCUBuilder().run(hamiltonian))
+        _assert_block_encodes(circuit, hamiltonian, coefficients, atol=1e-10)
+
+    def test_unary_select_with_alias_sampling_block_encodes_the_hamiltonian(self):
+        """Unary SELECT with alias sampling block-encodes H within its precision."""
+        bits_precision = 4
+        coefficients = self._COEFFICIENTS[:3]
+        hamiltonian = QubitOperator(pauli_strings=list(self._PAULIS[:3]), coefficients=coefficients)
+        circuit = registry.create(
+            "circuit_mapper",
+            "prepare_select_prepare",
+            select_method="unary_iteration",
+            prepare=AlgorithmRef("state_prep", "alias_sampling", bits_precision=bits_precision),
+        ).run(LCUBuilder().run(hamiltonian))
+        _assert_block_encodes(circuit, hamiltonian, coefficients, atol=2.0**-bits_precision)
 
 
 class TestLCUContainer:
@@ -482,15 +639,93 @@ class TestLCUContainer:
         lam = hamiltonian.schatten_norm
 
         # φ=0 → E=λ
-        assert np.isclose(
+        assert np.allclose(
             container.eigenvalue_from_phase(0.0),
             lam,
             rtol=float_comparison_relative_tolerance,
             atol=float_comparison_absolute_tolerance,
         )
         # φ=0.25 → E=0
-        assert np.isclose(
-            container.eigenvalue_from_phase(0.25),
-            0.0,
+        assert isinstance(container.eigenvalue_from_phase(0.25), float)
+        assert np.isclose(container.eigenvalue_from_phase(0.25), 0.0, atol=float_comparison_absolute_tolerance)
+
+    def test_walk_container_squared_folds_the_energy_sign(self):
+        """Squaring the walk sends θ and π-θ to the same eigenphases, so both signs are reported."""
+        container = LCUWalkContainer(_lcu_container(), power=2, scale=6.0)
+        energy = 6.0 * np.cos(np.pi * 0.1)
+
+        with pytest.raises(ValueError, match=r"ambiguous.*power 2"):
+            container.eigenvalue_from_phase(0.1)
+        assert np.allclose(
+            container.eigenvalue_branches_from_phase(0.1),
+            (-energy, energy),
+            rtol=float_comparison_relative_tolerance,
             atol=float_comparison_absolute_tolerance,
         )
+
+    @pytest.mark.parametrize(
+        ("power", "phase_fraction", "expected_count"),
+        [
+            # Degeneracy is exact, not approximate: only phi = 0 and phi = 1/2 pair branches up.
+            (4, 0.0, 3),
+            (4, 0.5, 2),
+            (4, 1.99e-12, 4),
+            (9243, 0.5, 4622),
+        ],
+    )
+    def test_walk_container_branch_count_is_exact(self, power, phase_fraction, expected_count):
+        """A phase a hair away from a degeneracy keeps every branch distinct."""
+        container = LCUWalkContainer(_lcu_container(), power=power, scale=6.0)
+
+        branches = container.eigenvalue_branches_from_phase(phase_fraction)
+
+        assert len(branches) == expected_count
+        assert len(set(branches)) == expected_count
+
+    @pytest.mark.parametrize("power", [1, 2, 3, 4])
+    @pytest.mark.parametrize("energy", [-5.5, -1.25, 0.0, 3.0, 6.0])
+    def test_walk_container_branches_are_sound_and_complete(self, power, energy):
+        """Every branch re-encodes to the measured phase, and the true energy is among them."""
+        lam = 6.0
+        container = LCUWalkContainer(_lcu_container(), power=power, scale=lam)
+        phase_fraction = (power * np.arccos(energy / lam) / (2 * np.pi)) % 1.0
+
+        branches = np.array(container.eigenvalue_branches_from_phase(phase_fraction))
+
+        assert len(branches) <= power
+        assert np.all(np.diff(branches) > 0.0)
+        # Soundness: pushing a branch back through W^p must reproduce the measured phase, up to
+        # the conjugate eigenphase the walk cannot distinguish.
+        walk_phase = power * np.arccos(np.clip(branches / lam, -1.0, 1.0)) / (2 * np.pi)
+        offsets = np.stack([walk_phase - phase_fraction, walk_phase + phase_fraction]) % 1.0
+        drift = np.minimum(offsets, 1.0 - offsets).min(axis=0)
+        assert np.allclose(
+            drift, 0.0, atol=float_comparison_absolute_tolerance, rtol=float_comparison_relative_tolerance
+        )
+        # Completeness: the energy the phase was built from is one of them.
+        assert np.isclose(
+            branches, energy, atol=float_comparison_absolute_tolerance, rtol=float_comparison_relative_tolerance
+        ).any()
+
+    def test_walk_container_powered_branches_survive_serialization(self):
+        """Serialized walk containers keep the power that defines their inverse branches."""
+        container = LCUWalkContainer(_lcu_container(), power=3, scale=6.0)
+
+        restored = LCUWalkContainer.from_json(container.to_json())
+
+        assert restored.power == 3
+        assert restored.eigenvalue_branches_from_phase(0.1) == container.eigenvalue_branches_from_phase(0.1)
+        with pytest.raises(ValueError, match="ambiguous"):
+            restored.eigenvalue_from_phase(0.1)
+
+    def test_walk_container_powered_scalar_inversion_when_branches_coincide(self):
+        """A powered walk can still have a unique energy at a special phase."""
+        container = LCUWalkContainer(_lcu_container(), power=2, scale=6.0)
+
+        assert len(container.eigenvalue_branches_from_phase(0.5)) == 1
+        assert container.eigenvalue_from_phase(0.5) == pytest.approx(0.0, abs=1e-12)
+
+    def test_walk_container_rejects_a_non_positive_power(self):
+        """A walk operator applied fewer than once represents nothing."""
+        with pytest.raises(ValueError, match="power must be a positive integer"):
+            LCUWalkContainer(_lcu_container(), power=0, scale=6.0)

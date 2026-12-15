@@ -8,17 +8,18 @@
 from __future__ import annotations
 
 import importlib.util
-from typing import TYPE_CHECKING
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
 
-from .reference_tolerances import (
-    float_comparison_absolute_tolerance,
-)
-from .test_helpers import (
+from .helpers import (
+    create_non_hermitian_mixed_block_hamiltonian,
     create_nontrivial_test_hamiltonian,
     create_test_basis_set,
+)
+from .reference_tolerances import (
+    float_comparison_absolute_tolerance,
 )
 
 OPENFERMION_AVAILABLE = importlib.util.find_spec("openfermion") is not None
@@ -30,11 +31,14 @@ if OPENFERMION_AVAILABLE:
     from qdk_chemistry.data import (
         CanonicalFourCenterHamiltonianContainer,
         Hamiltonian,
+        HamiltonianType,
         MajoranaMapping,
         Orbitals,
+        QubitOperator,
         Symmetries,
     )
     from qdk_chemistry.data.enums.fermion_mode_order import FermionModeOrder
+    from qdk_chemistry.data.qubit_operator.containers.sparse_pauli_decomposition import SparsePauliTerms
     from qdk_chemistry.plugins.openfermion.conversion import (
         hamiltonian_to_fermion_operator,
         hamiltonian_to_interaction_operator,
@@ -46,9 +50,6 @@ if OPENFERMION_AVAILABLE:
         "jordan-wigner": MajoranaMapping.jordan_wigner,
         "bravyi-kitaev": MajoranaMapping.bravyi_kitaev,
     }
-
-if TYPE_CHECKING:
-    from qdk_chemistry.data import QubitOperator
 
 pytestmark = pytest.mark.skipif(not OPENFERMION_AVAILABLE, reason="OpenFermion not available")
 
@@ -321,6 +322,16 @@ def test_qubit_operator_round_trip():
     )
 
 
+def test_sparse_qubit_operator_converts_without_labels(monkeypatch):
+    """Sparse storage converts from its factors without building full-register labels."""
+    qh = QubitOperator.from_sparse_terms(100_000, [{0: "X", 99_999: "Y"}, {}], np.array([0.5, -1.25]))
+    monkeypatch.setattr(SparsePauliTerms, "__getitem__", Mock(side_effect=AssertionError("Dense labels")))
+
+    qop = qubit_hamiltonian_to_qubit_operator(qh)
+
+    assert qop == of.QubitOperator("X0 Y99999", 0.5) + of.QubitOperator((), -1.25)
+
+
 def test_qubit_operator_to_qubit_hamiltonian_empty():
     """Converting an empty QubitOperator raises ValueError."""
     empty_op = of.QubitOperator()
@@ -486,3 +497,35 @@ def test_scbk_cross_backend():
     eigs_qdk = sorted(np.linalg.eigvalsh(mat_qdk))
     eigs_of = sorted(np.linalg.eigvalsh(mat_of))
     np.testing.assert_allclose(eigs_qdk, eigs_of, atol=1e-10)
+
+
+# -------------------------------------------------------------------------------------
+# Fourfold (non-eightfold) integrals
+# -------------------------------------------------------------------------------------
+
+
+def test_openfermion_fourfold_jordan_wigner_full_matrix(fourfold_hamiltonian):
+    """Jordan-Wigner reproduces the independent reference matrix."""
+    hamiltonian, reference = fourfold_hamiltonian
+    mapping = MajoranaMapping.jordan_wigner(_num_spin_orbitals(hamiltonian))
+    operator = create("qubit_mapper", "openfermion").run(hamiltonian, mapping)
+
+    assert operator.num_qubits == mapping.num_modes
+    np.testing.assert_allclose(operator.to_matrix(), reference, atol=1e-11, rtol=0)
+
+
+def test_openfermion_non_hermitian_mixed_block_maps_literally():
+    """A non-Hermitian alpha-beta block maps to its literal operator."""
+    hamiltonian, reference = create_non_hermitian_mixed_block_hamiltonian()
+    operator = create("qubit_mapper", "openfermion").run(hamiltonian, MajoranaMapping.jordan_wigner(6))
+    np.testing.assert_allclose(operator.to_matrix(), reference, atol=1e-11, rtol=0)
+
+
+def test_openfermion_maps_hermitian_part_like_native():
+    """A Hermitian Hamiltonian maps to the Hermitian part of its integrals, as natively."""
+    hamiltonian, reference = create_non_hermitian_mixed_block_hamiltonian(HamiltonianType.Hermitian)
+    mapping = MajoranaMapping.jordan_wigner(6)
+    openfermion = create("qubit_mapper", "openfermion").run(hamiltonian, mapping).to_matrix()
+    np.testing.assert_allclose(openfermion, (reference + reference.conj().T) / 2, atol=1e-11, rtol=0)
+    native = create("qubit_mapper", "qdk").run(hamiltonian, mapping)
+    np.testing.assert_allclose(openfermion, native.to_matrix(), atol=1e-11, rtol=0)

@@ -6,7 +6,8 @@
 ///
 /// Composable design: each sub-operation (OuterPrepare, InnerPrepare, Select)
 /// is built independently as a Q# callable, and this module assembles them into
-/// the block encoding B that phase estimation queries.
+/// the block encoding B that unary-iteration phase estimation queries, and into the
+/// controlled walk that standard and iterative phase estimation query.
 ///
 /// Walk operator (Low et al., Phys. Rev. X 15 (2025), inline above Eq. (9); App. A 2):
 ///   W = Ref_{a,B} · B,  B = U† · Ref_B · U
@@ -14,43 +15,57 @@
 
 namespace QDKChemistry.Utils.SOSSAWalk {
 
-    import Std.Arrays.All;
+    import Std.Arrays.Any;
+    import Std.Arrays.Filtered;
     import Std.Arrays.Flattened;
     import Std.Arrays.ForEach;
+    import Std.Arrays.IndexRange;
+    import Std.Arrays.IsEmpty;
     import Std.Arrays.MappedOverRange;
     import Std.Arrays.Padded;
     import Std.Arrays.Reversed;
     import Std.Arrays.Subarray;
     import Std.Arrays.Zipped;
     import Std.Canon.ApplyControlledOnInt;
+    import Std.Canon.ApplyToEachA;
     import Std.Canon.ApplyToEachCA;
-    import Std.Canon.ApplyXorInPlace;
     import Std.Convert.IntAsBoolArray;
     import Std.Convert.IntAsDouble;
     import Std.Convert.ResultArrayAsBoolArray;
     import Std.Core.Length;
     import Std.Diagnostics.Fact;
-
+    import Std.Intrinsic.AND;
     import Std.Math.AbsD;
     import Std.Math.MaxI;
+    import Std.Math.MinI;
     import Std.Math.PI;
     import Std.Math.Round;
-    import Std.Measurement.MeasureEachZ;
     import Std.Measurement.MResetX;
+    import Std.ResourceEstimation.BeginEstimateCaching;
+    import Std.ResourceEstimation.EndEstimateCaching;
+    import Std.ResourceEstimation.SingleVariant;
     import Std.StatePreparation.PreparePureStateD;
     import Std.TableLookup.Select;
-    import QDKChemistry.Utils.AliasSampling.ConditionalAliasSamplingPrepareWithFreeRider;
-    import Std.Arithmetic.RippleCarryCGIncByLE;
-    import QDKChemistry.Utils.PhaseGradient.PreparePhaseGradientState, QDKChemistry.Utils.PhaseGradient.RyViaPhaseGradient;
+    import QDKChemistry.Utils.AliasSampling.ConditionalAliasSamplingPrepareOneHot, QDKChemistry.Utils.AliasSampling.ConditionalAliasSamplingPrepareWithFreeRider, QDKChemistry.Utils.AliasSampling.ConditionalAliasSwapBits;
+    import QDKChemistry.Utils.PhaseGradient.PreparePhaseGradientState;
     import QDKChemistry.Utils.PrepSelPrep.Reflect;
-    import QDKChemistry.Utils.SelectSwap.ApplyBranchPhaseFixup, QDKChemistry.Utils.SelectSwap.ComputeOptimalLambda2D, QDKChemistry.Utils.SelectSwap.SelectSwapCost2D;
-    import QDKChemistry.Utils.UnaryIteration.AddressQubits;
+    import QDKChemistry.Utils.SelectSwap.ApplyBranchPhaseFixup, QDKChemistry.Utils.SelectSwap.SelectSwapCost2D, QDKChemistry.Utils.SelectSwap.SelectSwapForwardCost;
+    import QDKChemistry.Utils.SelectSwap.ComputeOptimalSwapBits, QDKChemistry.Utils.SelectSwap.SelectSwapAliased;
+    import QDKChemistry.Utils.SelectSwapDirty.ComputeOptimalDirtySwapBits, QDKChemistry.Utils.SelectSwapDirty.SelectSwapDirty;
+    import QDKChemistry.Utils.SelectSwapDirty.SelectSwapDirtyCost1D, QDKChemistry.Utils.SelectSwapDirty.SelectSwapDirtyCost2D;
+    import QDKChemistry.Utils.SkewTree.SkewTreeBoxSize, QDKChemistry.Utils.SkewTree.SkewTreeLookup, QDKChemistry.Utils.SkewTree.SkewTreeOutputTable;
+    import QDKChemistry.Utils.UnaryIteration.AddressQubits, QDKChemistry.Utils.UnaryIteration.ExactAnd;
 
     // ═══════════════════════════════════════════════════════════════════════════
     // Parameters
     // ═══════════════════════════════════════════════════════════════════════════
 
     /// Parameters for SELECT factory functions.
+    ///
+    /// For `MakeSelectPhaseGradient`, `OneBodyRotationAngles` and `TwoBodyRotationAngles` must be
+    /// pre-compressed into `[0, π)` so each quantized full-angle word fits in `rotationBitPrecision - 1`
+    /// bits; standalone DQ SELECT can then carry an outer-row-dependent sign that cancels inside
+    /// `B = U† · Ref_B · U`.
     struct SelectParams {
         numOrbitals : Int,
         numRanks : Int,
@@ -60,6 +75,14 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         OneBodyRotationAngles : Double[][],
         TwoBodyRotationAngles : Double[][],
         rotationBitPrecision : Int,
+        /// Givens angles held at once (λ, :cite:`Low2026` E3); 0 or ≥ N-1 keeps them all resident.
+        rotationBatchSize : Int,
+        /// Whether streamed batches and inner alias tables borrow idle system qubits for swaps.
+        borrowDirty : Bool,
+        /// Cap on any walk QROAM's swap width: -1 lets each selector choose, 0 forces plain `Select`.
+        maxSwapBits : Int,
+        /// Whether unswapped Givens-angle loads use a box-restricted skew tree instead of `Select`.
+        useSkewTree : Bool,
         /// Number of free-rider bits at the end of innerReg loaded by inner PREPARE QROM.
         /// Must be at least 2.
         /// Layout: [sf_vs_dq(1), d_vs_q(1), r_bits(⌈log₂ R⌉)].
@@ -68,6 +91,18 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         /// Index into innerReg of the qubit the inner PREPARE loads the sign of the sampled
         /// (x_o, b) coefficient into, or -1 when the inner PREPARE supplies no sign bit.
         signQubitIndex : Int,
+        /// Distinct nonzero Givens angle vectors that the one-hot SELECT (arXiv:2611.09822) loads one qubit each for.
+        oneHotAngles : Double[][],
+        /// `oneHotAngles` index of each DQ row x_o, or -1 for none; empty keeps the binary angle word.
+        oneHotDQIndex : Int[],
+        /// `oneHotAngles` index of each SF row b * R + r, or -1 for none.
+        oneHotSFIndex : Int[],
+        /// Whether spin swaps apply a Bell-basis parity phase (arXiv:2611.09822) instead of N controlled SWAPs.
+        bellParitySpinSwap : Bool,
+        /// Whether each one-hot SELECT qubit stands for two angle vectors, chosen by one more qubit (:cite:`Shirobokov2026` Eq. 23).
+        oneHotPairedVectors : Bool,
+        /// Whether SELECT leaves its trailing parity swap to the walk, which shares it with the following SELECT†.
+        walkSharesSpinParity : Bool,
     }
 
     /// Sizes of the registers packed into the target register handed to a walk callable.
@@ -90,6 +125,9 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         numPhaseGradientQubits : Int,
         numOuterPrepareGradientQubits : Int,
         numFreeRiderQubits : Int,
+        /// Index into `freeRiderReg` of the `isSF` bit when the walk shares one Bell-basis parity across
+        /// SELECT and SELECT† (SELECT must then be built with `walkSharesSpinParity`), or -1 otherwise.
+        sharedSpinParityFlagIndex : Int,
     }
 
     /// The individual registers sliced out of the target register.
@@ -114,13 +152,35 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         [outerStart, innerStart, spinStart, gradientStart, gradientStart + layout.numPhaseGradientQubits]
     }
 
-    /// Build DQ bulk rotation data: N entries, each containing all (N-1) quantized angles.
-    /// Addressed by xoReg[0..⌈log₂N⌉-1] (the orbital index for one-body terms).
-    internal function BuildDQBulkRotationData(
+    /// Slice the flat target register into the registers `layout` describes.
+    internal function SOSSAWalkRegistersOf(layout : SOSSAWalkLayout, allQubits : Qubit[]) : SOSSAWalkRegisters {
+        let bounds = SOSSAWalkRegisterBounds(layout);
+        let outerStart = bounds[0];
+        let innerStart = bounds[1];
+        let spinStart = bounds[2];
+        let gradientStart = bounds[3];
+        new SOSSAWalkRegisters {
+            systemReg = allQubits[0..outerStart - 1],
+            outerReg = allQubits[outerStart..innerStart - 1],
+            innerReg = allQubits[innerStart..spinStart - 1],
+            spinReg = allQubits[spinStart..gradientStart - 1],
+            phaseGradientReg = if bounds[4] > gradientStart {
+                allQubits[gradientStart..bounds[4] - 1]
+            } else {
+                []
+            }
+        }
+    }
+
+    /// Angles `first..last` of the DQ table, quantized to `bRot` bits, stored in `wordBits`-bit
+    /// words and concatenated low-index first; the resident word is the whole range `0..N-2`.
+    internal function BuildDQRotationBatch(
         params : SelectParams,
         N : Int,
-        numRotAngles : Int,
+        first : Int,
+        last : Int,
         bRot : Int,
+        wordBits : Int,
     ) : Bool[][] {
         MappedOverRange(
             xo -> Flattened(
@@ -134,9 +194,9 @@ namespace QDKChemistry.Utils.SOSSAWalk {
                             },
                             bRot
                         ),
-                        bRot
+                        wordBits
                     ),
-                    0..numRotAngles - 1
+                    first..last
                 )
             ),
             0..N - 1
@@ -153,17 +213,23 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         (numBases + 1) * (1 <<< rankBits) < numRanks * (1 <<< bBits)
     }
 
-    /// Build SF bulk rotation data: all (N-1) quantized angles per entry, plus a 1-bit bEqB
-    /// flag indicating b == numBases.
-    internal function BuildSFBulkRotationData(
+    /// Angles `first..last` of the SF table, plus a trailing `b == B` flag bit if `withBEqBFlag`
+    /// (free on the resident word; streamed batches set it arithmetically instead).
+    internal function BuildSFRotationBatch(
         params : SelectParams,
         R : Int,
-        numRotAngles : Int,
+        first : Int,
+        last : Int,
         bRot : Int,
+        wordBits : Int,
         bBits : Int,
         rankBits : Int,
         rankFirst : Bool,
+        withBEqBFlag : Bool,
     ) : Bool[][] {
+        if R == 0 {
+            return [[false, size = (last - first + 1) * wordBits + (withBEqBFlag ? 1 | 0)]];
+        }
         let bSlots = 1 <<< bBits;
         let rSlots = 1 <<< rankBits;
         let tableSize = if rankFirst { (params.numBases + 1) * rSlots } else { R * bSlots };
@@ -185,15 +251,73 @@ namespace QDKChemistry.Utils.SOSSAWalk {
                             },
                             bRot
                         ),
-                        bRot
+                        wordBits
                     ),
-                    0..numRotAngles - 1
+                    first..last
                 )
             );
-            // Append bEqB flag: true when b == numBases (the identity term)
-            set table += [angleBits + [b == params.numBases]];
+            set table += [if withBEqBFlag { angleBits + [b == params.numBases] } else { angleBits }];
         }
         return table;
+    }
+
+    /// One-hot DQ and SF lookup tables for `WithGivensRotationsQROM`.
+    internal function BuildOneHotSelectTables(
+        params : SelectParams,
+        N : Int,
+        R : Int,
+        numBp1 : Int,
+        bBits : Int,
+        rankBits : Int,
+        rankFirst : Bool,
+        numSlots : Int,
+        paired : Bool,
+        numFlags : Int,
+    ) : (Bool[][], Bool[][]) {
+        let numSelect = paired ? 1 | 0;
+        let rowWidth = numSlots + numSelect + numFlags;
+        mutable dqData : Bool[][] = [];
+        for xo in 0..N - 1 {
+            let v = params.oneHotDQIndex[xo];
+            mutable row = [false, size = rowWidth];
+            if v >= 0 {
+                set row w/= (paired ? v / 2 | v) <- true;
+                if paired and v % 2 == 1 {
+                    set row w/= numSlots <- true;
+                }
+            }
+            set dqData += [row];
+        }
+        let rSlots = 1 <<< rankBits;
+        let bSlots = 1 <<< bBits;
+        mutable sfData : Bool[][] = [];
+        if R == 0 {
+            set sfData = [[false, size = rowWidth]];
+        } else {
+            let sfSize = if rankFirst { numBp1 * rSlots } else { R * bSlots };
+            for idx in 0..sfSize - 1 {
+                let b = if rankFirst { idx / rSlots } else { idx % bSlots };
+                let r = if rankFirst { idx % rSlots } else { idx / bSlots };
+                let angleIdx = b * R + r;
+                let v = if r < R and angleIdx < Length(params.oneHotSFIndex) {
+                    params.oneHotSFIndex[angleIdx]
+                } else {
+                    -1
+                };
+                mutable row = [false, size = rowWidth];
+                if v >= 0 {
+                    set row w/= (paired ? v / 2 | v) <- true;
+                    if paired and v % 2 == 1 {
+                        set row w/= numSlots <- true;
+                    }
+                }
+                if numFlags > 0 and b == params.numBases {
+                    set row w/= numSlots + numSelect <- true;
+                }
+                set sfData += [row];
+            }
+        }
+        (dqData, sfData)
     }
 
     /// One-bit sign table for the inner PREPARE, addressed by `bReg + outerReg`.
@@ -215,17 +339,40 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         return table;
     }
 
-    /// Quantize a Givens rotation angle for phase gradient application.
-    ///
-    /// RyViaPhaseGradient applies Ry(4π·x/2^b). The gated Givens rotation is built as the
-    /// controlled CRy(2θ) = Ry(θ)·CNOT·Ry(-θ)·CNOT from two uncontrolled Ry(θ), so each word
-    /// encodes the half-angle θ:
-    ///   4π·x/2^b = θ  →  x = 2^b · θ / (4π)  (mod 2^b)
+    /// Encode Ry(2θ) as a compressed full-angle word x = 2^b·θ/(2π) in [0, 2^(b-1) - 1] for the phase-gradient adder.
     internal function QuantizeGivensAngle(angle : Double, bRot : Int) : Int {
+        Fact(bRot >= 2, "QuantizeGivensAngle: compressed Givens words require at least two rotation bits");
         Fact(AbsD(angle) <= 4.0 * PI(), "QuantizeGivensAngle: angle must be finite and within [-4π, 4π]");
-        let scale = IntAsDouble(1 <<< bRot);
+        let scale = IntAsDouble(2 <<< bRot);
         let raw = Round(scale * angle / (4.0 * PI()));
-        ((raw % (1 <<< bRot)) + (1 <<< bRot)) % (1 <<< bRot)
+        let word = ((raw % (1 <<< bRot)) + (1 <<< bRot)) % (1 <<< bRot);
+        Fact(
+            word < (1 <<< (bRot - 1)),
+            "QuantizeGivensAngle: phase-gradient SELECT expects pre-compressed angles in [0, π) so each word fits in bRot - 1 bits"
+        );
+        word
+    }
+
+    /// Swap width for one streamed batch table: the clean or dirty selector's best width within
+    /// `maxSwapBits` (-1 for any), or 0 when a skew tree costing `skewTreeCost` (-1 for none) is no dearer.
+    internal function RotationSwapWidth(
+        numData : Int,
+        numBits : Int,
+        availableDirty : Int,
+        maxSwapBits : Int,
+        skewTreeCost : Int,
+    ) : Int {
+        let width = if availableDirty == 0 {
+            ComputeOptimalSwapBits(numData, numBits, maxSwapBits)
+        } else {
+            ComputeOptimalDirtySwapBits(numData, numBits, availableDirty, maxSwapBits)
+        };
+        let widthCost = if availableDirty == 0 {
+            SelectSwapForwardCost(width, numData, numBits)
+        } else {
+            SelectSwapDirtyCost1D(width, numData, numBits)
+        };
+        if skewTreeCost >= 0 and skewTreeCost <= widthCost { 0 } else { width }
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -281,11 +428,11 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         let nInner = Length(innerReg);
         let nFR = params.numFreeRiderBits;
         Fact(nFR >= 2, "SelectImpl requires at least two free-rider bits (sf_vs_dq and d_vs_q)");
-        let isSF = innerReg[nInner - nFR];       // sf_vs_dq
-        let dvsq = innerReg[nInner - nFR + 1];   // d_vs_q
 
-        use spin = Qubit();
-        use bEqBQubit = Qubit();
+        use flag = Qubit();
+        use bEqBQubit = Qubit[1];
+        let isSF = innerReg[nInner - nFR];
+        let rBits = if nFR > 2 { innerReg[nInner - nFR + 2..nInner - 1] } else { [] };
 
         // sign of the sampled (x_o, b) coefficient.
         if params.signQubitIndex >= 0 {
@@ -295,27 +442,23 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         // The Majorana operator runs in the Givens-rotated basis, so it is passed into the
         // rotation step instead of being wrapped around it.
         let majoranaStep : (Unit => Unit is Adj + Ctl) = () => {
-            MajoranaOp(isSF, dvsq, bEqBQubit, spin, spinSF, sysRegDown[0]);
+            MajoranaOp(isSF, innerReg[nInner - nFR + 1], bEqBQubit[0], flag, spinSF, sysRegDown[0]);
         };
 
-        within {
-            SelectSpins(isSF, spinDQ, spinSF, spin, sysRegDown, sysRegUp);
-        } apply {
-            // Givens rotations: basis change to localize amplitude on qubit 0
+        // Givens rotations: basis change to localize amplitude on qubit 0, around the Majorana operator.
+        let rotatedMajorana : (Unit => Unit is Adj + Ctl) = () => {
             if usePhaseGradient {
-                let rBits = if nFR > 2 { innerReg[nInner - nFR + 2..nInner - 1] } else { [] };
                 WithGivensRotationsQROM(
                     params,
                     N,
-                    numSF,
                     numBp1,
                     numRotAngles,
-                    xoBits,
                     isSF,
                     xoReg,
                     bReg,
                     rBits,
                     sysRegDown,
+                    sysRegUp,
                     phaseGradientReg,
                     bEqBQubit,
                     majoranaStep
@@ -340,7 +483,75 @@ namespace QDKChemistry.Utils.SOSSAWalk {
                     majoranaStep();
                 }
             }
+        };
+
+        if params.bellParitySpinSwap {
+            within {
+                SelectSpins(isSF, spinDQ, spinSF, flag, [], []);
+            } apply {
+                ApplyBellSpinSwap(flag, sysRegDown, sysRegUp);
+                rotatedMajorana();
+                if not params.walkSharesSpinParity {
+                    ApplyBellSpinSwap(flag, sysRegDown, sysRegUp);
+                }
+            }
+        } else {
+            within {
+                SelectSpins(isSF, spinDQ, spinSF, flag, sysRegDown, sysRegUp);
+            } apply {
+                rotatedMajorana();
+            }
         }
+    }
+
+    /// Keep the parity scratch live only for this spin swap, not through the Givens rotations.
+    internal operation ApplyBellSpinSwap(flag : Qubit, registerDown : Qubit[], registerUp : Qubit[]) : Unit is Adj + Ctl {
+        use parity = Qubit();
+        within {
+            ComputeSpinParity(registerDown, registerUp, parity);
+        } apply {
+            CZ(flag, parity);
+        }
+    }
+
+    /// Write into `parity` the number of singlet pairs (registerDown[i], registerUp[i]) mod 2 (arXiv:2611.09822).
+    ///
+    /// A pair SWAP is -1 on the singlet and +1 on the triplets, so CZ(spin, parity) between this
+    /// and its adjoint is the controlled SWAP of the two registers for N Toffolis. The adjoint
+    /// erases `parity` with an X measurement and a Clifford phase fix-up, so it costs no Toffolis.
+    internal operation ComputeSpinParity(registerDown : Qubit[], registerUp : Qubit[], parity : Qubit) : Unit is Adj {
+        body ... {
+            within {
+                ApplyToEachA(CNOT, Zipped(registerDown, registerUp));
+                ApplyToEachA(H, registerDown);
+            } apply {
+                for (down, up) in Zipped(registerDown, registerUp) {
+                    CCNOT(down, up, parity);
+                }
+            }
+        }
+        adjoint ... {
+            within {
+                ApplyToEachA(CNOT, Zipped(registerDown, registerUp));
+                ApplyToEachA(H, registerDown);
+            } apply {
+                if MResetX(parity) == One {
+                    ApplyToEachA(CZ, Zipped(registerDown, registerUp));
+                }
+            }
+        }
+    }
+
+    /// Apply CZ(spin, parity) with spin = isSF ? spinSF : spinDQ, using one AND with measurement uncompute.
+    internal operation ApplySpinParityPhase(isSF : Qubit, spinDQ : Qubit, spinSF : Qubit, parity : Qubit) : Unit is Adj {
+        use differs = Qubit();
+        within {
+            CNOT(spinDQ, spinSF);
+            AND(isSF, spinSF, differs);
+        } apply {
+            CZ(differs, parity);
+        }
+        CZ(spinDQ, parity);
     }
 
     /// Apply the self-inverse block B = U† · Ref_B · U used by the SOSSA walk.
@@ -352,12 +563,54 @@ namespace QDKChemistry.Utils.SOSSAWalk {
     operation SOSSABlockEncoding(
         outerPrepareOp : (Qubit[]) => Unit is Adj + Ctl,
         freeRiderOp : (Qubit[], Qubit[]) => Unit is Adj + Ctl,
-        innerPrepareOp : (Qubit[], Qubit[]) => Unit is Adj,
+        innerPrepareOp : (Qubit[], Qubit[], Qubit[]) => Unit is Adj,
         selectOp : (Qubit[], Qubit[], Qubit[], Qubit[], Qubit[]) => Unit is Adj + Ctl,
         numReflectInner : Int,
         numOuterIndexQubits : Int,
         numOuterPrepareGradientQubits : Int,
         numFreeRiderQubits : Int,
+        sharedSpinParityFlagIndex : Int,
+        outerReg : Qubit[],
+        innerReg : Qubit[],
+        spinReg : Qubit[],
+        systemReg : Qubit[],
+        phaseGradientReg : Qubit[],
+    ) : Unit is Adj {
+        ApplySOSSABlockEncoding(
+            [],
+            outerPrepareOp,
+            freeRiderOp,
+            innerPrepareOp,
+            selectOp,
+            numReflectInner,
+            numOuterIndexQubits,
+            numOuterPrepareGradientQubits,
+            numFreeRiderQubits,
+            sharedSpinParityFlagIndex,
+            outerReg,
+            innerReg,
+            spinReg,
+            systemReg,
+            phaseGradientReg,
+        );
+    }
+
+    /// Apply B = U† · Ref_B · U with Ref_B controlled on `controls`.
+    ///
+    /// U runs unconditionally: with the controls off U† · U = I, so this is controlled-B
+    /// without a controlled PREPARE, which the inner alias-sampling PREPARE does not provide.
+    /// With no controls it is the uncontrolled B.
+    internal operation ApplySOSSABlockEncoding(
+        controls : Qubit[],
+        outerPrepareOp : (Qubit[]) => Unit is Adj + Ctl,
+        freeRiderOp : (Qubit[], Qubit[]) => Unit is Adj + Ctl,
+        innerPrepareOp : (Qubit[], Qubit[], Qubit[]) => Unit is Adj,
+        selectOp : (Qubit[], Qubit[], Qubit[], Qubit[], Qubit[]) => Unit is Adj + Ctl,
+        numReflectInner : Int,
+        numOuterIndexQubits : Int,
+        numOuterPrepareGradientQubits : Int,
+        numFreeRiderQubits : Int,
+        sharedSpinParityFlagIndex : Int,
         outerReg : Qubit[],
         innerReg : Qubit[],
         spinReg : Qubit[],
@@ -371,6 +624,7 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         } else {
             []
         };
+        let shareParity = sharedSpinParityFlagIndex >= 0;
 
         within {
             outerPrepareOp(outerPrepareReg);
@@ -379,15 +633,33 @@ namespace QDKChemistry.Utils.SOSSAWalk {
             within {
                 freeRiderOp(outerIndexReg, freeRiderReg);
             } apply {
+                // With `shareParity`, SELECT omits its trailing spin swap and one parity serves it and
+                // SELECT†'s leading swap: the walk leaves the system unchanged between them (arXiv:2611.09822).
+                use parity = Qubit[shareParity ? 1 | 0];
                 within {
                     within {
-                        innerPrepareOp(outerIndexReg, innerReg);
+                        // Only SELECT touches `systemReg`, and it runs in `apply`, so it is idle and lendable here.
+                        innerPrepareOp(outerIndexReg, innerReg, systemReg);
                         H(spinReg[1]);
                     } apply {
                         selectOp(outerIndexReg, innerReg, spinReg, systemReg, phaseGradientReg);
+                        if shareParity {
+                            Fact(
+                                sharedSpinParityFlagIndex < Length(freeRiderReg),
+                                "ApplySOSSABlockEncoding: sharedSpinParityFlagIndex must lie inside freeRiderReg"
+                            );
+                            let N = Length(systemReg) / 2;
+                            ComputeSpinParity(systemReg[0..N - 1], systemReg[N...], parity[0]);
+                            ApplySpinParityPhase(freeRiderReg[sharedSpinParityFlagIndex], spinReg[0], spinReg[1], parity[0]);
+                        }
                     }
                 } apply {
-                    Reflect(innerReg[0..numReflectInner - 1] + [spinReg[1]]);
+                    let reflected = innerReg[0..numReflectInner - 1] + [spinReg[1]];
+                    if Length(controls) == 0 {
+                        Reflect(reflected);
+                    } else {
+                        Controlled Reflect(controls, reflected);
+                    }
                 }
             }
         }
@@ -402,27 +674,12 @@ namespace QDKChemistry.Utils.SOSSAWalk {
     operation SOSSABlockEncodingOnRegister(
         outerPrepareOp : (Qubit[]) => Unit is Adj + Ctl,
         freeRiderOp : (Qubit[], Qubit[]) => Unit is Adj + Ctl,
-        innerPrepareOp : (Qubit[], Qubit[]) => Unit is Adj,
+        innerPrepareOp : (Qubit[], Qubit[], Qubit[]) => Unit is Adj,
         selectOp : (Qubit[], Qubit[], Qubit[], Qubit[], Qubit[]) => Unit is Adj + Ctl,
         layout : SOSSAWalkLayout,
         allQubits : Qubit[],
     ) : Unit is Adj {
-        let bounds = SOSSAWalkRegisterBounds(layout);
-        let outerStart = bounds[0];
-        let innerStart = bounds[1];
-        let spinStart = bounds[2];
-        let gradientStart = bounds[3];
-        let regs = new SOSSAWalkRegisters {
-            systemReg = allQubits[0..outerStart - 1],
-            outerReg = allQubits[outerStart..innerStart - 1],
-            innerReg = allQubits[innerStart..spinStart - 1],
-            spinReg = allQubits[spinStart..gradientStart - 1],
-            phaseGradientReg = if bounds[4] > gradientStart {
-                allQubits[gradientStart..bounds[4] - 1]
-            } else {
-                []
-            }
-        };
+        let regs = SOSSAWalkRegistersOf(layout, allQubits);
         use innerScratch = Qubit[layout.numInnerQubits - layout.numReflectInner];
         SOSSABlockEncoding(
             outerPrepareOp,
@@ -433,12 +690,87 @@ namespace QDKChemistry.Utils.SOSSAWalk {
             layout.numOuterIndexQubits,
             layout.numOuterPrepareGradientQubits,
             layout.numFreeRiderQubits,
+            layout.sharedSpinParityFlagIndex,
             regs.outerReg,
             regs.innerReg + innerScratch,
             regs.spinReg,
             regs.systemReg,
             regs.phaseGradientReg,
         );
+    }
+
+    /// Apply controlled-W^power, W = Ref_a · B, to a flat target register.
+    ///
+    /// Ref_a reflects about the zero state of `[outerReg | innerReg | spinReg]`, the same
+    /// register the unary-iteration QPE reflects; the phase-gradient tail is not reflected.
+    /// Both reflections are controlled and U runs unconditionally, see `ApplySOSSABlockEncoding`.
+    /// Register layout: [systemReg | outerReg | innerReg | spinReg | phaseGradientReg].
+    /// `cacheName` keys the resource-estimation cache of one walk step. It must identify the walk,
+    /// so that distinct walks in one program are estimated separately and the powers of one walk share it.
+    /// W and W† cost the same, so both directions share the entry. The adjoint is written out because
+    /// a generated one would run `EndEstimateCaching` before the step and cache an empty estimate.
+    operation ControlledSOSSAWalkOnRegister(
+        outerPrepareOp : (Qubit[]) => Unit is Adj + Ctl,
+        freeRiderOp : (Qubit[], Qubit[]) => Unit is Adj + Ctl,
+        innerPrepareOp : (Qubit[], Qubit[], Qubit[]) => Unit is Adj,
+        selectOp : (Qubit[], Qubit[], Qubit[], Qubit[], Qubit[]) => Unit is Adj + Ctl,
+        layout : SOSSAWalkLayout,
+        cacheName : String,
+        power : Int,
+        control : Qubit,
+        allQubits : Qubit[],
+    ) : Unit is Adj {
+        body ... {
+            for _ in 1..power {
+                if BeginEstimateCaching(cacheName, SingleVariant()) {
+                    ControlledSOSSAWalkStep(outerPrepareOp, freeRiderOp, innerPrepareOp, selectOp, layout, control, allQubits);
+                    EndEstimateCaching();
+                }
+            }
+        }
+        adjoint ... {
+            for _ in 1..power {
+                if BeginEstimateCaching(cacheName, SingleVariant()) {
+                    Adjoint ControlledSOSSAWalkStep(outerPrepareOp, freeRiderOp, innerPrepareOp, selectOp, layout, control, allQubits);
+                    EndEstimateCaching();
+                }
+            }
+        }
+    }
+
+    /// Apply one step of controlled-W, see `ControlledSOSSAWalkOnRegister`.
+    operation ControlledSOSSAWalkStep(
+        outerPrepareOp : (Qubit[]) => Unit is Adj + Ctl,
+        freeRiderOp : (Qubit[], Qubit[]) => Unit is Adj + Ctl,
+        innerPrepareOp : (Qubit[], Qubit[], Qubit[]) => Unit is Adj,
+        selectOp : (Qubit[], Qubit[], Qubit[], Qubit[], Qubit[]) => Unit is Adj + Ctl,
+        layout : SOSSAWalkLayout,
+        control : Qubit,
+        allQubits : Qubit[],
+    ) : Unit is Adj {
+        let regs = SOSSAWalkRegistersOf(layout, allQubits);
+        {
+            // The block encoding returns the inner scratch to |0⟩, so release it before Ref_a.
+            use innerScratch = Qubit[layout.numInnerQubits - layout.numReflectInner];
+            ApplySOSSABlockEncoding(
+                [control],
+                outerPrepareOp,
+                freeRiderOp,
+                innerPrepareOp,
+                selectOp,
+                layout.numReflectInner,
+                layout.numOuterIndexQubits,
+                layout.numOuterPrepareGradientQubits,
+                layout.numFreeRiderQubits,
+                layout.sharedSpinParityFlagIndex,
+                regs.outerReg,
+                regs.innerReg + innerScratch,
+                regs.spinReg,
+                regs.systemReg,
+                regs.phaseGradientReg,
+            );
+        }
+        Controlled Reflect([control], regs.outerReg + regs.innerReg + regs.spinReg);
     }
 
     /// Select spin qubit and SWAP up/down registers (arXiv:2502.15882v1, Step 4).
@@ -488,10 +820,12 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         xoReg : Qubit[],
         bReg : Qubit[],
         sysRegDown : Qubit[],
-        bEqBQubit : Qubit
+        bEqBQubit : Qubit[]
     ) : Unit is Adj + Ctl {
+        let bBits = Length(bReg);
         for j in numRotAngles - 1..-1..0 {
-            CNOT(sysRegDown[j], sysRegDown[j + 1]);
+            let (p, c) = (j, j + 1);
+            CNOT(sysRegDown[p], sysRegDown[c]);
 
             // DQ rotations: x_o in [0, N)
             for a in 0..N - 1 {
@@ -499,8 +833,8 @@ namespace QDKChemistry.Utils.SOSSAWalk {
                 ApplyControlledOnInt(
                     a + (1 <<< xoBits),
                     Ry(2.0 * angle, _),
-                    xoReg + [sysRegDown[j + 1]],
-                    sysRegDown[j]
+                    xoReg + [sysRegDown[c]],
+                    sysRegDown[p]
                 );
             }
 
@@ -512,48 +846,106 @@ namespace QDKChemistry.Utils.SOSSAWalk {
                     let angleIdx = b * params.numRanks + r;
                     if angleIdx < Length(params.TwoBodyRotationAngles) and j < Length(params.TwoBodyRotationAngles[angleIdx]) {
                         let angle = params.TwoBodyRotationAngles[angleIdx][j];
-                        let condValue = xo + b * (1 <<< xoBits) + (1 <<< (xoBits + Length(bReg)));
+                        let condValue = xo + b * (1 <<< xoBits) + (1 <<< (xoBits + bBits));
                         ApplyControlledOnInt(
                             condValue,
                             Ry(2.0 * angle, _),
-                            xoReg + bReg + [sysRegDown[j + 1]],
-                            sysRegDown[j]
+                            xoReg + bReg + [sysRegDown[c]],
+                            sysRegDown[p]
                         );
                     }
                 }
             }
 
-            CNOT(sysRegDown[j], sysRegDown[j + 1]);
+            CNOT(sysRegDown[p], sysRegDown[c]);
         }
         // Set bEqB flag: 1 when (isSF AND b == B)
-        ApplyControlledOnInt(params.numBases, q => Controlled X([isSF], q), bReg, bEqBQubit);
+        for flag in bEqBQubit {
+            ApplyControlledOnInt(params.numBases, q => Controlled X([isSF], q), bReg, flag);
+        }
     }
 
     /// Loads the branch-selected Givens angle word; the adjoint erases it by measurement.
     /// Both tables write the same `target` and measuring consumes it, so the adjoint measures once
     /// and repairs each branch's phase; letting `within` uncompute instead costs a second lookup.
+    /// Each table has its own swap width; every route loads `target` exactly as plain `Select` does
+    /// on in-range addresses. With `useSkewTree`, unswapped loads walk a skew tree over the box
+    /// `sfFields` (SF) or `Length(dqData)` (DQ) instead of padding to a power of two.
     internal operation ControlledSelectWithUnlookup(
         sfData : Bool[][],
-        sfAddress : Qubit[],
         dqData : Bool[][],
+        sfSwapBits : Int,
+        dqSwapBits : Int,
+        useSkewTree : Bool,
+        sfFields : (Int, Int)[],
+        sfAddress : Qubit[],
         dqAddress : Qubit[],
         isSF : Qubit,
+        dirty : Qubit[],
         target : Qubit[],
     ) : Unit is Adj {
         body (...) {
             // `Select` tolerates a table length that is not a power of two -- it never reads an
             // address at or above `Length(data)` -- so both tables are used as built.
-            Controlled Select([isSF], (sfData, sfAddress, target));
+            LoadRotationWord(sfData, sfSwapBits, useSkewTree, sfFields, sfAddress, isSF, dirty, target);
+            let dqTarget = target[0..Length(dqData[0]) - 1];
             within { X(isSF); } apply {
-                Controlled Select([isSF], (dqData, dqAddress, target[0..Length(dqData[0]) - 1]));
+                LoadRotationWord(dqData, dqSwapBits, useSkewTree, [], dqAddress, isSF, dirty, dqTarget);
             }
         }
         adjoint (...) {
             let measured = ResultArrayAsBoolArray(ForEach(MResetX, target));
-            // Each branch contributes the parity of its own word, and the two contributions
-            // compose, so the fixups are independent and their order does not matter.
-            ApplyBranchPhaseFixup(measured, sfData, true, [isSF] + sfAddress);
-            ApplyBranchPhaseFixup(measured, dqData, false, [isSF] + dqAddress);
+            ApplyRotationWordFixup(measured, sfData, dqData, sfSwapBits, dqSwapBits, useSkewTree, sfFields, sfAddress, dqAddress, isSF);
+        }
+    }
+
+    /// Repairs the phase that measuring the branch-selected angle word in the X basis leaves behind.
+    /// Each branch contributes the parity of its own word, so the two fixups are independent.
+    internal operation ApplyRotationWordFixup(
+        measured : Bool[],
+        sfData : Bool[][],
+        dqData : Bool[][],
+        sfSwapBits : Int,
+        dqSwapBits : Int,
+        useSkewTree : Bool,
+        sfFields : (Int, Int)[],
+        sfAddress : Qubit[],
+        dqAddress : Qubit[],
+        isSF : Qubit,
+    ) : Unit {
+        let sfTable = if useSkewTree and sfSwapBits == 0 {
+            SkewTreeOutputTable(sfData, sfFields, Length(sfAddress))
+        } else {
+            sfData
+        };
+        ApplyBranchPhaseFixup(measured, sfTable, true, [isSF] + sfAddress);
+        let dqTable = if useSkewTree and dqSwapBits == 0 {
+            SkewTreeOutputTable(dqData, [], Length(dqAddress))
+        } else {
+            dqData
+        };
+        ApplyBranchPhaseFixup(measured, dqTable, false, [isSF] + dqAddress);
+    }
+
+    /// One branch's forward load, controlled on `isSF`.
+    internal operation LoadRotationWord(
+        data : Bool[][],
+        numSwapBits : Int,
+        useSkewTree : Bool,
+        fields : (Int, Int)[],
+        address : Qubit[],
+        isSF : Qubit,
+        dirty : Qubit[],
+        target : Qubit[],
+    ) : Unit is Adj + Ctl {
+        if numSwapBits == 0 and useSkewTree {
+            Controlled SkewTreeLookup([isSF], (data, fields, address, target));
+        } elif numSwapBits == 0 {
+            Controlled Select([isSF], (data, address, target));
+        } elif IsEmpty(dirty) {
+            Controlled SelectSwapAliased([isSF], (numSwapBits, data, address, target));
+        } else {
+            Controlled SelectSwapDirty([isSF], (numSwapBits, data, address, dirty, target));
         }
     }
 
@@ -567,80 +959,451 @@ namespace QDKChemistry.Utils.SOSSAWalk {
     /// Cost: each table is loaded once, by a controlled `Select` that fires only on its own
     /// branch, so the SF table contributes L_SF - 2 and the DQ table N - 1. Both are then erased
     /// together by a single measurement plus one phase fixup per branch, at O(sqrt(2*L_SF)) and
-    /// O(sqrt(2*N)). The rotations add 2*(N-1) uncontrolled
-    /// Adder(bRot) -- each Givens rotation is the neighbor-gated CRy(2θ) built as
-    /// Ry(θ)·CNOT·Ry(-θ)·CNOT from two uncontrolled Ry(θ) sharing one angle word, so it
-    /// preserves particle number (matching the direct path) without a controlled adder.
+    /// O(sqrt(2*N)). Each Givens step uses a controlled phase-gradient adder on a compressed
+    /// full-angle word (:cite:`Low2026` FIG. 39).
     ///
     /// L_SF is above the paper's R*B because `Select` pads whichever register addresses the
     /// low bits out to a power of two; `SFTableRankAddressedFirst` picks the cheaper of the
-    /// two orderings, which is all that can be done without a non-power-of-two stride.
+    /// two orderings. `params.useSkewTree` removes the padding instead: a skew tree over the
+    /// box b ≤ B, r < R loads (B+1)*R entries at the same cost per entry.
     ///
     /// Reference: arXiv:2502.15882v1, Appendix B.5 and B step 7; Babbush et al. (arXiv:1805.03662).
     operation WithGivensRotationsQROM(
         params : SelectParams,
         N : Int,
-        numSF : Int,
         numBp1 : Int,
         numRotAngles : Int,
-        xoBits : Int,
         isSF : Qubit,
         xoReg : Qubit[],
         bReg : Qubit[],
         rBits : Qubit[],
         sysRegDown : Qubit[],
+        sysRegUp : Qubit[],
         phaseGradientReg : Qubit[],
-        bEqBQubit : Qubit,
+        bEqBQubit : Qubit[],
         action : (Unit => Unit is Adj + Ctl),
     ) : Unit is Adj + Ctl {
         let bRot = params.rotationBitPrecision;
+        // Range reduction to [0, π) makes the full-angle word's top bit zero.
+        let wordBits = bRot - 1;
+        Fact(wordBits >= 1, "Compressed Givens words need at least two rotation bits");
         let bBits = Length(bReg);
         let R = params.numRanks;
-        let nRotBits = numRotAngles * bRot;
         let nDQBits = MaxI(1, AddressQubits(N));
-
-        // DQ table: N entries × (N-1)*bRot bits, addressed by xoReg[0..nDQBits-1]
-        let dqData = BuildDQBulkRotationData(params, N, numRotAngles, bRot);
+        let dqAddress = xoReg[0..nDQBits - 1];
 
         // SF table: addressed by (bReg ++ rBits) or (rBits ++ bReg), whichever is smaller.
         let rankFirst = SFTableRankAddressedFirst(R, params.numBases, bBits, Length(rBits));
-        let sfData = BuildSFBulkRotationData(params, R, numRotAngles, bRot, bBits, Length(rBits), rankFirst);
         let sfAddress = if rankFirst { rBits + bReg } else { bReg + rBits };
+        // In-range SF addresses form the box b ≤ B, r < R, low field first, which a skew tree loads unpadded.
+        let sfFields = if rankFirst {
+            [(Length(rBits), R), (bBits, params.numBases + 1)]
+        } else {
+            [(bBits, params.numBases + 1), (Length(rBits), R)]
+        };
 
-        // Allocate rotation target register: (N-1)*bRot rotation bits + 1 bEqB flag bit.
-        use rotTarget = Qubit[nRotBits + 1];
+        let batch = params.rotationBatchSize;
 
-        within {
-            ControlledSelectWithUnlookup(
-                sfData,
-                sfAddress,
-                dqData,
-                xoReg[0..nDQBits - 1],
-                isSF,
-                rotTarget
+        if Length(params.oneHotDQIndex) > 0 {
+            // One-hot SELECT (arXiv:2611.09822): load one qubit per distinct angle vector plus the b == B
+            // flag, then fan each angle word out of the one-hot register with CNOTs. Paired, qubit q stands
+            // for vectors 2q and 2q + 1 and one more qubit says which (:cite:`Shirobokov2026` Eq. 23).
+            let numVectors = Length(params.oneHotAngles);
+            let paired = params.oneHotPairedVectors;
+            let numSlots = paired ? (numVectors + 1) / 2 | numVectors;
+            let numSelect = paired ? 1 | 0;
+            // The b == B flag rides on the SF row only when there is a flag qubit to receive it.
+            let numFlags = Length(bEqBQubit);
+            let (dqData, sfData) = BuildOneHotSelectTables(
+                params,
+                N,
+                R,
+                numBp1,
+                bBits,
+                Length(rBits),
+                rankFirst,
+                numSlots,
+                paired,
+                numFlags
             );
-        } apply {
+            use oneHot = Qubit[numSlots + numSelect + numFlags];
             within {
-                CNOT(rotTarget[nRotBits], bEqBQubit);
-
-                for j in numRotAngles - 1..-1..0 {
-                    let word = rotTarget[j * bRot..(j + 1) * bRot - 1];
-                    within {
-                        CNOT(sysRegDown[j], sysRegDown[j + 1]);
-                    } apply {
-                        // :cite:`Low2026` FIG. 40. Implementation of a controlled RZ(2θ)
-                        // gate using two parallel RZ(θ) gates without controls.
-                        within {
-                            CNOT(sysRegDown[j + 1], sysRegDown[j]);
-                        } apply {
-                            Adjoint RyViaPhaseGradient(sysRegDown[j], word, phaseGradientReg);
-                        }
-                        RyViaPhaseGradient(sysRegDown[j], word, phaseGradientReg);
+                ControlledSelectWithUnlookup(sfData, dqData, 0, 0, params.useSkewTree, sfFields, sfAddress, dqAddress, isSF, [], oneHot);
+            } apply {
+                within {
+                    for flag in bEqBQubit {
+                        CNOT(oneHot[numSlots + numSelect], flag);
                     }
+                    for j in numRotAngles - 1..-1..0 {
+                        let words = MappedOverRange(
+                            v -> {
+                                let angles = params.oneHotAngles[v];
+                                IntAsBoolArray(QuantizeGivensAngle(j < Length(angles) ? angles[j] | 0.0, bRot), wordBits)
+                            },
+                            0..numVectors - 1
+                        );
+                        if paired {
+                            let (p, c) = (j, j + 1);
+                            ApplyPairedOneHotGivensStep(
+                                p,
+                                c,
+                                sysRegDown,
+                                oneHot[0..numSlots - 1],
+                                oneHot[numSlots],
+                                MappedOverRange(q -> words[2 * q], 0..numSlots - 1),
+                                MappedOverRange(q -> 2 * q + 1 < numVectors ? words[2 * q + 1] | [false, size = wordBits], 0..numSlots - 1),
+                                phaseGradientReg
+                            );
+                        } else {
+                            use word = Qubit[wordBits];
+                            within {
+                                for v in 0..numVectors - 1 {
+                                    for k in 0..wordBits - 1 {
+                                        if words[v][k] {
+                                            CNOT(oneHot[v], word[k]);
+                                        }
+                                    }
+                                }
+                            } apply {
+                                ApplyGivensRotationWords(word, j, j, wordBits, sysRegDown, phaseGradientReg);
+                            }
+                        }
+                    }
+                } apply {
+                    action();
+                }
+            }
+        } elif batch <= 0 or batch >= numRotAngles {
+            // Zero, or any size at or above N - 1, keeps the whole angle word resident.
+            let nRotBits = numRotAngles * wordBits;
+            // The b == B flag rides on the SF word only when there is a flag qubit to receive it.
+            let withFlag = Length(bEqBQubit) > 0;
+            let dqData = BuildDQRotationBatch(params, N, 0, numRotAngles - 1, bRot, wordBits);
+            let sfData = BuildSFRotationBatch(params, R, 0, numRotAngles - 1, bRot, wordBits, bBits, Length(rBits), rankFirst, withFlag);
+
+            // Allocate rotation target register: (N-1)*wordBits rotation bits plus the bEqB flag bit, if any.
+            use rotTarget = Qubit[nRotBits + Length(bEqBQubit)];
+
+            within {
+                // The resident word is already the full angle table, so no swap network fits.
+                ControlledSelectWithUnlookup(sfData, dqData, 0, 0, params.useSkewTree, sfFields, sfAddress, dqAddress, isSF, [], rotTarget);
+            } apply {
+                within {
+                    if withFlag {
+                        CNOT(rotTarget[nRotBits], bEqBQubit[0]);
+                    }
+                    ApplyGivensRotationWords(rotTarget, 0, numRotAngles - 1, wordBits, sysRegDown, phaseGradientReg);
+                } apply {
+                    action();
+                }
+            }
+        } else {
+            let numBatches = (numRotAngles + batch - 1) / batch;
+            within {
+                // Computed from b and isSF rather than loaded, which a streamed table would pay for per batch.
+                for flag in bEqBQubit {
+                    ApplyControlledOnInt(params.numBases, q => Controlled X([isSF], q), bReg, flag);
+                }
+
+                // Descending batches keep the resident path's high-to-low rotation order.
+                for t in numBatches - 1..-1..0 {
+                    let first = t * batch;
+                    let last = MinI(first + batch, numRotAngles) - 1;
+                    let dqData = BuildDQRotationBatch(params, N, first, last, bRot, wordBits);
+                    let sfData = BuildSFRotationBatch(params, R, first, last, bRot, wordBits, bBits, Length(rBits), rankFirst, false);
+
+                    // Qubits outside this window's modes are untouched and can be lent (:cite:`Low2026` E3).
+                    let untouchedModes = Filtered(i -> i < first or i > last + 1, MappedOverRange(i -> i, 0..N - 1));
+                    let untouched = Subarray(untouchedModes, sysRegDown);
+                    let dirty = if params.borrowDirty { sysRegUp + untouched } else { [] };
+                    // Size each table's swap width on its own word: the DQ word is only a prefix of the SF word.
+                    // A singly controlled skew-tree load costs one Toffoli per box node past the first.
+                    let sfSkewCost = if params.useSkewTree { SkewTreeBoxSize(Length(sfData), sfFields, Length(sfAddress)) - 1 } else { -1 };
+                    let dqSkewCost = if params.useSkewTree { SkewTreeBoxSize(Length(dqData), [], Length(dqAddress)) - 1 } else { -1 };
+                    let sfSwapBits = RotationSwapWidth(Length(sfData), Length(sfData[0]), Length(dirty), params.maxSwapBits, sfSkewCost);
+                    let dqSwapBits = RotationSwapWidth(Length(dqData), Length(dqData[0]), Length(dirty), params.maxSwapBits, dqSkewCost);
+
+                    // Only this window's angles are resident; the enclosing `within` looks them up again to unwind.
+                    ApplyStreamedControlledAdderBatch(
+                        sfData,
+                        dqData,
+                        sfSwapBits,
+                        dqSwapBits,
+                        params.useSkewTree,
+                        sfFields,
+                        sfAddress,
+                        dqAddress,
+                        isSF,
+                        dirty,
+                        first,
+                        last,
+                        wordBits,
+                        sysRegDown,
+                        phaseGradientReg
+                    );
                 }
             } apply {
                 action();
             }
+        }
+    }
+
+    /// Streams one window of full-angle words through controlled-adder Givens steps, erasing each word
+    /// right after its step so its qubits are the clean ancillas of the next (:cite:`Low2026` Lemma 6);
+    /// the adjoint loads the window again and unrotates rather than inverting the measurements.
+    internal operation ApplyStreamedControlledAdderBatch(
+        sfData : Bool[][],
+        dqData : Bool[][],
+        sfSwapBits : Int,
+        dqSwapBits : Int,
+        useSkewTree : Bool,
+        sfFields : (Int, Int)[],
+        sfAddress : Qubit[],
+        dqAddress : Qubit[],
+        isSF : Qubit,
+        dirty : Qubit[],
+        first : Int,
+        last : Int,
+        wordBits : Int,
+        sysRegDown : Qubit[],
+        phaseGradientReg : Qubit[],
+    ) : Unit is Adj {
+        body (...) {
+            StreamControlledAdderBatch(sfData, dqData, sfSwapBits, dqSwapBits, useSkewTree, sfFields, sfAddress, dqAddress, isSF, dirty, first, last, wordBits, sysRegDown, phaseGradientReg, true);
+        }
+        adjoint (...) {
+            StreamControlledAdderBatch(sfData, dqData, sfSwapBits, dqSwapBits, useSkewTree, sfFields, sfAddress, dqAddress, isSF, dirty, first, last, wordBits, sysRegDown, phaseGradientReg, false);
+        }
+    }
+
+    /// Loads the window, applies its steps (descending if `forward`, else ascending and adjoint), measures each
+    /// word out after use and repairs the branch phases once at the end; only the first step allocates temporary
+    /// clean carries, and every later step reuses the first erased word.
+    internal operation StreamControlledAdderBatch(
+        sfData : Bool[][],
+        dqData : Bool[][],
+        sfSwapBits : Int,
+        dqSwapBits : Int,
+        useSkewTree : Bool,
+        sfFields : (Int, Int)[],
+        sfAddress : Qubit[],
+        dqAddress : Qubit[],
+        isSF : Qubit,
+        dirty : Qubit[],
+        first : Int,
+        last : Int,
+        wordBits : Int,
+        sysRegDown : Qubit[],
+        phaseGradientReg : Qubit[],
+        forward : Bool,
+    ) : Unit {
+        use rotTarget = Qubit[(last - first + 1) * wordBits];
+        ControlledSelectWithUnlookup(sfData, dqData, sfSwapBits, dqSwapBits, useSkewTree, sfFields, sfAddress, dqAddress, isSF, dirty, rotTarget);
+        mutable measured = [false, size = Length(rotTarget)];
+        mutable clean : Qubit[] = [];
+        let order = if forward { last..-1..first } else { first..last };
+        for j in order {
+            let offset = (j - first) * wordBits;
+            let word = rotTarget[offset..offset + wordBits - 1];
+            let (p, c) = (j, j + 1);
+            if IsEmpty(clean) {
+                use firstClean = Qubit[Length(phaseGradientReg) - 1];
+                if forward {
+                    ApplyControlledAdderGivensStep(p, c, sysRegDown, word, phaseGradientReg, firstClean);
+                } else {
+                    Adjoint ApplyControlledAdderGivensStep(p, c, sysRegDown, word, phaseGradientReg, firstClean);
+                }
+            } elif forward {
+                ApplyControlledAdderGivensStep(p, c, sysRegDown, word, phaseGradientReg, clean);
+            } else {
+                Adjoint ApplyControlledAdderGivensStep(p, c, sysRegDown, word, phaseGradientReg, clean);
+            }
+            let bits = ResultArrayAsBoolArray(ForEach(MResetX, word));
+            for k in 0..wordBits - 1 {
+                set measured w/= offset + k <- bits[k];
+            }
+            if IsEmpty(clean) {
+                // A compressed word is one bit short of the gradient, exactly the b - 1 ancillas a step needs.
+                set clean = word[0..Length(phaseGradientReg) - 2];
+            }
+        }
+        // The fixups are diagonal on the address, which no step touches, so one pass after all erasures suffices.
+        ApplyRotationWordFixup(measured, sfData, dqData, sfSwapBits, dqSwapBits, useSkewTree, sfFields, sfAddress, dqAddress, isSF);
+    }
+
+    /// Applies the nearest-neighbour Givens rotations for angles `first..last`, reading the
+    /// `wordBits`-bit angle words out of `rotTarget` (which holds exactly that window, low index
+    /// first); each controlled adder uses fresh clean ancillas, as resident words cannot be erased early.
+    internal operation ApplyGivensRotationWords(
+        rotTarget : Qubit[],
+        first : Int,
+        last : Int,
+        wordBits : Int,
+        sysRegDown : Qubit[],
+        phaseGradientReg : Qubit[],
+    ) : Unit is Adj {
+        for j in last..-1..first {
+            let word = rotTarget[(j - first) * wordBits..(j - first + 1) * wordBits - 1];
+            let (p, c) = (j, j + 1);
+            use clean = Qubit[Length(phaseGradientReg) - 1];
+            ApplyControlledAdderGivensStep(p, c, sysRegDown, word, phaseGradientReg, clean);
+        }
+    }
+
+    /// One fermionic Givens step on modes (p, c): Ry(4π·x/2^b) on p controlled on c, made from a single
+    /// Gidney controlled adder of `word` into the phase gradient (:cite:`Low2026` FIG. 39, Lemma 6), costing
+    /// 2b - 2 Toffolis with b - 1 `clean` ancillas (one below Lemma 7 because the gradient's |−⟩ top qubit
+    /// makes its controlled flip a CZ).
+    internal operation ApplyControlledAdderGivensStep(
+        p : Int,
+        c : Int,
+        sysRegDown : Qubit[],
+        word : Qubit[],
+        phaseGradientReg : Qubit[],
+        clean : Qubit[],
+    ) : Unit is Adj {
+        let n = Length(phaseGradientReg);
+        Fact(Length(word) <= n, "ApplyControlledAdderGivensStep: the word must not be wider than the phase gradient");
+        Fact(Length(clean) >= n - 1, "ApplyControlledAdderGivensStep: needs at least b - 1 clean carry ancillas");
+        // The carry chain only indexes the low n - 1 bits. An absent top bit contributes no phase.
+        use pad = Qubit[MaxI(0, n - 1 - Length(word))];
+        let ctrl = sysRegDown[c];
+        let a = word + pad;
+        let g = phaseGradientReg;
+        within {
+            GivensPhaseGradientFrame(p, c, sysRegDown, g);
+        } apply {
+            // Carries c_{i+1} = maj(a_i, g_i, c_i) are ANDed into `clean`, then g_i ^= ctrl·(a_i ⊕ c_i) unwinds them.
+            for i in 0..n - 2 {
+                if i > 0 {
+                    CNOT(clean[i - 1], a[i]);
+                    CNOT(clean[i - 1], g[i]);
+                }
+                AND(a[i], g[i], clean[i]);
+                if i > 0 {
+                    CNOT(clean[i - 1], clean[i]);
+                }
+            }
+            // The gradient's top qubit is |−⟩, so flipping it on ctrl·(a ⊕ c) is the phase CZ(ctrl, a ⊕ c).
+            if Length(word) == n {
+                CZ(ctrl, word[n - 1]);
+            }
+            if n > 1 {
+                CZ(ctrl, clean[n - 2]);
+            }
+            for i in n - 2..-1..0 {
+                if i > 0 {
+                    CNOT(clean[i - 1], clean[i]);
+                }
+                Adjoint AND(a[i], g[i], clean[i]);
+                CCNOT(ctrl, a[i], g[i]);
+                if i > 0 {
+                    CNOT(clean[i - 1], a[i]);
+                    CNOT(clean[i - 1], g[i]);
+                }
+            }
+        }
+    }
+
+    /// One controlled-adder Givens step whose full-angle word comes from a paired one-hot register: bit k
+    /// enters the gradient as (c ⊕ u ⊕ x1)(u ⊕ x0) ⊕ x01 with u = c·s (:cite:`Shirobokov2026` Eq. 23), where
+    /// x0, x1 and x01 are the parities of the `oneHotPairs` qubits whose first, second or both words set it,
+    /// then one uncontrolled adder costs b - 2 Toffolis, for 2b - 1 per step or one less per always-zero bit.
+    internal operation ApplyPairedOneHotGivensStep(
+        p : Int,
+        c : Int,
+        sysRegDown : Qubit[],
+        oneHotPairs : Qubit[],
+        second : Qubit,
+        firstWords : Bool[][],
+        secondWords : Bool[][],
+        phaseGradientReg : Qubit[],
+    ) : Unit is Adj {
+        let n = Length(phaseGradientReg);
+        let ctrl = sysRegDown[c];
+        let g = phaseGradientReg;
+        within {
+            GivensPhaseGradientFrame(p, c, sysRegDown, g);
+        } apply {
+            use u = Qubit();
+            use t = Qubit[n];
+            within {
+                AND(ctrl, second, u);
+                for k in 0..n - 1 {
+                    if Any(word -> k < Length(word) and word[k], firstWords + secondWords) {
+                        within {
+                            CNOT(u, ctrl);
+                            for q in IndexRange(oneHotPairs) {
+                                if secondWords[q][k] {
+                                    CNOT(oneHotPairs[q], ctrl);
+                                }
+                                if firstWords[q][k] {
+                                    CNOT(oneHotPairs[q], u);
+                                }
+                            }
+                        } apply {
+                            AND(u, ctrl, t[k]);
+                        }
+                        for q in IndexRange(oneHotPairs) {
+                            if firstWords[q][k] and secondWords[q][k] {
+                                CNOT(oneHotPairs[q], t[k]);
+                            }
+                        }
+                    }
+                }
+            } apply {
+                // Gidney's adder of t into g; carry[i] holds c_{i+1} and g[i], t[i] hold g ⊕ c_i, t ⊕ c_i while it is live.
+                use carry = Qubit[MaxI(0, n - 2)];
+                for i in 0..n - 2 {
+                    if i > 0 {
+                        CNOT(carry[i - 1], t[i]);
+                        CNOT(carry[i - 1], g[i]);
+                    }
+                    if i < n - 2 {
+                        AND(t[i], g[i], carry[i]);
+                        if i > 0 {
+                            CNOT(carry[i - 1], carry[i]);
+                        }
+                    }
+                }
+                // The gradient's top qubit is |−⟩, so flipping it on t ⊕ c_{n-1} is a phase, and
+                // c_{n-1} = c_{n-2} ⊕ (t ⊕ c_{n-2})(g ⊕ c_{n-2}) needs no Toffoli.
+                Z(t[n - 1]);
+                if n > 1 {
+                    CZ(t[n - 2], g[n - 2]);
+                }
+                if n > 2 {
+                    Z(carry[n - 3]);
+                }
+                for i in n - 2..-1..0 {
+                    if i < n - 2 {
+                        if i > 0 {
+                            CNOT(carry[i - 1], carry[i]);
+                        }
+                        Adjoint AND(t[i], g[i], carry[i]);
+                    }
+                    CNOT(t[i], g[i]);
+                    if i > 0 {
+                        CNOT(carry[i - 1], t[i]);
+                        CNOT(carry[i - 1], g[i]);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Basis change around a phase-gradient Givens step on modes (p, c), after which adding x into the
+    /// gradient while c is set applies Ry(4π·x/2^b) on p (the RyViaPhaseGradient frame with a CZ string).
+    internal operation GivensPhaseGradientFrame(p : Int, c : Int, sysRegDown : Qubit[], phaseGradientReg : Qubit[]) : Unit is Adj {
+        for s in p + 1..c - 1 {
+            CZ(sysRegDown[s], sysRegDown[c]);
+        }
+        CNOT(sysRegDown[p], sysRegDown[c]);
+        Adjoint S(sysRegDown[p]);
+        H(sysRegDown[p]);
+        X(sysRegDown[p]);
+        for g in phaseGradientReg {
+            CNOT(sysRegDown[p], g);
         }
     }
 
@@ -676,6 +1439,36 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         }
     }
 
+    /// Decode `address` into `oneHot` and CNOT each condition's free-rider word out of it.
+    ///
+    /// Each address bit doubles the decoded prefix with one AND per new one-hot qubit, X_o - 1 in
+    /// all, so the adjoint frees the register by measurement with no Toffoli; `ctls` gate the seed.
+    operation LoadOneHotWithFreeRider(
+        freeRiderData : Bool[][],
+        address : Qubit[],
+        oneHot : Qubit[],
+        freeRider : Qubit[],
+    ) : Unit is Adj + Ctl {
+        body (...) {
+            Controlled LoadOneHotWithFreeRider([], (freeRiderData, address, oneHot, freeRider));
+        }
+        controlled (ctls, ...) {
+            Controlled X(ctls, oneHot[0]);
+            for k in 0..AddressQubits(Length(oneHot)) - 1 {
+                for i in 0..MinI(1 <<< k, Length(oneHot) - (1 <<< k)) - 1 {
+                    ExactAnd(oneHot[i], address[k], oneHot[i + (1 <<< k)]);
+                    CNOT(oneHot[i + (1 <<< k)], oneHot[i]);
+                }
+            }
+            for (bits, condition) in Zipped(freeRiderData, oneHot) {
+                for (bit, target) in Zipped(bits, freeRider) {
+                    if bit {
+                        CNOT(condition, target);
+                    }
+                }
+            }
+        }
+    }
 
     // ═══════════════════════════════════════════════════════════════════════════
     // Factories and circuit entry points
@@ -696,20 +1489,22 @@ namespace QDKChemistry.Utils.SOSSAWalk {
     ///   outerReg — conditional address register (x_o)
     ///   innerReg — target register layout: indexReg[nIdx] + uniformReg[μ]
     ///              + flagQubit[1] + qromOutput[μ + nIdx + 2] + freeRiderReg[nFR]
+    ///
+    /// `maxSwapBits` caps the QROAM swap width (-1 free, 0 plain); `borrowDirty` lends `systemReg`.
     function MakeInnerPrepareAliasSampling(
         innerCoefficients : Double[][],
         freeRiderData : Bool[][],
         coefficientBitPrecision : Int,
-    ) : (Qubit[], Qubit[]) => Unit is Adj {
+        maxSwapBits : Int,
+        borrowDirty : Bool,
+    ) : (Qubit[], Qubit[], Qubit[]) => Unit is Adj {
         let nCoeffs = Length(innerCoefficients[0]);
-        // A single inner entry still gets a one-qubit b register, matching MakeInnerPrepareDirect
-        // and the Python layout. Letting this fall to zero would leave the alias PREPARE treating
-        // innerReg[0] as its uniform register while SELECT treats it as b.
+        // Keep at least one b-register qubit, matching MakeInnerPrepareDirect and the Python layout.
         let nIndexBits = MaxI(1, AddressQubits(nCoeffs));
         let mu = coefficientBitPrecision;
         let nFreeRider = if Length(freeRiderData) > 0 { Length(freeRiderData[0]) } else { 0 };
         let qromEnd = 2 * nIndexBits + 2 * mu + 2;
-        (outerReg, innerReg) => {
+        (outerReg, innerReg, dirty) => {
             let indexReg = innerReg[0..nIndexBits - 1];
             let uniformReg = innerReg[nIndexBits..nIndexBits + mu - 1];
             let flagQubit = innerReg[nIndexBits + mu];
@@ -723,12 +1518,14 @@ namespace QDKChemistry.Utils.SOSSAWalk {
                 innerCoefficients,
                 freeRiderData,
                 mu,
+                maxSwapBits,
                 outerReg,
                 indexReg,
                 uniformReg,
                 flagQubit,
                 qromOut,
-                freeRiderReg, -1
+                freeRiderReg,
+                if borrowDirty { dirty } else { [] }
             );
         }
     }
@@ -749,36 +1546,34 @@ namespace QDKChemistry.Utils.SOSSAWalk {
     ///
     /// `SelectSwapCost2D` already covers one lookup/uncompute pair. One SOSSA block applies
     /// two inner PREPARE/uncompute pairs and, if split out, one free-rider lookup pair.
+    /// Both layouts are costed at the width `ConditionalAliasSwapBits` builds the PREPARE with.
     internal function ShouldLoadFreeRiderSeparately(
         innerCoefficients : Double[][],
         freeRiderData : Bool[][],
         coefficientBitPrecision : Int,
+        maxSwapBits : Int,
+        availableDirty : Int,
     ) : Bool {
         let numConditions = Length(innerCoefficients);
         let nIndexBits = MaxI(1, AddressQubits(Length(innerCoefficients[0])));
         let numInnerSlots = 1 <<< nIndexBits;
         let numWordBits = coefficientBitPrecision + nIndexBits + 2;
         let numExtraBits = if Length(freeRiderData) > 0 { Length(freeRiderData[0]) } else { 0 };
-        let inlineBits = numWordBits + numExtraBits;
-        let inlineLambda = ComputeOptimalLambda2D(numConditions, numInnerSlots, inlineBits, true);
-        let separateLambda = ComputeOptimalLambda2D(numConditions, numInnerSlots, numWordBits, true);
         let innerPreparePairsPerBlock = 2;
         let freeRiderPairsPerBlock = 1;
-        let inlineCost = innerPreparePairsPerBlock * SelectSwapCost2D(
-            inlineLambda,
-            numConditions,
-            numInnerSlots,
-            inlineBits,
-            true
-        );
-        let separateCost = innerPreparePairsPerBlock * SelectSwapCost2D(
-            separateLambda,
-            numConditions,
-            numInnerSlots,
-            numWordBits,
-            true
-        ) + freeRiderPairsPerBlock * SelectSwapCost2D(0, numConditions, 1, numExtraBits, true);
-        numExtraBits > 0 and separateCost < inlineCost
+        mutable innerCosts = [];
+        for numBits in [numWordBits + numExtraBits, numWordBits] {
+            let lambda = ConditionalAliasSwapBits(numConditions, numInnerSlots, numBits, maxSwapBits, availableDirty);
+            let cost = if availableDirty > 0 {
+                SelectSwapDirtyCost2D(lambda, numConditions, numInnerSlots, numBits, true)
+            } else {
+                SelectSwapCost2D(lambda, numConditions, numInnerSlots, numBits, true)
+            };
+            set innerCosts += [innerPreparePairsPerBlock * cost];
+        }
+        let separateCost = innerCosts[1]
+            + freeRiderPairsPerBlock * SelectSwapCost2D(0, numConditions, 1, numExtraBits, true);
+        numExtraBits > 0 and separateCost < innerCosts[0]
     }
 
     /// Build the inner alias-sampling PREPARE and its free-rider loader together.
@@ -787,25 +1582,72 @@ namespace QDKChemistry.Utils.SOSSAWalk {
     /// PREPARE/uncompute pairs in one block encoding. Loading it separately costs one `Select`
     /// round trip over the outer conditions but lets the inner table use a narrower output
     /// and potentially a different swap width.
+    /// `availableDirty` is the lender size the walk passes the inner PREPARE, or 0 for clean scratch.
     function MakeInnerPrepareAliasSamplingOracles(
         innerCoefficients : Double[][],
         freeRiderData : Bool[][],
         coefficientBitPrecision : Int,
+        maxSwapBits : Int,
+        availableDirty : Int,
     ) : (
-        ((Qubit[], Qubit[]) => Unit is Adj),
+        ((Qubit[], Qubit[], Qubit[]) => Unit is Adj),
         ((Qubit[], Qubit[]) => Unit is Adj + Ctl)
     ) {
         let loadSeparately = ShouldLoadFreeRiderSeparately(
             innerCoefficients,
             freeRiderData,
-            coefficientBitPrecision
+            coefficientBitPrecision,
+            maxSwapBits,
+            availableDirty
         );
         let inlineData = if loadSeparately { [] } else { freeRiderData };
         let separateData = if loadSeparately { freeRiderData } else { [] };
 
         (
-            MakeInnerPrepareAliasSampling(innerCoefficients, inlineData, coefficientBitPrecision),
+            MakeInnerPrepareAliasSampling(
+                innerCoefficients,
+                inlineData,
+                coefficientBitPrecision,
+                maxSwapBits,
+                availableDirty > 0
+            ),
             MakeFreeRiderLoadOp(separateData)
+        )
+    }
+
+    /// Build the one-hot inner PREPARE and the loader that decodes x_o for a whole block encoding.
+    ///
+    /// innerReg layout: indexReg[nIdx] + uniformReg[μ] + flagQubit[1] + qromOutput[μ + nIdx + 2]
+    /// + oneHot[X_o] + freeRiderReg[nFR]. The loader owns oneHot + freeRiderReg, so both inner
+    /// PREPARE/uncompute pairs of a block read one decode, as in arXiv:2611.09822 App. I.
+    function MakeInnerPrepareOneHotOracles(
+        innerCoefficients : Double[][],
+        freeRiderData : Bool[][],
+        coefficientBitPrecision : Int,
+    ) : (
+        ((Qubit[], Qubit[], Qubit[]) => Unit is Adj),
+        ((Qubit[], Qubit[]) => Unit is Adj + Ctl)
+    ) {
+        let numConditions = Length(innerCoefficients);
+        let nIndexBits = MaxI(1, AddressQubits(Length(innerCoefficients[0])));
+        let mu = coefficientBitPrecision;
+        let qromEnd = 2 * nIndexBits + 2 * mu + 2;
+        (
+            (_, innerReg, _) => ConditionalAliasSamplingPrepareOneHot(
+                innerCoefficients,
+                mu,
+                innerReg[qromEnd + 1..qromEnd + numConditions],
+                innerReg[0..nIndexBits - 1],
+                innerReg[nIndexBits..nIndexBits + mu - 1],
+                innerReg[nIndexBits + mu],
+                innerReg[nIndexBits + mu + 1..qromEnd]
+            ),
+            (outerReg, freeRiderReg) => LoadOneHotWithFreeRider(
+                freeRiderData,
+                outerReg,
+                freeRiderReg[...numConditions - 1],
+                freeRiderReg[numConditions...]
+            )
         )
     }
 
@@ -817,11 +1659,12 @@ namespace QDKChemistry.Utils.SOSSAWalk {
     function MakeInnerPrepareDirect(
         innerCoefficients : Double[][],
         freeRiderData : Bool[][]
-    ) : (Qubit[], Qubit[]) => Unit is Adj + Ctl {
+    ) : (Qubit[], Qubit[], Qubit[]) => Unit is Adj + Ctl {
         let nCoeffs = Length(innerCoefficients[0]);
         let nIndexBits = MaxI(1, AddressQubits(nCoeffs));
         let signData = BuildInnerSignTable(innerCoefficients, nIndexBits);
-        (outerReg, innerReg) => {
+        // No lookup table here; the lender is accepted only to keep one inner-PREPARE signature.
+        (outerReg, innerReg, _) => {
             let bReg = innerReg[0..nIndexBits - 1];
 
             let xo = Length(innerCoefficients);
@@ -840,6 +1683,10 @@ namespace QDKChemistry.Utils.SOSSAWalk {
     }
 
     /// Build a SELECT using QROM + phase gradient rotation.
+    ///
+    /// Expects `params.OneBodyRotationAngles` and `params.TwoBodyRotationAngles` pre-compressed
+    /// into `[0, π)` so each full-angle word fits in `rotationBitPrecision - 1` bits. Standalone
+    /// DQ rows can carry an outer-row-dependent sign that cancels inside `B = U† · Ref_B · U`.
     function MakeSelectPhaseGradient(
         params : SelectParams
     ) : (Qubit[], Qubit[], Qubit[], Qubit[], Qubit[]) => Unit is Adj + Ctl {
@@ -864,7 +1711,7 @@ namespace QDKChemistry.Utils.SOSSAWalk {
     function MakeSOSSABlockEncodingOp(
         outerPrepareOp : (Qubit[]) => Unit is Adj + Ctl,
         freeRiderOp : (Qubit[], Qubit[]) => Unit is Adj + Ctl,
-        innerPrepareOp : (Qubit[], Qubit[]) => Unit is Adj,
+        innerPrepareOp : (Qubit[], Qubit[], Qubit[]) => Unit is Adj,
         selectOp : (Qubit[], Qubit[], Qubit[], Qubit[], Qubit[]) => Unit is Adj + Ctl,
         layout : SOSSAWalkLayout,
     ) : (Qubit[] => Unit is Adj) {
@@ -876,7 +1723,7 @@ namespace QDKChemistry.Utils.SOSSAWalk {
     operation MakeSOSSABlockEncodingCircuit(
         outerPrepareOp : (Qubit[]) => Unit is Adj + Ctl,
         freeRiderOp : (Qubit[], Qubit[]) => Unit is Adj + Ctl,
-        innerPrepareOp : (Qubit[], Qubit[]) => Unit is Adj,
+        innerPrepareOp : (Qubit[], Qubit[], Qubit[]) => Unit is Adj,
         selectOp : (Qubit[], Qubit[], Qubit[], Qubit[], Qubit[]) => Unit is Adj + Ctl,
         layout : SOSSAWalkLayout,
     ) : Unit {
@@ -890,124 +1737,39 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         ResetAll(allQubits);
     }
 
-
-    // ═══════════════════════════════════════════════════════════════════════════
-    // Test wrappers
-    // ═══════════════════════════════════════════════════════════════════════════
-
-    /// Adapter: outer PREPARE then inner PREPARE, over one flat register.
-    function MakeOuterInnerPrepOp(
-        outerOp : (Qubit[]) => Unit is Adj + Ctl,
-        innerOp : (Qubit[], Qubit[]) => Unit is Adj,
-        nOuter : Int,
-    ) : Qubit[] => Unit {
-        (qs) => {
-            let outerReg = qs[0..nOuter - 1];
-            outerOp(outerReg);
-            innerOp(outerReg, qs[nOuter...]);
-        }
-    }
-
-
-    /// Test the full SELECT on an entry with known angles.
-    operation TestSelectDQ(
-        selectData : SelectParams,
-        xoValue : Int,
-        bValue : Int,
-        usePhaseGradient : Bool,
-    ) : Unit {
-        let N = selectData.numOrbitals;
-        let numPositiveOneBody = selectData.numPositiveOneBody;
-        let numSF = selectData.numRanks * selectData.numCopies;
-        let Xo = N + numSF;
-        let xoBits = MaxI(1, AddressQubits(Xo));
-        let numBp1 = selectData.numBases + 1;
-        let bBits = MaxI(1, AddressQubits(numBp1));
-        let nFR = selectData.numFreeRiderBits;
-
-        let nOuter = xoBits;
-        let nInner = bBits + nFR;
-        let nSpin = 2;
-        let nSystem = 2 * N;
-        // The gradient register is allocated only on the QROM path. It is conjugated back to
-        // |0...0>, so the direct path's state is recovered from the QROM dump by restricting
-        // to the gradient=|0...0> subspace.
-        let nGradient = if usePhaseGradient { selectData.rotationBitPrecision } else { 0 };
-        let total = nOuter + nInner + nSpin + nSystem + nGradient;
-        let qs = QIR.Runtime.AllocateQubitArray(total);
-
-        let outerReg = qs[0..nOuter - 1];
-        let innerReg = qs[nOuter..nOuter + nInner - 1];
-        let spinReg = qs[nOuter + nInner..nOuter + nInner + nSpin - 1];
-        let systemReg = qs[nOuter + nInner + nSpin..nOuter + nInner + nSpin + nSystem - 1];
-        let gradientReg = qs[total - nGradient...];
-
-        let xoReg = outerReg[0..xoBits - 1];
-        ApplyXorInPlace(xoValue, xoReg);
-        H(spinReg[0]); // spinDQ
-
-        ApplyXorInPlace(bValue, innerReg[0..bBits - 1]);
-
-        let frStart = bBits;
-        if nFR >= 2 {
-            if xoValue >= N { X(innerReg[frStart]); }
-            if xoValue >= numPositiveOneBody { X(innerReg[frStart + 1]); }
-
-            // Rank as the inner PREPARE's free-rider data would carry it: 0 for one-body.
-            let rValue = if xoValue >= N { (xoValue - N) / selectData.numCopies } else { 0 };
-            ApplyXorInPlace(rValue, innerReg[frStart + 2..frStart + nFR - 1]);
-        }
-
-        X(systemReg[0]);
-
-        if usePhaseGradient {
-            // Conjugated so the gradient register returns to |0...0> and does not contribute
-            // its own amplitudes to the comparison against the direct path.
-            within {
-                PreparePhaseGradientState(gradientReg);
-            } apply {
-                SelectImpl(selectData, true, outerReg, innerReg, spinReg, systemReg, gradientReg);
-            }
-        } else {
-            SelectImpl(selectData, false, outerReg, innerReg, spinReg, systemReg, []);
-        }
-    }
-
-    function TestShouldLoadFreeRiderSeparately(
-        innerCoefficients : Double[][],
-        freeRiderData : Bool[][],
-        coefficientBitPrecision : Int,
-    ) : Bool {
-        ShouldLoadFreeRiderSeparately(innerCoefficients, freeRiderData, coefficientBitPrecision)
-    }
-
-    /// Checks that loading and then erasing the branched angle word leaves the address
-    /// registers untouched, including the relative phase between the two branches.
+    /// Controlled-W^power as the `(control, targets)` callable standard and iterative QPE consume.
     ///
-    /// Conjugating by H turns any phase that is not global into a nonzero measurement, which is
-    /// what a fixup table that disagreed with the forward load would produce. Tables whose row
-    /// count is not a power of two are the case worth covering: `Select` aliases the surplus
-    /// addresses onto real rows instead of leaving them unloaded.
-    operation TestBranchedRotationWordRoundTrip(
-        sfData : Bool[][],
-        dqData : Bool[][],
-        numSFAddressQubits : Int,
-        numDQAddressQubits : Int,
-    ) : Bool {
-        use isSF = Qubit();
-        use sfAddress = Qubit[numSFAddressQubits];
-        use dqAddress = Qubit[numDQAddressQubits];
-        use target = Qubit[Length(sfData[0])];
-        let addressReg = [isSF] + sfAddress + dqAddress;
-
-        ApplyToEachCA(H, addressReg);
-        ControlledSelectWithUnlookup(sfData, sfAddress, dqData, dqAddress, isSF, target);
-        Adjoint ControlledSelectWithUnlookup(sfData, sfAddress, dqData, dqAddress, isSF, target);
-        ApplyToEachCA(H, addressReg);
-
-        let results = MeasureEachZ(addressReg + target);
-        ResetAll(addressReg + target);
-        All(result -> result == Zero, results)
+    /// Target layout: [systemReg | outerReg | innerReg | spinReg | phaseGradientReg].
+    function MakeControlledSOSSAWalkOp(
+        outerPrepareOp : (Qubit[]) => Unit is Adj + Ctl,
+        freeRiderOp : (Qubit[], Qubit[]) => Unit is Adj + Ctl,
+        innerPrepareOp : (Qubit[], Qubit[], Qubit[]) => Unit is Adj,
+        selectOp : (Qubit[], Qubit[], Qubit[], Qubit[], Qubit[]) => Unit is Adj + Ctl,
+        layout : SOSSAWalkLayout,
+        cacheName : String,
+        power : Int,
+    ) : ((Qubit, Qubit[]) => Unit is Adj) {
+        ControlledSOSSAWalkOnRegister(outerPrepareOp, freeRiderOp, innerPrepareOp, selectOp, layout, cacheName, power, _, _)
     }
 
+    /// Circuit entry point: allocates the control and the flat target register and applies
+    /// controlled-W^power once.
+    operation MakeControlledSOSSAWalkCircuit(
+        outerPrepareOp : (Qubit[]) => Unit is Adj + Ctl,
+        freeRiderOp : (Qubit[], Qubit[]) => Unit is Adj + Ctl,
+        innerPrepareOp : (Qubit[], Qubit[], Qubit[]) => Unit is Adj,
+        selectOp : (Qubit[], Qubit[], Qubit[], Qubit[], Qubit[]) => Unit is Adj + Ctl,
+        layout : SOSSAWalkLayout,
+        cacheName : String,
+        power : Int,
+    ) : Unit {
+        let bounds = SOSSAWalkRegisterBounds(layout);
+        use control = Qubit();
+        use allQubits = Qubit[bounds[4]];
+        if layout.numPhaseGradientQubits > 0 {
+            PreparePhaseGradientState(allQubits[bounds[3]...]);
+        }
+        ControlledSOSSAWalkOnRegister(outerPrepareOp, freeRiderOp, innerPrepareOp, selectOp, layout, cacheName, power, control, allQubits);
+        ResetAll([control] + allQubits);
+    }
 }

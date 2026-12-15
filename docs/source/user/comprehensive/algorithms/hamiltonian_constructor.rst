@@ -11,6 +11,17 @@ Overview
 The electronic Hamiltonian describes the energy of a system of electrons in the field of atomic nuclei.
 It consists of kinetic energy terms, electron-nucleus attraction terms, and electron-electron repulsion terms.
 The ``HamiltonianConstructor`` algorithm computes the matrix elements of this operator in a given orbital basis, which can be the full orbital space or an active subspace.
+It always computes the bare operator from the orbitals' basis set, so it cannot recover an :doc:`effective Hamiltonian <effective_hamiltonian_constructor>` from that Hamiltonian's orbitals.
+
+Conversion with :func:`~qdk_chemistry.plugins.pyscf.conversion.hamiltonian_to_scf` uses the
+:class:`~qdk_chemistry.data.Hamiltonian` object's stored one- and two-electron integrals and scalar core energy in its molecular-orbital basis,
+rather than recomputing integrals from its :class:`~qdk_chemistry.data.Orbitals`.
+Molecular and model orbitals with equal integrals therefore give equal PySCF references.
+PySCF stores one value per 8-fold permutation class of the two-electron integrals (per pair class for the alpha-beta block),
+so integrals without that symmetry, such as downfolded ones, are rejected.
+Active-space effective Hamiltonians are not supported by this conversion.
+The PySCF reference has no AO basis, so PySCF methods that need one, such as density fitting, do not apply to it;
+for those, build the molecule from the orbitals' basis set with :func:`~qdk_chemistry.plugins.pyscf.conversion.basis_to_pyscf_mol`.
 
 Using the HamiltonianConstructor
 ---------------------------------
@@ -122,6 +133,40 @@ The native QDK/Chemistry implementation for Hamiltonian construction. Transforms
    * - ``eri_method``
      - string
      - Method for computing electron repulsion integrals ("direct" or "incore")
+   * - ``eri_use_atomics``
+     - bool
+     - Use atomic accumulation into one shared buffer instead of per-thread private buffers during the :term:`AO` to active :term:`MO` ERI transformation. Reduces peak memory usage for large systems but may be slower. Only affects ``eri_method="direct"``. Default: false
+   * - ``relativity``
+     - string
+     - Relativistic treatment ("", "sf-x2c", or "sf-x2c-contracted"). Default: "" (nonrelativistic)
+
+Relativistic treatment
+~~~~~~~~~~~~~~~~~~~~~~
+
+.. rubric:: Setting: ``relativity="sf-x2c"`` or ``relativity="sf-x2c-contracted"``
+
+The ``relativity`` setting selects the relativistic treatment of the Hamiltonian, with the empty string (``""``) retaining the nonrelativistic default.
+The ``"sf-x2c"`` and ``"sf-x2c-contracted"`` options apply spin-free exact-two-component (X2C) scalar-relativistic corrections using the exact-decoupling formulation :cite:`Kutzelnigg2005,Liu2009X2C`.
+The spin-free X2C treatment constructs the modified Dirac Hamiltonian from the :term:`AO` overlap, kinetic, nuclear-attraction, and spin-free :math:`\boldsymbol{p}V\boldsymbol{p}` integrals, selects its electronic states, and projects their energies back into the original AO metric.
+
+Both options use the one-electron (X2C-1e) approximation: only the one-electron Hamiltonian is modified, the two-electron integrals are unchanged, and spin-orbit coupling is not included.
+ECPs and Cartesian atomic orbitals are not supported.
+With ``relativity="sf-x2c"``, contracted basis functions are decontracted for the X2C transformation and the resulting one-electron Hamiltonian is then exactly recontracted.
+Use ``relativity="sf-x2c-contracted"`` to perform the X2C transformation directly in the supplied contracted basis.
+
+.. tab:: Python API
+
+    .. literalinclude:: ../../../_static/examples/python/hamiltonian_constructor.py
+         :language: python
+         :start-after: # start-cell-x2c
+         :end-before: # end-cell-x2c
+
+.. tab:: C++ API
+
+    .. literalinclude:: ../../../_static/examples/cpp/hamiltonian_constructor.cpp
+         :language: cpp
+         :start-after: // start-cell-x2c
+         :end-before: // end-cell-x2c
 
 QDK Cholesky
 ~~~~~~~~~~~~
@@ -153,6 +198,9 @@ Four-center integrals are lazily computed from the three-center integrals on dem
    * - ``store_ao_cholesky_vectors``
      - bool
      - Whether to store the AO three-center integrals in a ``CholeskyHamiltonianContainer`` in addition to the MO three-center integrals, which are always saved. Default: false
+   * - ``relativity``
+     - string
+     - Relativistic treatment (``""``, ``"sf-x2c"``, or ``"sf-x2c-contracted"``). Default: ``""`` (nonrelativistic)
 
 Related classes
 ---------------

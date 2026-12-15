@@ -6,10 +6,7 @@ PYTHON_VERSION=${2:-3.11}
 BUILD_TYPE=${3:-Release}
 BUILD_TESTING=${4:-ON}
 ENABLE_COVERAGE=${5:-OFF}
-HDF5_VERSION=${6:-1.13.0}
-BLIS_VERSION=${7:-2.0}
-LIBFLAME_VERSION=${8:-5.2.0}
-MAC_BUILD=${9:-OFF}
+MAC_BUILD=${6:-OFF}
 
 # Default to a non-release build unless explicitly overridden (to keep +local on dev builds).
 export QDK_CHEMISTRY_RELEASE_BUILD="${QDK_CHEMISTRY_RELEASE_BUILD:-0}"
@@ -18,10 +15,9 @@ export CFLAGS="-fPIC -Os"
 if [ "$MAC_BUILD" == "OFF" ]; then # Build/install Linux dependencies
     export DEBIAN_FRONTEND=noninteractive
 
-    # CFSClean3: redirect Ubuntu apt endpoints to the Azure-internal mirror.
+    # Redirect Ubuntu apt endpoints to the Azure-internal mirror.
     # Note: azure.archive.ubuntu.com only carries amd64/i386. Non-x86 architectures
-    # (e.g. arm64) live under ubuntu-ports and must go to azure.ports.ubuntu.com,
-    # otherwise apt gets a 404 for binary-<arch>/Packages and exits with code 100.
+    # (e.g. arm64) live under ubuntu-ports and must go to azure.ports.ubuntu.com
     _cfs_apt_redirect() {
         sed -i \
             -e 's|https\?://archive.ubuntu.com/ubuntu|http://azure.archive.ubuntu.com/ubuntu|g' \
@@ -67,11 +63,9 @@ if [ "$MAC_BUILD" == "OFF" ]; then # Build/install Linux dependencies
         ninja-build \
         nlohmann-json3-dev \
         patchelf \
-        pybind11-dev \
         python3 \
         python3-dev \
         python3-pip \
-        python3-pybind11 \
         python3-venv \
         tk-dev \
         unzip \
@@ -83,10 +77,10 @@ if [ "$MAC_BUILD" == "OFF" ]; then # Build/install Linux dependencies
     # We use BLIS/libflame as the BLAS/LAPACK vendors to prevent symbol collisions
     # with qiskit's shared OpenBLAS
     echo "Downloading and installing BLIS..."
-    bash .pipelines/install-scripts/install-blis.sh /usr/local ${MARCH} ${BLIS_VERSION} "${CFLAGS}"
+    bash .pipelines/install-scripts/install-blis.sh /usr/local "${MARCH}" "${CFLAGS}"
 
     echo "Downloading and installing libflame..."
-    bash .pipelines/install-scripts/install-libflame.sh /usr/local ${MARCH} ${LIBFLAME_VERSION} "${CFLAGS}"
+    bash .pipelines/install-scripts/install-libflame.sh /usr/local "${MARCH}" "${CFLAGS}"
 
 elif [ "$MAC_BUILD" == "ON" ]; then
     # --- Apple Silicon Rosetta self-heal -----------------------------------------
@@ -111,7 +105,6 @@ elif [ "$MAC_BUILD" == "ON" ]; then
         gcc \
         ncurses \
         ninja \
-        pybind11 \
         python \
         wget
     export CMAKE_PREFIX_PATH="/opt/homebrew"
@@ -120,7 +113,7 @@ elif [ "$MAC_BUILD" == "ON" ]; then
 fi
 
 echo "Installing HDF5..."
-bash .pipelines/install-scripts/install-hdf5.sh /usr/local ${BUILD_TYPE} ${PWD} "${CFLAGS}" ${MAC_BUILD} ${HDF5_VERSION}
+bash .pipelines/install-scripts/install-hdf5.sh /usr/local "${BUILD_TYPE}" "${PWD}" "${CFLAGS}" "${MAC_BUILD}"
 
 # Bootstrap Anaconda's `conda` and create the build env. See header of the
 # sourced script for full rationale (CFSClean / ms-ensureconda platform gaps /
@@ -135,7 +128,7 @@ python3 --version
 python3 -m pip install --upgrade pip
 
 # This is necessary for 1ES Geneva telemetry during the Linux builds.
-python3 -m pip install -r .pipelines/requirements.txt
+python3 -m pip install -r .pipelines/requirements.in
 
 # Snapshot the full env and feed it to a dry-run `pip install --report` so
 # Component Governance's PipReportDetector sees every package in buildenv.
@@ -168,15 +161,15 @@ if [ "$MAC_BUILD" == "OFF" ]; then
         export CMAKE_C_FLAGS="-march=${MARCH} -fPIC -Os -fvisibility=hidden"
         export CMAKE_CXX_FLAGS="-march=${MARCH} -fPIC -Os -fvisibility=hidden"
     fi
-    export CMAKE_BUILD_PARALLEL_LEVEL=$(nproc)
+    export CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-$(nproc)}"
     python3 -m build --wheel \
         -C build-dir="build/{wheel_tag}" \
-        -C cmake.define.QDK_UARCH=${MARCH} \
+        -C cmake.define.QDK_UARCH="${MARCH}" \
         -C cmake.define.BUILD_SHARED_LIBS=OFF \
         -C cmake.define.QDK_CHEMISTRY_ENABLE_MPI=OFF \
         -C cmake.define.QDK_ENABLE_OPENMP=OFF \
-        -C cmake.define.QDK_CHEMISTRY_ENABLE_COVERAGE=${ENABLE_COVERAGE} \
-        -C cmake.define.BUILD_TESTING=${BUILD_TESTING} \
+        -C cmake.define.QDK_CHEMISTRY_ENABLE_COVERAGE="${ENABLE_COVERAGE}" \
+        -C cmake.define.BUILD_TESTING="${BUILD_TESTING}" \
         -C cmake.define.CMAKE_C_FLAGS="${CMAKE_C_FLAGS}" \
         -C cmake.define.CMAKE_CXX_FLAGS="${CMAKE_CXX_FLAGS}"
 
@@ -186,19 +179,11 @@ if [ "$MAC_BUILD" == "OFF" ]; then
     # Repair wheel
     auditwheel repair dist/qdk_chemistry-*.whl -w repaired_wheelhouse/
 
-    # Fix RPATH
-    WHEEL_FILE=$(ls repaired_wheelhouse/qdk_chemistry-*.whl)
-    FULL_WHEEL_PATH="$PWD/$WHEEL_FILE"
-    TEMP_DIR=$(mktemp -d)
-    python3 -m zipfile -e "$WHEEL_FILE" "$TEMP_DIR"
-
-    find "$TEMP_DIR" -name '*.so*' -type f -not -path '*/qdk_chemistry.libs/*' | while read so_file; do
-        echo "Fixing RPATH for main package: $so_file"
-        patchelf --set-rpath '$ORIGIN/../../qdk_chemistry.libs' "$so_file" || true
-    done
-
-    # We need to do this in order to publish our C++ debug symbols internally.
+    # Keep auditwheel's RPATHs; only x86_64 needs postprocessing for debug symbols.
     if [ "$MARCH" == "x86-64-v3" ]; then
+        WHEEL_FILE=$(ls repaired_wheelhouse/qdk_chemistry-*.whl)
+        TEMP_DIR=$(mktemp -d)
+        python3 -m zipfile -e "$WHEEL_FILE" "$TEMP_DIR"
         export debugdir="debug_symbols"
         mkdir -p "${debugdir}"
         CORE_SO="$(find "$TEMP_DIR" -type f -name '_core*.so' | head -n 1)"
@@ -212,28 +197,23 @@ if [ "$MAC_BUILD" == "OFF" ]; then
         objcopy --add-gnu-debuglink="${debugdir}/${debugfile}" "$CORE_SO"
         echo "Extracted debug symbols to ${debugdir}/${debugfile}"
         ls "${debugdir}"
+
+        # Stripping changes binary hashes, so regenerate RECORD when repacking.
+        python3 -m wheel pack "$TEMP_DIR" --dest-dir repaired_wheelhouse
+        rm -rf "$TEMP_DIR"
     fi
-
-    find "$TEMP_DIR" -path '*/qdk_chemistry.libs/*' -name '*.so*' -type f | while read so_file; do
-        echo "Fixing RPATH for bundled library: $so_file"
-        patchelf --set-rpath '$ORIGIN' "$so_file" || true
-    done
-
-    rm "$WHEEL_FILE"
-    (cd "$TEMP_DIR" && python3 -m zipfile -c "$FULL_WHEEL_PATH" .)
-    rm -rf "$TEMP_DIR"
 
 elif [ "$MAC_BUILD" == "ON" ]; then
     export CMAKE_C_FLAGS="-fPIC -Os -fvisibility=hidden -target arm64-apple-darwin"
     export CMAKE_CXX_FLAGS="-fPIC -Os -fvisibility=hidden -target arm64-apple-darwin"
     python3 -m build --wheel \
         -C build-dir="build/{wheel_tag}" \
-        -C cmake.define.QDK_UARCH=native \
+        -C cmake.define.QDK_UARCH="${MARCH}" \
         -C cmake.define.BUILD_SHARED_LIBS=OFF \
         -C cmake.define.QDK_CHEMISTRY_ENABLE_MPI=OFF \
         -C cmake.define.QDK_ENABLE_OPENMP=OFF \
-        -C cmake.define.QDK_CHEMISTRY_ENABLE_COVERAGE=${ENABLE_COVERAGE} \
-        -C cmake.define.BUILD_TESTING=${BUILD_TESTING} \
+        -C cmake.define.QDK_CHEMISTRY_ENABLE_COVERAGE="${ENABLE_COVERAGE}" \
+        -C cmake.define.BUILD_TESTING="${BUILD_TESTING}" \
         -C cmake.define.CMAKE_C_FLAGS="${CMAKE_C_FLAGS}" \
         -C cmake.define.CMAKE_CXX_FLAGS="${CMAKE_CXX_FLAGS}" \
         -C cmake.define.CMAKE_PREFIX_PATH="/opt/homebrew"
