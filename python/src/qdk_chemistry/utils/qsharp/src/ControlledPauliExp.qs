@@ -172,9 +172,10 @@ namespace QDKChemistry.Utils.ControlledPauliExp {
             let last = IndexOf(offset -> offset == Length(params.pauliCoefficients) - params.numSuffixTerms, layerOffsets);
             let stepOffsets = layerOffsets[first..last];
             ControlledPauliLayers(params, layerOffsets[0..first], useHammingWeightPhasing, maxBatchSize, control, systems);
+            // Hamming-weight scratch can change placement costs on every iteration.
             ResourceEstimateLoop(
                 params.repetitions,
-                1,
+                useHammingWeightPhasing ? params.repetitions | 1,
                 _ => ControlledPauliLayers(params, stepOffsets, useHammingWeightPhasing, maxBatchSize, control, systems)
             );
             ControlledPauliLayers(params, layerOffsets[last...], useHammingWeightPhasing, maxBatchSize, control, systems);

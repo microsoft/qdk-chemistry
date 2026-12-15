@@ -115,6 +115,15 @@ class TestPauliSequenceMapperNonControlled:
         for key in ("readFromMemoryCount", "writeToMemoryCount"):
             assert actual[key] == expected[key] > 0
 
+    @pytest.mark.parametrize("use_swap", [False, True])
+    def test_phased_layer_memory_traffic(self, qsharp_test_context, qsharp_test_utils, use_swap):
+        """Repeated Hamming-weight scratch accesses match four explicitly expanded layers."""
+        operation = qsharp_test_utils.LoopTests.TestPhasedLayerTraffic
+        actual = qsharp_test_context.logical_counts(operation, use_swap, False)
+        expanded = qsharp_test_context.logical_counts(operation, use_swap, True)
+        for key in ("readFromMemoryCount", "writeToMemoryCount"):
+            assert actual[key] == expanded[key] > 0
+
     def test_loop_adjoint_reverses_indices(self, qsharp_test_utils):
         """Reversing X and a CNOT it controls changes the second output bit."""
         operation = qsharp_test_utils.LoopTests.TestLoopAdjointOrder

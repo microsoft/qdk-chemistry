@@ -12,8 +12,6 @@ namespace QDKChemistry.Utils.ControlledSwapPauliExp {
     import Std.Arrays.Mapped;
     import Std.Arrays.Subarray;
     import Std.Math.AbsD;
-    import Std.ResourceEstimation.IsResourceEstimating;
-    import Std.ResourceEstimation.RepeatEstimates;
 
     /// Applies the declared layers, phasing equal-angle terms as in `ControlledPauliLayers`.
     internal operation PauliLayers(
@@ -81,16 +79,9 @@ namespace QDKChemistry.Utils.ControlledSwapPauliExp {
                 let last = IndexOf(offset -> offset == Length(evolution.pauliCoefficients) - evolution.numSuffixTerms, layerOffsets);
                 let stepOffsets = layerOffsets[first..last];
                 PauliLayers(evolution, layerOffsets[0..first], useHammingWeightPhasing, maxBatchSize, vacuum);
-                if IsResourceEstimating() {
-                    within {
-                        RepeatEstimates(evolution.repetitions);
-                    } apply {
-                        PauliLayers(evolution, stepOffsets, useHammingWeightPhasing, maxBatchSize, vacuum);
-                    }
-                } else {
-                    for _ in 1..evolution.repetitions {
-                        PauliLayers(evolution, stepOffsets, useHammingWeightPhasing, maxBatchSize, vacuum);
-                    }
+                // Phasing allocates scratch each step, so placement costs can keep changing after warm-up.
+                for _ in 1..evolution.repetitions {
+                    PauliLayers(evolution, stepOffsets, useHammingWeightPhasing, maxBatchSize, vacuum);
                 }
                 PauliLayers(evolution, layerOffsets[last...], useHammingWeightPhasing, maxBatchSize, vacuum);
             }
