@@ -36,33 +36,34 @@ namespace QDKChemistry.Utils.Loop {
         iteration : (Int => Unit is Adj)
     ) : Unit is Adj {
         body (...) {
-            Fact(numIterations >= 0, "numIterations must be non-negative");
-            Fact(numWarmupIterations >= 0, "numWarmupIterations must be non-negative");
-            if IsResourceEstimating() {
-                let numExact = MinI(numIterations, numWarmupIterations);
-                for i in 0..numExact - 1 {
-                    iteration(i);
-                }
-                if numIterations - numExact == 1 {
-                    // RepeatEstimates(1) can serialize rotations on otherwise independent qubits.
-                    iteration(numExact);
-                } elif numIterations > numExact {
-                    within {
-                        RepeatEstimates(numIterations - numExact);
-                    } apply {
-                        iteration(numExact);
-                    }
-                }
-            } else {
-                for i in 0..numIterations - 1 {
-                    iteration(i);
-                }
-            }
+            RunIterations(numIterations, numWarmupIterations, iteration);
         }
         adjoint (...) {
-            ResourceEstimateLoopAdjoint(
+            RunIterations(
                 numIterations, numWarmupIterations, i => Adjoint iteration(numIterations - 1 - i)
             );
+        }
+    }
+
+    // Calling the adjointable loop recursively with a new closure makes QIR specialization expensive.
+    internal operation RunIterations(
+        numIterations : Int, numWarmupIterations : Int, iteration : (Int => Unit)
+    ) : Unit {
+        Fact(numIterations >= 0, "numIterations must be non-negative");
+        Fact(numWarmupIterations >= 0, "numWarmupIterations must be non-negative");
+        let numExact = IsResourceEstimating() ? MinI(numIterations, numWarmupIterations) | numIterations;
+        for i in 0..numExact - 1 {
+            iteration(i);
+        }
+        if numIterations - numExact == 1 {
+            // RepeatEstimates(1) can serialize rotations on otherwise independent qubits.
+            iteration(numExact);
+        } elif numIterations > numExact {
+            within {
+                RepeatEstimates(numIterations - numExact);
+            } apply {
+                iteration(numExact);
+            }
         }
     }
 }
