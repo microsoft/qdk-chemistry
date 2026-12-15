@@ -148,13 +148,12 @@ namespace QDKChemistry.Utils.UnaryPhaseEstimation {
                 blockEncodingUsesShared
                 ? (register) => applyBlockEncoding(register + sharedQubits)
                 | applyBlockEncoding;
-            ApplySignedPowerSchedule(
-                blockEncoding,
-                applyReflection,
-                numQueries,
-                Reversed(phaseQubits),
-                allTargets
-            );
+            // Batching slots at the first leaf hides the unary tree's intervening memory accesses.
+            if computeCapacity > 0 {
+                ApplySignedPowerScheduleDirect(blockEncoding, applyReflection, numQueries, Reversed(phaseQubits), allTargets);
+            } else {
+                ApplySignedPowerSchedule(blockEncoding, applyReflection, numQueries, Reversed(phaseQubits), allTargets);
+            }
         }
 
         Adjoint ApplyQFT(phaseQubits);
