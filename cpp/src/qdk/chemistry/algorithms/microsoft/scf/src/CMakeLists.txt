@@ -48,6 +48,7 @@ target_sources(chemistry PRIVATE
   util/libint2_util.cpp
   util/matrix_exp.cpp
   util/one_body.cpp
+  util/pseudo_canonical.cpp
   util/qr_pseudoinverse.cpp
   util/similarity_transform.cpp
 )

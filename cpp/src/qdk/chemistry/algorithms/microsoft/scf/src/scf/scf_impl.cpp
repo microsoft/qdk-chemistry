@@ -13,6 +13,7 @@
 #include <qdk/chemistry/utils/logger.hpp>
 
 #include "util/one_body.h"
+#include "util/pseudo_canonical.h"
 #ifdef QDK_CHEMISTRY_ENABLE_MPI
 #include <mpi.h>
 #endif
@@ -653,59 +654,6 @@ void SCFImpl::iterate_() {
         fmt::format("SCF failed to converge after {} steps",
                     cfg->scf_algorithm.max_iteration));
   }
-  const auto diagonalize_mo_block = [&](const RowMajorMatrix& F_mo,
-                                        Eigen::Map<RowMajorMatrix>& C_spin,
-                                        double* eval_row, int offset,
-                                        int block_size) {
-    if (block_size <= 0) {
-      return;
-    }
-    RowMajorMatrix subblock =
-        F_mo.block(offset, offset, block_size, block_size);
-    lapack::syev(lapack::Job::Vec, lapack::Uplo::Lower, block_size,
-                 subblock.data(), block_size, eval_row + offset);
-    subblock.transposeInPlace();
-    RowMajorMatrix rotated =
-        C_spin.block(0, offset, num_atomic_orbitals_, block_size) * subblock;
-    C_spin.block(0, offset, num_atomic_orbitals_, block_size) = rotated;
-  };
-
-  const auto pseudo_canonicalize_orbitals = [&]() {
-    if (ctx_.cfg->scf_orbital_type == SCFOrbitalType::RestrictedOpenShell) {
-      Eigen::Map<RowMajorMatrix> C_spin(C_.data(), num_atomic_orbitals_,
-                                        num_molecular_orbitals_);
-      const auto F_up =
-          F_.block(0, 0, num_atomic_orbitals_, num_atomic_orbitals_);
-      const auto F_dn = F_.block(num_atomic_orbitals_, 0, num_atomic_orbitals_,
-                                 num_atomic_orbitals_);
-      RowMajorMatrix F_avg = 0.5 * (F_up + F_dn);
-      RowMajorMatrix F_mo = C_spin.transpose() * F_avg * C_spin;
-      F_mo = 0.5 * (F_mo + F_mo.transpose().eval());
-      double* eval_row = eigenvalues_.data();
-      const int n_closed = nelec_[1];
-      const int n_open = nelec_[0] - nelec_[1];
-      const int n_virtual = num_molecular_orbitals_ - nelec_[0];
-      diagonalize_mo_block(F_mo, C_spin, eval_row, 0, n_closed);
-      diagonalize_mo_block(F_mo, C_spin, eval_row, n_closed, n_open);
-      diagonalize_mo_block(F_mo, C_spin, eval_row, nelec_[0], n_virtual);
-    } else {
-      for (int i = 0; i < num_orbital_spin_blocks_; ++i) {
-        Eigen::Map<RowMajorMatrix> C_spin(
-            C_.data() + i * num_atomic_orbitals_ * num_molecular_orbitals_,
-            num_atomic_orbitals_, num_molecular_orbitals_);
-        Eigen::Map<const RowMajorMatrix> F_spin(
-            F_.data() + i * num_atomic_orbitals_ * num_atomic_orbitals_,
-            num_atomic_orbitals_, num_atomic_orbitals_);
-        RowMajorMatrix F_mo = C_spin.transpose() * F_spin * C_spin;
-        F_mo = 0.5 * (F_mo + F_mo.transpose().eval());
-        double* eval_row = eigenvalues_.data() + i * num_molecular_orbitals_;
-        const int n_occ = nelec_[i];
-        const int n_virtual = num_molecular_orbitals_ - n_occ;
-        diagonalize_mo_block(F_mo, C_spin, eval_row, 0, n_occ);
-        diagonalize_mo_block(F_mo, C_spin, eval_row, n_occ, n_virtual);
-      }
-    }
-  };
 
   // Re-evaluate Fock and energy whenever the final iteration updated P_.
   int8_t density_changed = 0;
@@ -758,7 +706,44 @@ void SCFImpl::iterate_() {
             nelec_[0], nelec_[1]);
         uninitialized_orbitals = 1;
       } else {
-        pseudo_canonicalize_orbitals();
+        constexpr double non_aufbau_tol = 1e-10;
+        if (ctx_.cfg->scf_orbital_type == SCFOrbitalType::RestrictedOpenShell) {
+          pseudo_canonicalize_rohf_orbitals(F_, C_, num_atomic_orbitals_,
+                                            num_molecular_orbitals_, nelec_[0],
+                                            nelec_[1], eigenvalues_.data());
+          const int n_occ = nelec_[0];
+          const int n_virt = num_molecular_orbitals_ - n_occ;
+          if (n_occ > 0 && n_virt > 0) {
+            const double max_occ = eigenvalues_.row(0).head(n_occ).maxCoeff();
+            const double min_virt = eigenvalues_(0, n_occ);
+            if (max_occ > min_virt + non_aufbau_tol) {
+              QDK_LOGGER().warn(
+                  "SCF converged to a non-Aufbau ROHF solution: highest "
+                  "occupied orbital energy ({:.6f} Eh) exceeds lowest virtual "
+                  "orbital energy ({:.6f} Eh).",
+                  max_occ, min_virt);
+            }
+          }
+        } else {
+          for (int i = 0; i < num_orbital_spin_blocks_; ++i) {
+            pseudo_canonicalize_spin_block(
+                F_, C_, i, num_atomic_orbitals_, num_molecular_orbitals_,
+                nelec_[i], eigenvalues_.data() + i * num_molecular_orbitals_);
+            const int n_occ = nelec_[i];
+            const int n_virt = num_molecular_orbitals_ - n_occ;
+            if (n_occ > 0 && n_virt > 0 &&
+                eigenvalues_(i, n_occ - 1) >
+                    eigenvalues_(i, n_occ) + non_aufbau_tol) {
+              QDK_LOGGER().warn(
+                  "SCF converged to a non-Aufbau{} solution: highest occupied "
+                  "orbital energy ({:.6f} Eh) exceeds lowest virtual orbital "
+                  "energy ({:.6f} Eh).",
+                  (num_orbital_spin_blocks_ == 2 ? (i == 0 ? " alpha" : " beta")
+                                                 : ""),
+                  eigenvalues_(i, n_occ - 1), eigenvalues_(i, n_occ));
+            }
+          }
+        }
       }
     }
 #ifdef QDK_CHEMISTRY_ENABLE_MPI
