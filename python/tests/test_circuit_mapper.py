@@ -118,8 +118,10 @@ class TestPauliSequenceMapperNonControlled:
             assert actual[key] == expected[key] > 0
 
     @pytest.mark.parametrize("mapper", ["pauli_sequence", "cswap_pauli_sequence"])
-    @pytest.mark.parametrize("capacity", [-1, 2])
-    def test_phased_layer_memory_traffic(self, qsharp_test_context, qsharp_test_utils, mapper, capacity):
+    @pytest.mark.parametrize(("capacity", "outer_placement"), [(-1, False), (2, False), (-1, True)])
+    def test_phased_layer_memory_traffic(
+        self, qsharp_test_context, qsharp_test_utils, mapper, capacity, outer_placement
+    ):
         """Only placement needs every scratch access; otherwise estimate one representative layer."""
         hamiltonian = QubitOperator(
             ["IIZ", "IZI", "ZII"], np.ones(3), term_partition=LayeredPartition(strategy="test", groups=(((0, 1, 2),),))
@@ -129,7 +131,7 @@ class TestPauliSequenceMapperNonControlled:
             compute_capacity=capacity,
             unitary_builder=AlgorithmRef("hamiltonian_unitary_builder", "trotter", time=0.125, num_divisions=1),
             controlled_circuit_mapper=AlgorithmRef(
-                "controlled_circuit_mapper", mapper, use_hamming_weight_phasing=True
+                "controlled_circuit_mapper", mapper, use_hamming_weight_phasing=True, placement_enabled=outer_placement
             ),
         )
         terms = [ExponentiatedPauliTerm({i: "Z"}, 0.125) for i in range(3)]
@@ -140,10 +142,13 @@ class TestPauliSequenceMapperNonControlled:
                 UnitaryRepresentation(expanded)
             )
         operation = qsharp_test_utils.LoopTests.TestPhasedLayerTraffic
-        actual = qsharp_test_context.logical_counts(operation, compact._qsharp_op, capacity, 4 if capacity > 0 else 1)
-        expected = qsharp_test_context.logical_counts(operation, reference._qsharp_op, capacity, 4)
+        trace_capacity = 2 if outer_placement else capacity
+        actual = qsharp_test_context.logical_counts(
+            operation, compact._qsharp_op, trace_capacity, 4 if trace_capacity > 0 else 1
+        )
+        expected = qsharp_test_context.logical_counts(operation, reference._qsharp_op, trace_capacity, 4)
         assert actual["rotationCount"] == expected["rotationCount"] > 0
-        if capacity > 0:
+        if trace_capacity > 0:
             for key in ("readFromMemoryCount", "writeToMemoryCount"):
                 assert actual[key] == expected[key] > 0
 

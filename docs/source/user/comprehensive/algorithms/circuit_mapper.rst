@@ -141,6 +141,7 @@ without ``layer_offsets`` raises a :class:`ValueError`. Phasing is off by defaul
 Both controlled Pauli mappers estimate one representative phased step by default.
 With memory placement enabled, standard QPE requests every phased step explicitly because scratch qubit placement can change between steps.
 For a custom enclosing circuit that enables placement, set ``placement_enabled=True`` on the controlled mapper to request the same behavior.
+Standard QPE preserves this request even when its own ``compute_capacity`` is ``-1``.
 This flag does not allocate memory or change the standalone circuit's placement policy.
 
 .. rubric:: Settings
