@@ -2047,3 +2047,86 @@ TEST_F(ScfTest, PureGdmZeroVirtualPopulatesOrbitalsAndMatchesEnergy) {
       solver.evaluate_trial_density_energy_and_fock(P_from_C).first;
   EXPECT_NEAR(ctx.result.scf_total_energy, orbital_energy, 1e-9);
 }
+
+TEST_F(ScfTest, PureGdmWithVirtualOrbitalsConvergesAndMatchesEnergy) {
+  namespace qcs = qdk::chemistry::scf;
+  auto water = testing::create_water_structure();
+  auto oh = testing::create_oh_structure();
+
+  struct Case {
+    const char* label;
+    std::shared_ptr<Structure> structure;
+    int multiplicity;
+    qcs::SCFOrbitalType orbital_type;
+    qcs::DensityInitializationMethod init_method;
+    double reference_energy;
+  };
+
+  const std::vector<Case> cases = {
+      {"rhf_atom", water, 1, qcs::SCFOrbitalType::Restricted,
+       qcs::DensityInitializationMethod::Atom, -75.98979578716},
+      {"rhf_core", water, 1, qcs::SCFOrbitalType::Restricted,
+       qcs::DensityInitializationMethod::Core, -75.98979578716},
+      {"rohf_atom", oh, 2, qcs::SCFOrbitalType::RestrictedOpenShell,
+       qcs::DensityInitializationMethod::Atom, -75.390010389227},
+      {"uhf_atom", oh, 2, qcs::SCFOrbitalType::Unrestricted,
+       qcs::DensityInitializationMethod::Atom, -75.393846033459},
+  };
+
+  for (const auto& test_case : cases) {
+    SCOPED_TRACE(test_case.label);
+    auto molecule = qdk::chemistry::utils::microsoft::convert_to_molecule(
+        *test_case.structure, 0, test_case.multiplicity);
+
+    qcs::SCFConfig config{};
+    config.mpi = qcs::ParallelConfig{1, 0, 1, 0};
+    config.basis = "cc-pvdz";
+    config.scf_algorithm.method = qcs::SCFAlgorithmName::GDM;
+    config.scf_algorithm.max_iteration = 100;
+    config.scf_algorithm.og_threshold = 1e-7;
+    config.scf_algorithm.density_threshold = 1e-5;
+    config.density_init_method = test_case.init_method;
+    config.scf_orbital_type = test_case.orbital_type;
+    config.exc.xc_name = "hf";
+    config.eri.method = qcs::ERIMethod::Libint2Direct;
+    config.k_eri = config.eri;
+    config.grad_eri = config.eri;
+
+    qcs::SCFImpl solver(molecule, config);
+    const auto& ctx = solver.run();
+    ASSERT_TRUE(ctx.result.converged);
+    EXPECT_NEAR(ctx.result.scf_total_energy, test_case.reference_energy,
+                testing::scf_energy_tolerance);
+
+    const auto& C = solver.get_orbitals_matrix();
+    const auto& P = solver.get_density_matrix();
+    const auto& eps = solver.get_eigenvalues();
+    EXPECT_FALSE(C.isZero());
+    EXPECT_TRUE(eps.allFinite());
+
+    const int nao = solver.get_num_atomic_orbitals();
+    const auto nelec = solver.get_num_electrons();
+    qcs::RowMajorMatrix P_from_C(P.rows(), P.cols());
+    if (test_case.orbital_type == qcs::SCFOrbitalType::Restricted) {
+      const auto C_occ = C.leftCols(nelec[0]);
+      P_from_C = 2.0 * C_occ * C_occ.transpose();
+    } else if (test_case.orbital_type ==
+               qcs::SCFOrbitalType::RestrictedOpenShell) {
+      const auto C_a = C.leftCols(nelec[0]);
+      const auto C_b = C.leftCols(nelec[1]);
+      P_from_C.topRows(nao) = C_a * C_a.transpose();
+      P_from_C.bottomRows(nao) = C_b * C_b.transpose();
+    } else {
+      const auto C_a = C.topRows(nao).leftCols(nelec[0]);
+      const auto C_b = C.bottomRows(nao).leftCols(nelec[1]);
+      P_from_C.topRows(nao) = C_a * C_a.transpose();
+      P_from_C.bottomRows(nao) = C_b * C_b.transpose();
+    }
+    EXPECT_TRUE(P_from_C.isApprox(P, 1e-12));
+
+    const auto [orbital_energy, fock_from_C] =
+        solver.evaluate_trial_density_energy_and_fock(P_from_C);
+    EXPECT_NEAR(ctx.result.scf_total_energy, orbital_energy, 1e-9);
+    EXPECT_TRUE(fock_from_C.isApprox(solver.get_fock_matrix(), 1e-9));
+  }
+}
