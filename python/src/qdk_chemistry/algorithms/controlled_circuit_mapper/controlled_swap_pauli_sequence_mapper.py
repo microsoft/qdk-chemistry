@@ -235,8 +235,8 @@ class ControlledSwapPauliSequenceMapper(ControlledCircuitMapper):
             parameter=vars(controlled_evo_params),
         )
 
-        controlled_unitary_op = QSHARP_UTILS.ControlledSwapPauliExp.MakeRepControlledSwapPauliExpOp(
-            controlled_evo_params
+        controlled_unitary_op = QSHARP_UTILS.ControlledSwapPauliExp.MakeRepControlledSwapPauliExpOpWithPlacement(
+            controlled_evo_params, self._settings.get("placement_enabled")
         )
 
         return Circuit(
