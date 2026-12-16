@@ -184,7 +184,8 @@ TEST_F(MCTest, Water_DEF2SVP_CASCI) {
 TEST_F(MCTest, StretchedN2_CCPVDZ_CASCI) {
   auto n2 = testing::create_stretched_n2_structure();
   auto scf_solver = ScfSolverFactory::create();
-  scf_solver->settings().set("convergence_threshold", 1e-9);
+  scf_solver->settings().set("enable_gdm", false);
+  scf_solver->settings().set("convergence_threshold", 1e-10);
 
   // Run SCF
   auto [E_HF, wfn_HF] = scf_solver->run(n2, 0, 1, "cc-pvdz");

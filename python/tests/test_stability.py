@@ -756,6 +756,7 @@ class TestStabilityChecker:
         scf_solver = self._create_scf_solver(backend=backend)
         if backend == "qdk":
             scf_solver.settings().set("enable_gdm", False)
+            scf_solver.settings().set("convergence_threshold", 1e-9)
         _, wavefunction = scf_solver.run(structure, 1, 2, "def2-svp")
 
         # Test internal-only analysis (external not supported for UHF)
