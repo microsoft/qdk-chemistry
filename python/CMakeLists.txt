@@ -165,6 +165,7 @@ nanobind_add_module(_core
     src/nanobind/data/stability_result.cpp
     src/nanobind/data/nuclear_gradients.cpp
     src/nanobind/data/nuclear_hessian.cpp
+    src/nanobind/data/two_body_kernel.cpp
     src/nanobind/data/pauli_operator.cpp
     src/nanobind/data/majorana_mapping.cpp
     src/nanobind/data/serialization.cpp
@@ -185,6 +186,7 @@ nanobind_add_module(_core
     src/nanobind/algorithms/dynamical_correlation_calculator.cpp
     src/nanobind/algorithms/effective_hamiltonian.cpp
     src/nanobind/algorithms/hamiltonian_factorization.cpp
+    src/nanobind/algorithms/jk_builder.cpp
     src/nanobind/algorithms/double_factorization.cpp
     src/nanobind/algorithms/davidson_solver.cpp
     src/nanobind/algorithms/syev_solver.cpp
