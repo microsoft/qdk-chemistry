@@ -274,8 +274,7 @@ inline int64_t block_two_pass_gs_qr(int64_t N, int64_t K_old,
     }
   }
 
-  // QR orthonormalization for the new block after two-pass GS
-  // Two passes can improve numerical stability with better orthogonality.
+  // A second Cholesky QR pass reduces roundoff-induced loss of orthogonality.
   try {
     lobpcgxx::cholqr(N, P, W, LDW, 2);
 
@@ -304,7 +303,8 @@ inline int64_t block_two_pass_gs_qr(int64_t N, int64_t K_old,
       auto* col = W + p * LDW;
 
       if (K_old > 0) {
-        // Two-pass GS to improve numerical stability with better orthogonality.
+        // Reproject to remove basis components left by roundoff in the first
+        // pass.
         for (int rep = 0; rep < 2; ++rep) {
           blas::gemm(blas::Layout::ColMajor, blas::Op::ConjTrans,
                      blas::Op::NoTrans, K_old, 1, N, 1., V_old, LDV_old, col,
@@ -349,7 +349,9 @@ inline int64_t block_two_pass_gs_qr(int64_t N, int64_t K_old,
  *
  * @tparam Functor Type of the matrix-vector operation functor
  * @param[in] N      Size of the matrix
- * @param[in] max_m  Maximum dimension of the Davidson subspace
+ * @param[in] max_m  Maximum dimension of the Davidson subspace; must fit the
+ *                   retained Ritz block and a full correction block when
+ *                   expansion is needed
  * @param[in] block_size Number of vectors advanced per iteration
  * @param[in] n_roots Number of smallest eigenpairs requested
  * @param[in] op     Matrix-vector operation functor
@@ -358,6 +360,8 @@ inline int64_t block_two_pass_gs_qr(int64_t N, int64_t K_old,
  * @param[in,out] X  Input: initial guess block (N x block_size), Output:
  *                   converged Ritz vectors in the first n_roots columns
  * @param[in] min_abs_denominator Minimum absolute denominator in preconditioner
+ * @throws std::runtime_error If an unconverged Ritz block leaves insufficient
+ *                            subspace capacity for a correction block
  * @return Pair of (iteration count, n_roots lowest Ritz values)
  */
 template <typename Functor>
@@ -447,6 +451,11 @@ auto block_davidson(int64_t N, int64_t max_m, int64_t block_size,
     }
 
     if (m + block_size > max_m) {
+      if (block_size > max_m - eff_block_size) {
+        throw std::runtime_error(
+            "Block Davidson: max_m cannot accommodate the retained Ritz block "
+            "and a correction block");
+      }
       std::copy_n(X_ritz.data(), N * eff_block_size, V.data());
       m = block_two_pass_gs_qr(N, 0, nullptr, N, eff_block_size, V.data(), N,
                                1e-12);

@@ -2,6 +2,7 @@
 // Licensed under the MIT License. See LICENSE.txt in the project root for
 // license information.
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <macis/csr_hamiltonian.hpp>
@@ -262,6 +263,96 @@ TEST_F(MacisAsciTest, BlockDavidsonWaterCASMultipleRoots) {
              Eigen::MatrixXd::Identity(n_roots, n_roots))
                 .norm(),
             testing::wf_tolerance);
+}
+
+class BlockDavidsonTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    dense_ = Eigen::MatrixXd::Zero(H_.m(), H_.n());
+    sparsexx::convert_to_dense(H_, dense_.data(), H_.m());
+    reference_.compute(dense_, Eigen::EigenvaluesOnly);
+    ASSERT_EQ(reference_.info(), Eigen::Success);
+  }
+
+  sparsexx::csr_matrix<double, int32_t> H_{
+      5,
+      5,
+      {0, 1, 3, 5, 6, 7},
+      {0, 1, 2, 1, 2, 3, 4},
+      {-2.0, 1.0, 0.25, 0.25, 2.0, 3.0, 4.0}};
+  std::vector<double> diagonal_ = sparsexx::extract_diagonal_elements(H_);
+  Eigen::MatrixXd dense_;
+  Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> reference_;
+};
+
+TEST_F(BlockDavidsonTest, RejectsInsufficientExpansionCapacity) {
+  const std::pair<int64_t, int64_t> cases[] = {{3, 2}, {20, 3}};
+  for (auto [max_subspace, block_size] : cases) {
+    SCOPED_TRACE(::testing::Message()
+                 << "max_m=" << max_subspace << ", block_size=" << block_size);
+    Eigen::MatrixXd eigenvectors = Eigen::MatrixXd::Zero(H_.m(), block_size);
+    eigenvectors(0, 0) = 1.0;
+    eigenvectors(1, 1) = 1.0;
+    // Exclude e2 so the coupled e1 state requires subspace expansion.
+    if (block_size == 3) eigenvectors(3, 2) = 1.0;
+
+    EXPECT_THAT(
+        [&] {
+          macis::block_davidson(H_.m(), max_subspace, block_size, 2,
+                                macis::SparseMatrixOperator(H_),
+                                diagonal_.data(), 1e-8, eigenvectors.data());
+        },
+        ::testing::ThrowsMessage<std::runtime_error>(
+            ::testing::HasSubstr("max_m cannot accommodate")));
+  }
+}
+
+TEST_F(BlockDavidsonTest, MinimumSubspaceHandlesRankDeficientCorrections) {
+  constexpr int64_t block_size = 2;
+  constexpr int64_t n_roots = 2;
+  constexpr int64_t max_subspace = 2 * block_size;
+  Eigen::MatrixXd eigenvectors = Eigen::MatrixXd::Identity(H_.m(), block_size);
+
+  // The first guess is exact, so its zero residual makes corrections rank
+  // deficient.
+  auto [iterations, eigenvalues] =
+      macis::block_davidson(H_.m(), max_subspace, block_size, n_roots,
+                            macis::SparseMatrixOperator(H_), diagonal_.data(),
+                            1e-8, eigenvectors.data());
+
+  ASSERT_EQ(eigenvalues.size(), n_roots);
+  EXPECT_GT(iterations, 1);
+  for (int64_t root = 0; root < n_roots; ++root) {
+    SCOPED_TRACE(root);
+    EXPECT_NEAR(eigenvalues[root], reference_.eigenvalues()(root),
+                testing::ci_energy_tolerance);
+    EXPECT_LT((dense_ * eigenvectors.col(root) -
+               eigenvalues[root] * eigenvectors.col(root))
+                  .norm(),
+              testing::ci_energy_tolerance);
+  }
+  EXPECT_LT((eigenvectors.transpose() * eigenvectors -
+             Eigen::MatrixXd::Identity(n_roots, n_roots))
+                .norm(),
+            testing::wf_tolerance);
+}
+
+TEST_F(BlockDavidsonTest, FullSpaceInitialBlockNeedsNoExpansion) {
+  const int64_t dimension = H_.m();
+  Eigen::MatrixXd eigenvectors =
+      Eigen::MatrixXd::Identity(dimension, dimension);
+  auto [iterations, eigenvalues] =
+      macis::block_davidson(dimension, dimension, dimension, dimension,
+                            macis::SparseMatrixOperator(H_), diagonal_.data(),
+                            1e-8, eigenvectors.data());
+
+  ASSERT_EQ(eigenvalues.size(), dimension);
+  EXPECT_EQ(iterations, 1);
+  for (int64_t root = 0; root < dimension; ++root) {
+    SCOPED_TRACE(root);
+    EXPECT_NEAR(eigenvalues[root], reference_.eigenvalues()(root),
+                testing::ci_energy_tolerance);
+  }
 }
 
 TEST_F(MacisAsciTest, StandaloneMacisLoggersFlushAtTraceWhenTraceEnabled) {
