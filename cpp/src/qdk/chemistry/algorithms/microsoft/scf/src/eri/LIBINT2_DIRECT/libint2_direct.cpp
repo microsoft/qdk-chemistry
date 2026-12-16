@@ -32,29 +32,34 @@ const auto max_engine_precision = std::numeric_limits<double>::epsilon() / 1e10;
  * @brief Compute shell block norms of a matrix for screening purposes
  *
  * Computes the infinity norm (maximum absolute value) for each shell block
- * of matrix A. This is used for integral screening to determine which
- * shell quartets can be safely neglected based on density matrix magnitudes.
+ * of matrix A, summed across stacked spin density blocks so the resulting
+ * bound covers both individual spin densities and their sum.
  *
  * @param obs Libint2 orbital basis set
  * @param A Matrix data in row-major format
  * @param LDA Leading dimension of matrix A
+ * @param num_density_matrices Number of stacked spin density blocks (1 or 2)
  * @return Matrix of shell block norms for screening
  */
 RowMajorMatrix compute_shellblock_norm(const ::libint2::BasisSet& obs,
-                                       const double* A, size_t LDA) {
+                                       const double* A, size_t LDA,
+                                       size_t num_density_matrices) {
   QDK_LOG_TRACE_ENTERING();
 
   auto shell2bf = obs.shell2bf();
   const size_t nsh = obs.size();
-  RowMajorMatrix shnrms(nsh, nsh);
-  Eigen::Map<const RowMajorMatrix> A_map(A, obs.nbf(), LDA);
-  for (auto ish = 0; ish < nsh; ++ish)
-    for (auto jsh = 0; jsh < nsh; ++jsh) {
-      shnrms(ish, jsh) = A_map
-                             .block(shell2bf[ish], shell2bf[jsh],
-                                    obs[ish].size(), obs[jsh].size())
-                             .lpNorm<Eigen::Infinity>();
-    }
+  const size_t nbf = obs.nbf();
+  RowMajorMatrix shnrms = RowMajorMatrix::Zero(nsh, nsh);
+  for (size_t idm = 0; idm < num_density_matrices; ++idm) {
+    Eigen::Map<const RowMajorMatrix> A_map(A + idm * nbf * LDA, nbf, LDA);
+    for (size_t ish = 0; ish < nsh; ++ish)
+      for (size_t jsh = 0; jsh < nsh; ++jsh) {
+        shnrms(ish, jsh) += A_map
+                                .block(shell2bf[ish], shell2bf[jsh],
+                                       obs[ish].size(), obs[jsh].size())
+                                .lpNorm<Eigen::Infinity>();
+      }
+  }
   return shnrms;
 }
 
@@ -267,8 +272,9 @@ class ERI {
     const double exchange_scale = alpha + beta;
     const bool need_erf_exchange = K && is_rsx && std::abs(beta) > 1e-12;
 
-    // Compute shell block norm of P
-    const auto P_shnrm = compute_shellblock_norm(obs_, P, num_atomic_orbitals);
+    // Compute shell block norm of P across all spin blocks
+    const auto P_shnrm = compute_shellblock_norm(obs_, P, num_atomic_orbitals,
+                                                 num_density_matrices);
     const auto P_shmax = P_shnrm.maxCoeff();
 
     // Check for NaN/Inf values
@@ -690,7 +696,8 @@ class ERI {
       }
       P_J = P_total.data();
     }
-    const auto P_shnrm = compute_shellblock_norm(obs_, P, num_atomic_orbitals);
+    const auto P_shnrm = compute_shellblock_norm(obs_, P, num_atomic_orbitals,
+                                                 spin_density_factor_);
 
     const auto ln_max_engine_precision = std::log(max_engine_precision);
     struct OrderedShellPair {

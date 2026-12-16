@@ -5,33 +5,54 @@
 namespace QDKChemistry.Utils.CircuitComposition {
 
     import Std.Arrays.Subarray;
+    import Std.Diagnostics.Fact;
     import Std.ResourceEstimation.BeginEstimateCaching;
     import Std.ResourceEstimation.EndEstimateCaching;
-    import Std.ResourceEstimation.SingleVariant;
 
     /// Returns the controlled version of `op`, taking the control register as its first argument.
     function MakeControlledOp(op : Qubit[] => Unit is Adj + Ctl) : ((Qubit[], Qubit[]) => Unit is Adj + Ctl) {
         Controlled op
     }
 
-    /// Applies `op` to `target` `power` times.
-    operation ApplyRepeated<'T>(
-        cacheName : String,
-        op : 'T => Unit is Adj + Ctl,
-        power : Int,
-        target : 'T
-    ) : Unit is Adj + Ctl {
-        for _ in 1..power {
-            if BeginEstimateCaching(cacheName, SingleVariant()) {
+    internal operation RepeatCached<'T>(
+        cacheName : String, variant : Int, op : 'T => Unit, power : Int, target : 'T
+    ) : Unit {
+        Fact(power >= 0, "power must be non-negative");
+        if power > 0 {
+            op(target);
+        }
+        for _ in 2..power {
+            if BeginEstimateCaching(cacheName, variant) {
                 op(target);
                 EndEstimateCaching();
             }
         }
     }
 
+    /// Applies `op` to `target` `power` times. The first iteration is exact; matching cache names
+    /// may share subsequent logical estimates when the operation has the same steady-state cost.
+    /// The direct trace backend visits each iteration so placement can account for its qubit accesses.
+    operation ApplyRepeated<'T>(
+        cacheName : String,
+        op : 'T => Unit is Adj + Ctl,
+        power : Int,
+        target : 'T
+    ) : Unit is Adj + Ctl {
+        body (...) {
+            RepeatCached(cacheName, 0, op, power, target);
+        }
+        adjoint (...) {
+            RepeatCached(cacheName, 1, Adjoint op, power, target);
+        }
+        controlled (controls, ...) {
+            RepeatCached(cacheName, 2 + 2 * Length(controls), Controlled op, power, (controls, target));
+        }
+        controlled adjoint (controls, ...) {
+            RepeatCached(cacheName, 3 + 2 * Length(controls), Adjoint Controlled op, power, (controls, target));
+        }
+    }
+
     /// Returns an operation applying `op` `power` times.
-    /// Parameters:
-    /// - `cacheName`: A string used for caching the resource estimation
     function MakeRepeatedOp(
         cacheName : String,
         op : Qubit[] => Unit is Adj + Ctl,

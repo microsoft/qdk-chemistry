@@ -111,7 +111,7 @@ class UnitarySynthesisTest : public ::testing::Test {
     return result;
   }
 
-  // Checks B UCR_2 W_1 CNOT UCR_1 W_0 CNOT UCR_0 V against `target`.
+  // Checks B R_2 W_1 CNOT R_1 W_0 CNOT R_0 V against `target`.
   static void expect_dense_synthesis(const Eigen::MatrixXd& target,
                                      Eigen::Index chi,
                                      const Eigen::MatrixXd* input = nullptr) {
@@ -334,13 +334,28 @@ TEST_F(UnitarySynthesisTest, RejectsInvalidIsometries) {
   not_finite(3, 1) = std::numeric_limits<double>::quiet_NaN();
   Eigen::MatrixXd zero_column = Eigen::MatrixXd::Zero(8, 2);
   zero_column(0, 0) = 1.0;
+  // Groups with fewer rows than columns, after a group with completions.
+  Eigen::MatrixXd spread_and_zero = Eigen::MatrixXd::Zero(8, 2);
+  spread_and_zero.col(0).setConstant(1.0 / std::sqrt(8.0));
+  Eigen::MatrixXd spread_and_repeated = Eigen::MatrixXd::Zero(4, 4);
+  spread_and_repeated.col(0).head(3).setConstant(1.0 / std::sqrt(3.0));
+  spread_and_repeated.row(3).tail(3).setOnes();
   for (const auto& invalid :
-       {non_isometric, not_finite, zero_column, Eigen::MatrixXd(8, 0)}) {
+       {non_isometric, not_finite, zero_column, spread_and_zero,
+        spread_and_repeated, Eigen::MatrixXd(8, 0)}) {
     EXPECT_THROW(dense_isometry_synthesis(invalid, 4), std::invalid_argument);
     EXPECT_THROW(block_sparse_isometry_synthesis(invalid.sparseView()),
                  std::invalid_argument);
   }
   EXPECT_THROW(block_sparse_isometry_synthesis(
                    Eigen::MatrixXd::Identity(2, 3).sparseView()),
+               std::invalid_argument);
+  // One shared row must fail before a Gram matrix over all columns is formed.
+  const Eigen::Index wide = Eigen::Index{1} << 16;
+  std::vector<Eigen::Triplet<double>> one_row;
+  for (Eigen::Index c = 0; c < wide; ++c) one_row.emplace_back(0, c, 1.0);
+  Eigen::SparseMatrix<double> shared_row(wide, wide);
+  shared_row.setFromTriplets(one_row.begin(), one_row.end());
+  EXPECT_THROW(block_sparse_isometry_synthesis(shared_row),
                std::invalid_argument);
 }

@@ -42,6 +42,8 @@ def test_visualization_tools_use_static_apps_resources(monkeypatch):
     for resource in resources.values():
         assert resource.mime_type == APP_MIME_TYPE
         assert "ui/initialize" in resource.text
+        assert "appInfo:" in resource.text
+        assert "clientInfo:" not in resource.text
         assert "ui/notifications/tool-result" in resource.text
         assert "event.source" in resource.text
     widget_html = resources["ui://qdk-chem-mcp/circuit-viewer"].text

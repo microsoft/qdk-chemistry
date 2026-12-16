@@ -61,7 +61,7 @@ Exposed classes are:
 - :class:`TwoBodyPermutationGroup`: Permutation group of sparse two-body symmetry representatives (FourFold, EightFold).
 - :class:`UnitaryRepresentation`: Unitary representation.
 - :class:`UnitaryContainer`: Abstract base class for different unitary representations.
-- :class:`UnitaryMatrixContainer`: Container for a real or complex unitary matrix or isometry, stored dense or sparse.
+- :class:`UnitaryMatrixContainer`: Container for a real orthogonal matrix or isometry, stored dense or sparse.
 - :class:`Wavefunction`: Electronic wavefunction data and coefficients.
 - :class:`WavefunctionContainer`: Abstract base class for different wavefunction representations.
 - :class:`WavefunctionType`: Enumeration of wavefunction types (SelfDual, NotSelfDual).

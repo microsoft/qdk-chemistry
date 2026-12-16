@@ -19,21 +19,29 @@ void bind_unitary_synthesis(nb::module_& module) {
                         R"(
 Synthesize a dense real isometry with cosine-sine decompositions.
 
-Row ``q * chi + b`` of the isometry ``M`` is added-qubit state ``q`` and input
-state ``b``. The circuit is ``B`` for no added qubit, ``B UCR_0 V`` for one,
-and ``B UCR_2 W_1 CNOT UCR_1 W_0 CNOT UCR_0 V`` for two (Rupprecht and Wölk,
-arXiv:2605.28489). Each orthogonal factor is ``D L[m-1] ... L[0]``: entry
-``(j, k)`` of its angle matrix is the angle with which ``L[j]`` applies
-``[[cos, -sin], [sin, cos]]`` to the pair ``(k, k + 1)``, zero if idle, and
-``D`` is the diagonal of its sign vector.
+The circuit acts on an input register with ``N = num_input_states`` basis states
+and on 0, 1, or 2 ancillary qubits that start in ``|0>``. Row ``q * N + b`` of
+the isometry ``M`` is the basis state with the input register in ``|b>``, and
+column ``a`` is the output for the input ``|a>``. With no ancillary qubit and a
+square ``M``, this synthesizes a general orthogonal matrix.
+
+Following Rupprecht and Wölk (arXiv:2605.28489), the circuit is ``B`` for no
+ancillary qubit, ``B R_0 V`` for one, and ``B R_2 W_1 CNOT R_1 W_0 CNOT R_0 V``
+for two. ``V`` acts on the input register, each ``R_j`` rotates one ancillary
+qubit by Ry with an angle chosen by the input state, ``W_0`` and ``W_1`` act on
+the input register controlled by one ancillary qubit, and ``B`` is block
+diagonal over the ancillary-qubit states. Each orthogonal factor is
+``D L[m-1] ... L[0]``: entry ``(j, k)`` of its angle matrix is the angle with
+which ``L[j]`` applies ``[[cos, -sin], [sin, cos]]`` to the pair ``(k, k + 1)``,
+zero if idle, and ``D`` is the diagonal of its sign vector.
 
 Args:
-    isometry (numpy.ndarray): Matrix with 1, 2, or 4 times ``chi`` rows and at most ``chi`` orthonormal columns.
-    num_input_states (int): Dimension ``chi`` of the input register.
+    isometry (numpy.ndarray): Matrix with ``N``, ``2N``, or ``4N`` rows and between 1 and ``N`` orthonormal columns.
+    num_input_states (int): Number ``N >= 1`` of basis states of the input register.
     omit_right_factor (bool): Whether to leave ``V`` out, so that the circuit realizes ``isometry @ V.T``.
 
 Returns:
-    tuple: Ry angles of ``UCR_0``, ``UCR_1``, and ``UCR_2`` by row; Givens angles and signs of ``B``, ``W_0``, ``W_1``, and ``V`` padded to ``chi``, as present; and ``V``.
+    tuple: Ry angles of ``R_0``, ``R_1``, and ``R_2`` by row; Givens angles and signs of ``B``, ``W_0``, ``W_1``, and ``V`` padded to ``N``, as present; and ``V``.
 
 Raises:
     ValueError: If the shape is unsupported or the matrix is not a finite isometry.
