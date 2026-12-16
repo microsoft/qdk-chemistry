@@ -337,6 +337,35 @@ TEST_F(BlockDavidsonTest, MinimumSubspaceHandlesRankDeficientCorrections) {
             testing::wf_tolerance);
 }
 
+TEST_F(BlockDavidsonTest, RankDeficientInitialBlockUsesEffectiveCapacity) {
+  constexpr int64_t block_size = 4;
+  constexpr int64_t n_roots = 1;
+  constexpr int64_t max_subspace = 5;
+  Eigen::MatrixXd eigenvectors = Eigen::MatrixXd::Zero(H_.m(), block_size);
+  eigenvectors(0, 0) = 1.0;
+  eigenvectors(1, 0) = 1.0;
+  eigenvectors(2, 1) = 1.0;
+  eigenvectors(3, 1) = 1.0;
+  // Duplicate two independent guesses to give the four-column input rank two.
+  eigenvectors.col(2) = eigenvectors.col(0);
+  eigenvectors.col(3) = eigenvectors.col(1);
+
+  auto [iterations, eigenvalues] =
+      macis::block_davidson(H_.m(), max_subspace, block_size, n_roots,
+                            macis::SparseMatrixOperator(H_), diagonal_.data(),
+                            1e-8, eigenvectors.data());
+
+  ASSERT_EQ(eigenvalues.size(), n_roots);
+  EXPECT_GT(iterations, 1);
+  EXPECT_NEAR(eigenvalues[0], reference_.eigenvalues()(0),
+              testing::ci_energy_tolerance);
+  EXPECT_LT(
+      (dense_ * eigenvectors.col(0) - eigenvalues[0] * eigenvectors.col(0))
+          .norm(),
+      testing::ci_energy_tolerance);
+  EXPECT_NEAR(eigenvectors.col(0).norm(), 1.0, testing::wf_tolerance);
+}
+
 TEST_F(BlockDavidsonTest, FullSpaceInitialBlockNeedsNoExpansion) {
   const int64_t dimension = H_.m();
   Eigen::MatrixXd eigenvectors =

@@ -350,9 +350,9 @@ inline int64_t block_two_pass_gs_qr(int64_t N, int64_t K_old,
  * @tparam Functor Type of the matrix-vector operation functor
  * @param[in] N      Size of the matrix
  * @param[in] max_m  Maximum dimension of the Davidson subspace; must fit the
- *                   retained Ritz block and a full correction block when
+ *                   retained Ritz block and effective correction block when
  *                   expansion is needed
- * @param[in] block_size Number of vectors advanced per iteration
+ * @param[in] block_size Maximum number of vectors advanced per iteration
  * @param[in] n_roots Number of smallest eigenpairs requested
  * @param[in] op     Matrix-vector operation functor
  * @param[in] D      Diagonal elements for preconditioning
@@ -450,8 +450,8 @@ auto block_davidson(int64_t N, int64_t max_m, int64_t block_size,
       break;
     }
 
-    if (m + block_size > max_m) {
-      if (block_size > max_m - eff_block_size) {
+    if (m + eff_block_size > max_m) {
+      if (eff_block_size > max_m - eff_block_size) {
         throw std::runtime_error(
             "Block Davidson: max_m cannot accommodate the retained Ritz block "
             "and a correction block");
