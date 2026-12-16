@@ -189,7 +189,17 @@ def test_estimation_spin_models(notebook_name: str) -> None:
     reason="qdk.qre not available",
 )
 def test_sossa_qre():
-    """Test the sequential SOSSA notebook workflow executes without errors."""
+    """Run the SOSSA notebook and check the logical volume of its Fe2S2 circuit."""
     notebook_path = EXAMPLES_DIR / "sossa_qre.ipynb"
     assert notebook_path.exists(), f"Notebook not found: {notebook_path}"
-    _execute_notebook(notebook_path, skip_visualizations=True)
+    executed = _execute_notebook(notebook_path, skip_visualizations=True)
+    (volume,) = (
+        int(match.group(1).replace(",", ""))
+        for cell in executed.cells
+        if cell.cell_type == "code"
+        for output in cell.outputs
+        if output.output_type == "stream"
+        for match in re.finditer(r"^Logical volume: ([\d,]+)$", output.text, re.MULTILINE)
+    )
+    # Allow estimator variation, but catch a return to the two-batch circuit (27.19 billion).
+    assert 0 < volume <= 1.01 * 14_496_633_984

@@ -6,14 +6,13 @@ namespace QDKChemistry.Utils.ControlledSwapPauliExp {
 
     import QDKChemistry.Utils.ControlledPauliExp.SplitPhasedTerms;
     import QDKChemistry.Utils.HammingWeightPhasing.HammingWeightPhase;
+    import QDKChemistry.Utils.Loop.ResourceEstimateLoopAdjoint;
     import QDKChemistry.Utils.PauliExp.RepPauliExp;
     import QDKChemistry.Utils.PauliExp.RepPauliExpParams;
     import Std.Arrays.IndexOf;
     import Std.Arrays.Mapped;
     import Std.Arrays.Subarray;
     import Std.Math.AbsD;
-    import Std.ResourceEstimation.IsResourceEstimating;
-    import Std.ResourceEstimation.RepeatEstimates;
 
     /// Applies the declared layers, phasing equal-angle terms as in `ControlledPauliLayers`.
     internal operation PauliLayers(
@@ -68,6 +67,21 @@ namespace QDKChemistry.Utils.ControlledSwapPauliExp {
         control : Qubit,
         systems : Qubit[]
     ) : Unit is Adj {
+        RepControlledSwapPauliExpImpl(
+            evolution, layerOffsets, useHammingWeightPhasing, maxBatchSize, vacuumPhase, false, control, systems
+        );
+    }
+
+    internal operation RepControlledSwapPauliExpImpl(
+        evolution : RepPauliExpParams,
+        layerOffsets : Int[],
+        useHammingWeightPhasing : Bool,
+        maxBatchSize : Int,
+        vacuumPhase : Double,
+        placementEnabled : Bool,
+        control : Qubit,
+        systems : Qubit[]
+    ) : Unit is Adj {
         use vacuum = Qubit[Length(systems)];
         within {
             for i in 0..Length(systems) - 1 {
@@ -81,17 +95,11 @@ namespace QDKChemistry.Utils.ControlledSwapPauliExp {
                 let last = IndexOf(offset -> offset == Length(evolution.pauliCoefficients) - evolution.numSuffixTerms, layerOffsets);
                 let stepOffsets = layerOffsets[first..last];
                 PauliLayers(evolution, layerOffsets[0..first], useHammingWeightPhasing, maxBatchSize, vacuum);
-                if IsResourceEstimating() {
-                    within {
-                        RepeatEstimates(evolution.repetitions);
-                    } apply {
-                        PauliLayers(evolution, stepOffsets, useHammingWeightPhasing, maxBatchSize, vacuum);
-                    }
-                } else {
-                    for _ in 1..evolution.repetitions {
-                        PauliLayers(evolution, stepOffsets, useHammingWeightPhasing, maxBatchSize, vacuum);
-                    }
-                }
+                ResourceEstimateLoopAdjoint(
+                    evolution.repetitions,
+                    placementEnabled ? evolution.repetitions | 0,
+                    _ => PauliLayers(evolution, stepOffsets, useHammingWeightPhasing, maxBatchSize, vacuum)
+                );
                 PauliLayers(evolution, layerOffsets[last...], useHammingWeightPhasing, maxBatchSize, vacuum);
             }
         }
@@ -146,12 +154,20 @@ namespace QDKChemistry.Utils.ControlledSwapPauliExp {
 
     /// Returns an adjointable CSWAP-sandwich callable for supplied control and system qubits.
     function MakeRepControlledSwapPauliExpOp(params : RepControlledSwapPauliExpParams) : (Qubit, Qubit[]) => Unit is Adj {
-        RepControlledSwapPauliExp(
+        MakeRepControlledSwapPauliExpOpWithPlacement(params, false)
+    }
+
+    /// `placementEnabled` describes the enclosing circuit; this callable does not set a placement policy.
+    function MakeRepControlledSwapPauliExpOpWithPlacement(
+        params : RepControlledSwapPauliExpParams, placementEnabled : Bool
+    ) : (Qubit, Qubit[]) => Unit is Adj {
+        RepControlledSwapPauliExpImpl(
             params.evolution,
             params.layerOffsets,
             params.useHammingWeightPhasing,
             params.maxBatchSize,
             params.vacuumPhase,
+            placementEnabled,
             _,
             _
         )

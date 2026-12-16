@@ -4,6 +4,7 @@
 
 namespace QDKChemistry.Utils.ControlledPauliExp {
 
+    import QDKChemistry.Utils.Loop.ResourceEstimateLoop;
     import QDKChemistry.Utils.HammingWeightPhasing.HammingWeightPhase;
     import QDKChemistry.Utils.PauliExp.RepPauliExp;
     import QDKChemistry.Utils.PauliExp.RepPauliExpParams;
@@ -14,8 +15,6 @@ namespace QDKChemistry.Utils.ControlledPauliExp {
     import Std.Arrays.Subarray;
     import Std.Canon.MapPauliAxis;
     import Std.Math.Max;
-    import Std.ResourceEstimation.IsResourceEstimating;
-    import Std.ResourceEstimation.RepeatEstimates;
 
     /// Returns the summed coefficient of the identity terms in `first..last`.
     function LayerIdentityPhase(params : RepPauliExpParams, first : Int, last : Int) : Double {
@@ -166,6 +165,18 @@ namespace QDKChemistry.Utils.ControlledPauliExp {
         control : Qubit,
         systems : Qubit[]
     ) : Unit is Adj + Ctl {
+        RepControlledPauliExpImpl(params, layerOffsets, useHammingWeightPhasing, maxBatchSize, false, control, systems);
+    }
+
+    internal operation RepControlledPauliExpImpl(
+        params : RepPauliExpParams,
+        layerOffsets : Int[],
+        useHammingWeightPhasing : Bool,
+        maxBatchSize : Int,
+        placementEnabled : Bool,
+        control : Qubit,
+        systems : Qubit[]
+    ) : Unit is Adj + Ctl {
         if Length(layerOffsets) == 0 {
             Controlled RepPauliExp([control], (params, systems));
         } else {
@@ -173,17 +184,13 @@ namespace QDKChemistry.Utils.ControlledPauliExp {
             let last = IndexOf(offset -> offset == Length(params.pauliCoefficients) - params.numSuffixTerms, layerOffsets);
             let stepOffsets = layerOffsets[first..last];
             ControlledPauliLayers(params, layerOffsets[0..first], useHammingWeightPhasing, maxBatchSize, control, systems);
-            if IsResourceEstimating() {
-                within {
-                    RepeatEstimates(params.repetitions);
-                } apply {
-                    ControlledPauliLayers(params, stepOffsets, useHammingWeightPhasing, maxBatchSize, control, systems);
-                }
-            } else {
-                for _ in 1..params.repetitions {
-                    ControlledPauliLayers(params, stepOffsets, useHammingWeightPhasing, maxBatchSize, control, systems);
-                }
-            }
+            // Phased scratch costs can change on every step, but only placement needs the access order.
+            let warmup = useHammingWeightPhasing ? (placementEnabled ? params.repetitions | 0) | 1;
+            ResourceEstimateLoop(
+                params.repetitions,
+                warmup,
+                _ => ControlledPauliLayers(params, stepOffsets, useHammingWeightPhasing, maxBatchSize, control, systems)
+            );
             ControlledPauliLayers(params, layerOffsets[last...], useHammingWeightPhasing, maxBatchSize, control, systems);
         }
     }
@@ -217,6 +224,17 @@ namespace QDKChemistry.Utils.ControlledPauliExp {
         useHammingWeightPhasing : Bool,
         maxBatchSize : Int
     ) : ((Qubit, Qubit[]) => Unit is Adj + Ctl) {
-        RepControlledPauliExp(params, layerOffsets, useHammingWeightPhasing, maxBatchSize, _, _)
+        MakeRepControlledPauliExpOpWithPlacement(params, layerOffsets, useHammingWeightPhasing, maxBatchSize, false)
+    }
+
+    /// `placementEnabled` describes the enclosing circuit; this callable does not set a placement policy.
+    function MakeRepControlledPauliExpOpWithPlacement(
+        params : RepPauliExpParams,
+        layerOffsets : Int[],
+        useHammingWeightPhasing : Bool,
+        maxBatchSize : Int,
+        placementEnabled : Bool
+    ) : ((Qubit, Qubit[]) => Unit is Adj + Ctl) {
+        RepControlledPauliExpImpl(params, layerOffsets, useHammingWeightPhasing, maxBatchSize, placementEnabled, _, _)
     }
 }

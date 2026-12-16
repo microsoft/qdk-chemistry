@@ -207,7 +207,7 @@ def _build_html(
         "    }\n"
         "    const initialized = await request('ui/initialize', {\n"
         "      appCapabilities: {},\n"
-        "      clientInfo: {name: config.appName, version: '1.0.0'},\n"
+        "      appInfo: {name: config.appName, version: '1.0.0'},\n"
         "      protocolVersion: '2026-01-26',\n"
         "    });\n"
         "    window.parent.postMessage({jsonrpc:'2.0', method:'ui/notifications/initialized'}, '*');\n"
@@ -278,7 +278,7 @@ function render(data){
 }
 let requestId=1;
 window.addEventListener('message',event=>{if(event.source!==window.parent)return;const message=event.data;if(message?.jsonrpc!=='2.0')return;if(message.id!=null&&String(message.id)===String(requestId)){if(message.error){svg.replaceChildren();add('text',{x:350,y:225,'text-anchor':'middle'},`Initialize failed: ${message.error.message||'unknown error'}`);return;}window.parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/initialized'},'*');}else if(message.method==='ui/notifications/tool-result'){const result=message.params||{};let data=result.structuredContent;if(!data){const text=result.content?.find(item=>item.type==='text')?.text;if(text)try{data=JSON.parse(text);}catch{}}if(data)render(data);}});
-window.parent.postMessage({jsonrpc:'2.0',id:requestId,method:'ui/initialize',params:{appCapabilities:{},clientInfo:{name:'qdk-scatter-plot',version:'1.0.0'},protocolVersion:'2026-01-26'}},'*');
+window.parent.postMessage({jsonrpc:'2.0',id:requestId,method:'ui/initialize',params:{appCapabilities:{},appInfo:{name:'qdk-scatter-plot',version:'1.0.0'},protocolVersion:'2026-01-26'}},'*');
 </script>
 </body>
 </html>"""
