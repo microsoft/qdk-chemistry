@@ -241,9 +241,9 @@ inline void gram_schmidt(int64_t N, int64_t K, const double* V_old, int64_t LDV,
  * @brief Orthonormalize a candidate block against an existing basis.
  *
  * Applies two passes of classical Gram-Schmidt against the existing basis,
- * then performs a QR-like orthonormalization (Cholesky QR) on the candidate
- * block. If the QR step fails due to rank deficiency, it falls back to a
- * robust column-wise reorthogonalization and drops near-dependent columns.
+ * drops candidates below the norm threshold, then performs Cholesky QR on
+ * the remaining block. If QR fails due to rank deficiency, it falls back to
+ * column-wise reorthogonalization and drops near-dependent columns.
  *
  * @param[in] N         Dimension of vectors
  * @param[in] K_old     Number of existing basis vectors in V_old
@@ -253,7 +253,7 @@ inline void gram_schmidt(int64_t N, int64_t K, const double* V_old, int64_t LDV,
  * @param[in,out] W     Candidate vectors (N x P); overwritten with accepted
  *                      orthonormal vectors packed from column 0
  * @param[in] LDW       Leading dimension of W
- * @param[in] min_norm  Minimum norm threshold for accepted vectors
+ * @param[in] min_norm  Minimum projected norm before normalization
  * @return Number of accepted vectors in W
  */
 inline int64_t block_two_pass_gs_qr(int64_t N, int64_t K_old,
@@ -274,46 +274,39 @@ inline int64_t block_two_pass_gs_qr(int64_t N, int64_t K_old,
     }
   }
 
-  // A second Cholesky QR pass reduces roundoff-induced loss of orthogonality.
-  try {
-    lobpcgxx::cholqr(N, P, W, LDW, 2);
-
-    int64_t keep = 0;
-    for (int64_t p = 0; p < P; ++p) {
-      auto* col = W + p * LDW;
-      auto nrm = blas::nrm2(N, col, 1);
-      if (nrm > min_norm) {
-        if (std::abs(nrm - 1.0) > 10. * min_norm) {
-          blas::scal(N, 1. / nrm, col, 1);
-        }
-        if (keep != p) {
-          std::copy_n(col, N, W + keep * LDW);
-        }
-        ++keep;
+  int64_t accepted = 0;
+  for (int64_t p = 0; p < P; ++p) {
+    const auto* col = W + p * LDW;
+    if (blas::nrm2(N, col, 1) > min_norm) {
+      if (accepted != p) {
+        std::copy_n(col, N, W + accepted * LDW);
       }
+      ++accepted;
     }
-    return keep;
-  } catch (...) {
+  }
+  P = accepted;
+  if (P == 0) return 0;
+
+  // Cholesky QR may modify W before failing; keep the unnormalized candidates.
+  std::vector<double> filtered(N * P);
+  for (int64_t p = 0; p < P; ++p) {
+    std::copy_n(W + p * LDW, N, filtered.data() + p * N);
+  }
+
+  try {
+    // A second QR pass reduces roundoff-induced loss of orthogonality.
+    lobpcgxx::cholqr(N, P, W, LDW, 2);
+    return P;
+  } catch (const std::runtime_error&) {
+    for (int64_t p = 0; p < P; ++p) {
+      std::copy_n(filtered.data() + p * N, N, W + p * LDW);
+    }
     // Fallback for nearly rank-deficient blocks.
     int64_t keep = 0;
-    std::vector<double> inner_old(std::max<int64_t>(K_old, 1));
     std::vector<double> inner_new(std::max<int64_t>(P, 1));
 
     for (int64_t p = 0; p < P; ++p) {
       auto* col = W + p * LDW;
-
-      if (K_old > 0) {
-        // Reproject to remove basis components left by roundoff in the first
-        // pass.
-        for (int rep = 0; rep < 2; ++rep) {
-          blas::gemm(blas::Layout::ColMajor, blas::Op::ConjTrans,
-                     blas::Op::NoTrans, K_old, 1, N, 1., V_old, LDV_old, col,
-                     LDW, 0., inner_old.data(), K_old);
-          blas::gemm(blas::Layout::ColMajor, blas::Op::NoTrans,
-                     blas::Op::NoTrans, N, 1, K_old, -1., V_old, LDV_old,
-                     inner_old.data(), K_old, 1., col, LDW);
-        }
-      }
 
       if (keep > 0) {
         for (int rep = 0; rep < 2; ++rep) {

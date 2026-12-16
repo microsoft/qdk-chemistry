@@ -285,6 +285,50 @@ class BlockDavidsonTest : public ::testing::Test {
   Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> reference_;
 };
 
+TEST(BlockDavidsonOrthogonalizationTest, FiltersTinyCandidatesBeforeQR) {
+  Eigen::MatrixXd candidates = Eigen::MatrixXd::Zero(3, 3);
+  candidates.diagonal() << 1.0, 1e-14, 2.0;
+
+  const auto keep =
+      macis::block_two_pass_gs_qr(3, 0, nullptr, 3, 3, candidates.data(), 3);
+
+  ASSERT_EQ(keep, 2);
+  const auto accepted = candidates.leftCols(keep);
+  const Eigen::MatrixXd expected = Eigen::Vector3d(1.0, 0.0, 1.0).asDiagonal();
+  EXPECT_LT((accepted * accepted.transpose() - expected).norm(),
+            testing::wf_tolerance);
+  EXPECT_LT(
+      (accepted.transpose() * accepted - Eigen::Matrix2d::Identity()).norm(),
+      testing::wf_tolerance);
+}
+
+TEST(BlockDavidsonOrthogonalizationTest,
+     RejectsAllCandidatesAtOrBelowThreshold) {
+  constexpr double min_norm = 1e-6;
+  Eigen::Matrix2d candidates = Eigen::Matrix2d::Zero();
+  candidates.diagonal() << min_norm, 0.5 * min_norm;
+
+  EXPECT_EQ(macis::block_two_pass_gs_qr(2, 0, nullptr, 2, 2, candidates.data(),
+                                        2, min_norm),
+            0);
+}
+
+TEST(BlockDavidsonOrthogonalizationTest, FiltersTinyProjectedCandidates) {
+  const Eigen::Vector3d basis = Eigen::Vector3d::UnitX();
+  Eigen::MatrixXd candidates = Eigen::MatrixXd::Zero(3, 2);
+  candidates(0, 0) = 1.0;
+  candidates(1, 0) = 1e-14;
+  candidates(2, 1) = 1.0;
+
+  const auto keep = macis::block_two_pass_gs_qr(3, 1, basis.data(), 3, 2,
+                                                candidates.data(), 3);
+
+  ASSERT_EQ(keep, 1);
+  EXPECT_NEAR(candidates.col(0).norm(), 1.0, testing::wf_tolerance);
+  EXPECT_LT((candidates.col(0) - Eigen::Vector3d::UnitZ()).norm(),
+            testing::wf_tolerance);
+}
+
 TEST_F(BlockDavidsonTest, RejectsInsufficientExpansionCapacity) {
   const std::pair<int64_t, int64_t> cases[] = {{3, 2}, {20, 3}};
   for (auto [max_subspace, block_size] : cases) {
