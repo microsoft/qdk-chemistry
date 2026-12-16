@@ -2287,3 +2287,25 @@ TEST_F(ScfTest, DampedDiisGdmReconstructsUndampedDensityAtHandoff) {
     EXPECT_TRUE(fock_from_C.isApprox(solver.get_fock_matrix(), 1e-9));
   }
 }
+
+TEST_F(ScfTest, UserProvidedWithoutDensityThrows) {
+  namespace qcs = qdk::chemistry::scf;
+  auto he =
+      std::make_shared<Structure>(std::vector<Eigen::Vector3d>{{0.0, 0.0, 0.0}},
+                                  std::vector<std::string>{"He"});
+  auto molecule =
+      qdk::chemistry::utils::microsoft::convert_to_molecule(*he, 0, 1);
+
+  qcs::SCFConfig config{};
+  config.mpi = qcs::ParallelConfig{1, 0, 1, 0};
+  config.basis = "sto-3g";
+  config.density_init_method = qcs::DensityInitializationMethod::UserProvided;
+  config.scf_orbital_type = qcs::SCFOrbitalType::Restricted;
+  config.exc.xc_name = "hf";
+  config.eri.method = qcs::ERIMethod::Incore;
+  config.k_eri = config.eri;
+  config.grad_eri = config.eri;
+
+  qcs::SCFImpl solver(molecule, config);
+  EXPECT_THROW(solver.run(), std::runtime_error);
+}
