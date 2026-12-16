@@ -71,8 +71,10 @@ class DIIS_GDM : public SCFAlgorithm {
   std::unique_ptr<GDM> gdm_algorithm_;
 
   // Algorithm switching parameters
-  GDMConfig gdm_config_;  ///< GDM configuration parameters
-  bool use_gdm_ = false;  ///< Flag indicating if currently using GDM
+  GDMConfig gdm_config_;             ///< GDM configuration parameters
+  bool use_gdm_ = false;             ///< Flag indicating if currently using GDM
+  bool pending_gdm_switch_ = false;  ///< Deferred switch after undamping P_
+  double pending_gdm_delta_energy_ = 0.0;  ///< Triggering DIIS delta energy
 
   /**
    * @brief Determine if we should switch from DIIS to GDM

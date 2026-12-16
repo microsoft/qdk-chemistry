@@ -2047,3 +2047,100 @@ TEST_F(ScfTest, PureGdmZeroVirtualPopulatesOrbitalsAndMatchesEnergy) {
       solver.evaluate_trial_density_energy_and_fock(P_from_C).first;
   EXPECT_NEAR(ctx.result.scf_total_energy, orbital_energy, 1e-9);
 }
+
+TEST_F(ScfTest, DampedDiisGdmReconstructsUndampedDensityAtHandoff) {
+  namespace qcs = qdk::chemistry::scf;
+  using qdk::chemistry::utils::Logger;
+  using qdk::chemistry::utils::LogLevel;
+
+  auto water = testing::create_water_structure();
+  auto oh = testing::create_oh_structure();
+
+  struct Case {
+    const char* label;
+    std::shared_ptr<Structure> structure;
+    int multiplicity;
+    qcs::SCFOrbitalType orbital_type;
+    double reference_energy;
+  };
+
+  const std::vector<Case> cases = {
+      {"rhf", water, 1, qcs::SCFOrbitalType::Restricted, -75.98979578716},
+      {"rohf", oh, 2, qcs::SCFOrbitalType::RestrictedOpenShell,
+       -75.390010389227},
+      {"uhf", oh, 2, qcs::SCFOrbitalType::Unrestricted, -75.393846033459},
+  };
+
+  for (const auto& test_case : cases) {
+    SCOPED_TRACE(test_case.label);
+    std::ostringstream messages;
+    auto logger = Logger::get();
+    LoggerGuard guard{logger, logger->sinks(), Logger::get_global_level()};
+    logger->sinks().push_back(
+        std::make_shared<spdlog::sinks::ostream_sink_mt>(messages));
+    Logger::set_global_level(LogLevel::info);
+
+    auto molecule = qdk::chemistry::utils::microsoft::convert_to_molecule(
+        *test_case.structure, 0, test_case.multiplicity);
+
+    qcs::SCFConfig config{};
+    config.mpi = qcs::ParallelConfig{1, 0, 1, 0};
+    config.basis = "cc-pvdz";
+    config.scf_algorithm.method = qcs::SCFAlgorithmName::DIIS_GDM;
+    config.scf_algorithm.max_iteration = 100;
+    config.scf_algorithm.og_threshold = 1e-7;
+    config.scf_algorithm.density_threshold = 1e-5;
+    config.scf_algorithm.enable_damping = true;
+    config.scf_algorithm.damping_factor = 0.75;
+    config.scf_algorithm.damping_threshold = 0.0;
+    config.scf_algorithm.gdm_config.gdm_max_diis_iteration = 2;
+    config.scf_algorithm.gdm_config.energy_thresh_diis_switch = 1.0;
+    config.density_init_method = qcs::DensityInitializationMethod::Atom;
+    config.scf_orbital_type = test_case.orbital_type;
+    config.exc.xc_name = "hf";
+    config.eri.method = qcs::ERIMethod::Libint2Direct;
+    config.k_eri = config.eri;
+    config.grad_eri = config.eri;
+
+    qcs::SCFImpl solver(molecule, config);
+    const auto& ctx = solver.run();
+    ASSERT_TRUE(ctx.result.converged);
+    EXPECT_NEAR(ctx.result.scf_total_energy, test_case.reference_energy,
+                testing::scf_energy_tolerance);
+
+    const std::string log_text = messages.str();
+    const auto undamp_pos =
+        log_text.find("Reconstructing undamped density before switching");
+    const auto switch_pos = log_text.find("Switching from DIIS to GDM");
+    ASSERT_NE(undamp_pos, std::string::npos);
+    ASSERT_NE(switch_pos, std::string::npos);
+    EXPECT_LT(undamp_pos, switch_pos);
+
+    const auto& C = solver.get_orbitals_matrix();
+    const auto& P = solver.get_density_matrix();
+    const int nao = solver.get_num_atomic_orbitals();
+    const auto nelec = solver.get_num_electrons();
+    qcs::RowMajorMatrix P_from_C(P.rows(), P.cols());
+    if (test_case.orbital_type == qcs::SCFOrbitalType::Restricted) {
+      const auto C_occ = C.leftCols(nelec[0]);
+      P_from_C = 2.0 * C_occ * C_occ.transpose();
+    } else if (test_case.orbital_type ==
+               qcs::SCFOrbitalType::RestrictedOpenShell) {
+      const auto C_a = C.leftCols(nelec[0]);
+      const auto C_b = C.leftCols(nelec[1]);
+      P_from_C.topRows(nao) = C_a * C_a.transpose();
+      P_from_C.bottomRows(nao) = C_b * C_b.transpose();
+    } else {
+      const auto C_a = C.topRows(nao).leftCols(nelec[0]);
+      const auto C_b = C.bottomRows(nao).leftCols(nelec[1]);
+      P_from_C.topRows(nao) = C_a * C_a.transpose();
+      P_from_C.bottomRows(nao) = C_b * C_b.transpose();
+    }
+    EXPECT_TRUE(P_from_C.isApprox(P, 1e-12));
+
+    const auto [orbital_energy, fock_from_C] =
+        solver.evaluate_trial_density_energy_and_fock(P_from_C);
+    EXPECT_NEAR(ctx.result.scf_total_energy, orbital_energy, 1e-9);
+    EXPECT_TRUE(fock_from_C.isApprox(solver.get_fock_matrix(), 1e-9));
+  }
+}
