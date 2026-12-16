@@ -4,6 +4,9 @@
 
 #include <gtest/gtest.h>
 
+#include <macis/csr_hamiltonian.hpp>
+#include <macis/hamiltonian_generator/double_loop.hpp>
+#include <macis/solvers/davidson.hpp>
 #include <qdk/chemistry/algorithms/hamiltonian.hpp>
 #include <qdk/chemistry/algorithms/mc.hpp>
 #include <qdk/chemistry/algorithms/pmc.hpp>
@@ -13,6 +16,9 @@
 #include <qdk/chemistry/data/orbitals.hpp>
 #include <qdk/chemistry/data/structure.hpp>
 #include <qdk/chemistry/utils/logger.hpp>
+#include <random>
+#include <sparsexx/matrix_types/dense_conversions.hpp>
+#include <sparsexx/util/submatrix.hpp>
 #include <string>
 
 #include "ut_common.hpp"
@@ -187,6 +193,75 @@ TEST_F(MacisAsciTest, BasicASCICalculation) {
   // ASCI with refinement converges to within ~1e-4 Eh of FCI;
   // tighter agreement requires the full C(6,3)^2 = 400 determinant space.
   EXPECT_NEAR(energy, -75.945290197648532, macis_params::energy_tol);
+}
+
+TEST_F(MacisAsciTest, BlockDavidsonWaterCASMultipleRoots) {
+  auto hamiltonian = hamiltonian_constructor_->run(orbitals_);
+  Eigen::MatrixXd one_body = std::get<0>(hamiltonian->get_one_body_integrals());
+  Eigen::VectorXd two_body = std::get<0>(hamiltonian->get_two_body_integrals());
+  const auto num_orbitals = one_body.rows();
+
+  using wfn_type = macis::wfn_t<64>;
+  macis::DoubleLoopHamiltonianGenerator<wfn_type> ham_gen(
+      macis::matrix_span<double>(one_body.data(), num_orbitals, num_orbitals),
+      macis::rank4_span<double>(two_body.data(), num_orbitals, num_orbitals,
+                                num_orbitals, num_orbitals));
+  // Water CAS(6,6), restricted to three alpha and three beta electrons.
+  auto dets = macis::generate_hilbert_space<wfn_type>(num_orbitals, 3, 3);
+  auto H = macis::make_csr_hamiltonian<int32_t>(dets.begin(), dets.end(),
+                                                ham_gen, 1e-14);
+  auto diagonal = sparsexx::extract_diagonal_elements(H);
+  const int64_t dimension = H.m();
+
+  Eigen::MatrixXd dense = Eigen::MatrixXd::Zero(dimension, dimension);
+  sparsexx::convert_to_dense(H, dense.data(), dimension);
+  Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> reference(
+      dense, Eigen::EigenvaluesOnly);
+  ASSERT_EQ(reference.info(), Eigen::Success);
+
+  constexpr int64_t block_size = 4;
+  constexpr int64_t n_roots = 4;
+  constexpr int64_t max_subspace = 40;
+  constexpr double residual_tolerance = 1e-8;
+  Eigen::MatrixXd eigenvectors(dimension, block_size);
+  std::mt19937 generator(42);
+  std::normal_distribution<double> distribution(0.0, 1.0);
+  for (Eigen::Index i = 0; i < eigenvectors.size(); ++i) {
+    eigenvectors.data()[i] = distribution(generator);
+  }
+
+  struct CountingOperator {
+    macis::SparseMatrixOperator<decltype(H)> op;
+    mutable size_t vectors_applied = 0;
+
+    void operator_action(size_t m, double alpha, const double* V, size_t LDV,
+                         double beta, double* AV, size_t LDAV) const {
+      vectors_applied += m;
+      op.operator_action(m, alpha, V, LDV, beta, AV, LDAV);
+    }
+  } op{macis::SparseMatrixOperator(H)};
+
+  auto [iterations, eigenvalues] = macis::block_davidson(
+      dimension, max_subspace, block_size, n_roots, op, diagonal.data(),
+      residual_tolerance, eigenvectors.data());
+
+  ASSERT_EQ(eigenvalues.size(), n_roots);
+  EXPECT_GT(iterations, 1);
+  // Applying more vectors than the subspace holds requires a restart.
+  EXPECT_GT(op.vectors_applied, max_subspace);
+  for (int64_t root = 0; root < n_roots; ++root) {
+    SCOPED_TRACE(root);
+    EXPECT_NEAR(eigenvalues[root], reference.eigenvalues()(root),
+                testing::ci_energy_tolerance);
+    EXPECT_LT((dense * eigenvectors.col(root) -
+               eigenvalues[root] * eigenvectors.col(root))
+                  .norm(),
+              residual_tolerance);
+  }
+  EXPECT_LT((eigenvectors.transpose() * eigenvectors -
+             Eigen::MatrixXd::Identity(n_roots, n_roots))
+                .norm(),
+            testing::wf_tolerance);
 }
 
 TEST_F(MacisAsciTest, StandaloneMacisLoggersFlushAtTraceWhenTraceEnabled) {

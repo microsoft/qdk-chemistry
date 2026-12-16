@@ -363,8 +363,7 @@ inline int64_t block_two_pass_gs_qr(int64_t N, int64_t K_old,
 template <typename Functor>
 auto block_davidson(int64_t N, int64_t max_m, int64_t block_size,
                     int64_t n_roots, const Functor& op, const double* D,
-                    double tol, double* X,
-                    double min_abs_denominator = 1e-12) {
+                    double tol, double* X, double min_abs_denominator = 1e-12) {
   if (!X) throw std::runtime_error("Block Davidson: No Guess Provided");
   if (N <= 0) throw std::runtime_error("Block Davidson: N must be positive");
   if (max_m <= 0)
@@ -382,8 +381,8 @@ auto block_davidson(int64_t N, int64_t max_m, int64_t block_size,
   max_m = std::min(max_m, N);
   block_size = std::min(block_size, max_m);
   if (n_roots > block_size)
-     throw std::runtime_error(
-         "Block Davidson: n_roots must not exceed the available block size");
+    throw std::runtime_error(
+        "Block Davidson: n_roots must not exceed the available block size");
 
   logger->info("[Block Davidson Eigensolver]:");
   logger->info("  {} = {:6}, {} = {:4}, {} = {:4}, {} = {:4}, {} = {:10.5e}",
@@ -450,7 +449,7 @@ auto block_davidson(int64_t N, int64_t max_m, int64_t block_size,
     if (m + block_size > max_m) {
       std::copy_n(X_ritz.data(), N * eff_block_size, V.data());
       m = block_two_pass_gs_qr(N, 0, nullptr, N, eff_block_size, V.data(), N,
-                              1e-12);
+                               1e-12);
       if (m < n_roots) {
         throw std::runtime_error(
             "Block Davidson: Restart block rank dropped below n_roots");
@@ -472,11 +471,11 @@ auto block_davidson(int64_t N, int64_t max_m, int64_t block_size,
     }
 
     int64_t p = block_two_pass_gs_qr(N, m, V.data(), N, eff_block_size,
-                                    W.data(), N, 1e-12);
+                                     W.data(), N, 1e-12);
     if (p <= 0) {
       std::copy_n(X_ritz.data(), N * eff_block_size, V.data());
       m = block_two_pass_gs_qr(N, 0, nullptr, N, eff_block_size, V.data(), N,
-                              1e-12);
+                               1e-12);
       if (m < n_roots) {
         throw std::runtime_error(
             "Block Davidson: Unable to generate independent correction block");
