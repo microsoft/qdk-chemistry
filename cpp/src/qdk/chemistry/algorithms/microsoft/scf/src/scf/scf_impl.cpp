@@ -574,30 +574,6 @@ void SCFImpl::iterate_() {
   RowMajorMatrix P_last = RowMajorMatrix::Zero(
       num_density_matrices_ * num_atomic_orbitals_, num_atomic_orbitals_);
 
-  const auto rebuild_fock_and_energy = [&]() {
-#ifdef QDK_CHEMISTRY_ENABLE_MPI
-    TIMEIT(MPI_Bcast(P_.data(),
-                     num_density_matrices_ * num_atomic_orbitals_ *
-                         num_atomic_orbitals_,
-                     MPI_DOUBLE, 0, MPI_COMM_WORLD),
-           "MPI_Bcast(final_density)");
-#endif
-    if (cfg->mpi.world_rank == 0) {
-      QDK_LOGGER().info("Reset incremental Fock matrix");
-      reset_fock_();
-    }
-    auto [alpha, beta, omega] = get_hyb_coeff_();
-    eri_->build_JK(P_.data(), J_.data(), K_.data(), alpha, beta, omega);
-    update_fock_();
-    if (cfg->mpi.world_rank == 0) {
-      res.scf_total_energy = total_energy_();
-      if (std::isnan(res.scf_total_energy) ||
-          std::isinf(res.scf_total_energy)) {
-        throw std::runtime_error("NaN or INF Encountered in SCF Energy");
-      }
-    }
-  };
-
   for (auto step = 0; step < cfg->scf_algorithm.max_iteration; ++step) {
 #ifdef ENABLE_NVTX3
     nvtx3::scoped_range r{nvtx3::rgb{0, 0, 255}, "SCF::iterate_step"};
@@ -639,7 +615,27 @@ void SCFImpl::iterate_() {
       res.converged = passed_checks && step > 0;
       res.scf_iterations = step + 1;
 
-      if (!res.converged) {
+      bool reconstructed_damped_density = false;
+      if (res.converged && cfg->scf_algorithm.enable_damping &&
+          (ctx_.cfg->scf_algorithm.method == SCFAlgorithmName::DIIS ||
+           ctx_.cfg->scf_algorithm.method == SCFAlgorithmName::DIIS_GDM)) {
+        // Damping blends P_ without changing C_. Before accepting convergence,
+        // reconstruct P_ from C_ and re-evaluate it on the next iteration if it
+        // differed from the blended density (skipping ASAHF's fractional
+        // occupations).
+        RowMajorMatrix P_undamped(P_.rows(), P_.cols());
+        scf_algorithm_->update_density_matrix(
+            P_undamped, C_,
+            ctx_.cfg->scf_orbital_type == SCFOrbitalType::Unrestricted,
+            nelec_[0], nelec_[1]);
+        if ((P_undamped - P_).lpNorm<Eigen::Infinity>() > 1e-14) {
+          P_ = std::move(P_undamped);
+          res.converged = false;
+          reconstructed_damped_density = true;
+        }
+      }
+
+      if (!res.converged && !reconstructed_damped_density) {
         if (ctx_.cfg->scf_algorithm.method == SCFAlgorithmName::GDM &&
             C_.isZero()) {
           // Pure GDM with a density-only guess starts with C_ == 0; seed C_
@@ -681,31 +677,6 @@ void SCFImpl::iterate_() {
     throw std::runtime_error(
         fmt::format("SCF failed to converge after {} steps",
                     cfg->scf_algorithm.max_iteration));
-  }
-
-  // If density damping was active on the step preceding convergence, P_ may be
-  // blended while C_ holds the undamped orbitals. Reconstruct P_ from C_ and
-  // re-evaluate Fock and energy only if P_ actually changed (skipping ASAHF's
-  // fractional occupations).
-  if (cfg->scf_algorithm.enable_damping &&
-      (ctx_.cfg->scf_algorithm.method == SCFAlgorithmName::DIIS ||
-       ctx_.cfg->scf_algorithm.method == SCFAlgorithmName::DIIS_GDM)) {
-    int8_t density_changed = 0;
-    if (cfg->mpi.world_rank == 0) {
-      const RowMajorMatrix P_before = P_;
-      scf_algorithm_->update_density_matrix(
-          P_, C_, ctx_.cfg->scf_orbital_type == SCFOrbitalType::Unrestricted,
-          nelec_[0], nelec_[1]);
-      density_changed =
-          ((P_ - P_before).lpNorm<Eigen::Infinity>() > 1e-14) ? 1 : 0;
-    }
-#ifdef QDK_CHEMISTRY_ENABLE_MPI
-    TIMEIT(MPI_Bcast(&density_changed, 1, MPI_INT8_T, 0, MPI_COMM_WORLD),
-           "MPI_Bcast(density_changed)");
-#endif
-    if (density_changed) {
-      rebuild_fock_and_energy();
-    }
   }
 
   // Align orbitals and eigenvalues with the converged Fock matrix via

@@ -1862,6 +1862,12 @@ TEST_F(ScfTest, DampedDiisReturnedEnergyMatchesOrbitals) {
         solver.evaluate_trial_density_energy_and_fock(P_from_C);
     EXPECT_NEAR(ctx.result.scf_total_energy, orbital_energy, 1e-9);
     EXPECT_TRUE(fock_from_C.isApprox(solver.get_fock_matrix(), 1e-9));
+
+    const qcs::RowMajorMatrix commutator =
+        fock_from_C * P_from_C * S - S * P_from_C * fock_from_C;
+    const double og_error =
+        commutator.lpNorm<Eigen::Infinity>() / solver.get_num_atomic_orbitals();
+    EXPECT_LT(og_error, config.scf_algorithm.og_threshold);
   }
 }
 
