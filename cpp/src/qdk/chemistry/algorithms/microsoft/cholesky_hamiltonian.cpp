@@ -282,18 +282,6 @@ std::tuple<std::vector<double>, size_t> compute_cholesky_vectors(
                 return a.max_diag > b.max_diag;
               });
 
-    // Exact residual diagonals are nonnegative, so the most negative one shows
-    // the error the residual has accumulated (round-off, and integral error
-    // that makes the ERI matrix slightly indefinite). Pivots below that size
-    // would fit and amplify this error, so the threshold rises to it.
-    double D_min = 0.0;
-    for (const auto& diag : D_shell_pair) {
-      for (const double value : diag) {
-        D_min = std::min(D_min, value);
-      }
-    }
-    threshold = std::max(threshold, -D_min);
-
     D_max = sp_list[0].max_diag;
     if (D_max < threshold) {
       QDK_LOGGER().debug("{:>13} | {}", current_col, D_max);
@@ -436,7 +424,8 @@ std::tuple<std::vector<double>, size_t> compute_cholesky_vectors(
           const size_t local_index = local_i * be.n2 + local_j;
           const double D_val = D_shell_pair[be.sp_index][local_index];
 
-          if (D_val < pivot_threshold) continue;
+          // The threshold can rise during the batch (diagonal update below).
+          if (D_val < std::max(pivot_threshold, threshold)) continue;
 
           double Q_max = std::sqrt(1.0 / D_val);
           std::vector<double> L_col_vec(num_aos2);
@@ -459,7 +448,12 @@ std::tuple<std::vector<double>, size_t> compute_cholesky_vectors(
                        eri_col + col * num_aos2, 1);
           }
 
-          // Update diagonal elements (per-vector for threshold correctness)
+          // Update diagonal elements (per-vector for threshold correctness).
+          // Exact residual diagonals are nonnegative, so a negative one shows
+          // the error the residual has accumulated (round-off, and integral
+          // error that makes the ERI matrix slightly indefinite). Pivots below
+          // its size would fit and amplify this error, so the threshold rises
+          // to it at once, for the rest of this batch as well.
           std::vector<size_t> shell_pairs_to_remove;
           for (const auto sp_index : active_shell_pairs) {
             const auto [s1, s2] = sp_index_to_shells[sp_index];
@@ -472,8 +466,9 @@ std::tuple<std::vector<double>, size_t> compute_cholesky_vectors(
               for (size_t j = 0; j < n2; ++j) {
                 const size_t idx = i * n2 + j;
                 const size_t global_idx = bf1_st_i + (bf2_st + j);
-                D_shell_pair[sp_index][idx] -=
-                    L_col[global_idx] * L_col[global_idx];
+                double& diag = D_shell_pair[sp_index][idx];
+                diag -= L_col[global_idx] * L_col[global_idx];
+                threshold = std::max(threshold, -diag);
               }
             }
             if (max_pivot_diag(sp_index) < threshold) {

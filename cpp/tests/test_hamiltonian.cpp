@@ -3377,8 +3377,10 @@ TEST_F(CholeskyTest, O2_Unrestricted_Comparison) {
 }
 
 TEST_F(CholeskyTest, SingleBatchNeedsSpanFactor) {
-  // With one batch holding every shell pair, only cholesky_span_factor keeps
-  // the batch from taking round-off dominated pivots.
+  // With one batch holding every shell pair, cholesky_span_factor keeps the
+  // batch from taking round-off dominated pivots. Without it, the threshold's
+  // rise to the most negative residual diagonal after every vector still stops
+  // the decomposition near the round-off level.
   auto scf_factory = ScfSolverFactory::create("qdk");
   scf_factory->settings().set("method", "hf");
   auto [energy, wavefunction] =
@@ -3408,8 +3410,8 @@ TEST_F(CholeskyTest, SingleBatchNeedsSpanFactor) {
 
   // Default span factor: accurate (~4e-11).
   EXPECT_LT(max_eri_error(std::nullopt), 1e-9);
-  // Span restriction disabled: the unstable decomposition is off by ~1e-5.
-  EXPECT_GT(max_eri_error(0.0), 1e-7);
+  // Span restriction disabled: ~3e-9 (without the raise 4e-6 to 2e-4).
+  EXPECT_LT(max_eri_error(0.0), 1e-7);
 }
 
 // Restricted orbitals equal to the atomic orbitals, so that the MO integrals
