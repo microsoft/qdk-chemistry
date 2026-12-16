@@ -7,7 +7,6 @@ namespace QDKChemistry.Utils.CircuitComposition {
     import Std.Arrays.Subarray;
     import Std.ResourceEstimation.BeginEstimateCaching;
     import Std.ResourceEstimation.EndEstimateCaching;
-    import Std.ResourceEstimation.SingleVariant;
 
     /// Returns the controlled version of `op`, taking the control register as its first argument.
     function MakeControlledOp(op : Qubit[] => Unit is Adj + Ctl) : ((Qubit[], Qubit[]) => Unit is Adj + Ctl) {
@@ -22,10 +21,7 @@ namespace QDKChemistry.Utils.CircuitComposition {
         target : 'T
     ) : Unit is Adj + Ctl {
         for _ in 1..power {
-            if BeginEstimateCaching(cacheName, SingleVariant()) {
-                op(target);
-                EndEstimateCaching();
-            }
+            ApplyEstimateCached(cacheName, op, target);
         }
     }
 
@@ -38,6 +34,47 @@ namespace QDKChemistry.Utils.CircuitComposition {
         power : Int
     ) : (Qubit[] => Unit is Adj + Ctl) {
         ApplyRepeated(cacheName, op, power, _)
+    }
+
+    /// Applies `op`, letting the resource estimator trace each functor variant once per `cacheName`.
+    operation ApplyEstimateCached<'T>(
+        cacheName : String,
+        op : 'T => Unit is Adj + Ctl,
+        target : 'T
+    ) : Unit is Adj + Ctl {
+        // Explicit specializations: a generated adjoint would end the cache before applying `op`.
+        body ... {
+            if BeginEstimateCaching(cacheName, 0) {
+                op(target);
+                EndEstimateCaching();
+            }
+        }
+        adjoint ... {
+            if BeginEstimateCaching(cacheName, 1) {
+                Adjoint op(target);
+                EndEstimateCaching();
+            }
+        }
+        controlled (controls, ...) {
+            if BeginEstimateCaching(cacheName, 2 * Length(controls) + 2) {
+                Controlled op(controls, target);
+                EndEstimateCaching();
+            }
+        }
+        controlled adjoint (controls, ...) {
+            if BeginEstimateCaching(cacheName, 2 * Length(controls) + 3) {
+                Controlled Adjoint op(controls, target);
+                EndEstimateCaching();
+            }
+        }
+    }
+
+    /// Returns `op` with estimate caching. `cacheName` must identify `op` within a program.
+    function MakeEstimateCachedOp(
+        cacheName : String,
+        op : Qubit[] => Unit is Adj + Ctl
+    ) : (Qubit[] => Unit is Adj + Ctl) {
+        ApplyEstimateCached(cacheName, op, _)
     }
 
     /// Adapts a control-register operation to the single-control-qubit shape phase estimation takes.

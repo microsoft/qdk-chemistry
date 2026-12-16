@@ -913,6 +913,7 @@ def _register_python_algorithms():
     from qdk_chemistry.algorithms.circuit_mapper import (  # noqa: PLC0415
         PauliSequenceMapper,
         PSPMapper,
+        QSVTMapper,
         SOSSAMapper,
     )
     from qdk_chemistry.algorithms.controlled_circuit_mapper import (  # noqa: PLC0415
@@ -935,6 +936,7 @@ def _register_python_algorithms():
     from qdk_chemistry.algorithms.hamiltonian_unitary_builder.block_encoding.sossa import (  # noqa: PLC0415
         SOSSABuilder,
     )
+    from qdk_chemistry.algorithms.hamiltonian_unitary_builder.qsvt import QSVTBuilder  # noqa: PLC0415
     from qdk_chemistry.algorithms.hamiltonian_unitary_builder.time_evolution.hubbard_plaquette_trotter import (  # noqa: PLC0415
         HubbardPlaquetteTrotter,
     )
@@ -1007,8 +1009,10 @@ def _register_python_algorithms():
     register(lambda: QDrift())
     register(lambda: PartiallyRandomized())
     register(lambda: LCUBuilder())
+    register(lambda: QSVTBuilder())
     register(lambda: PauliSequenceMapper())
     register(lambda: PSPMapper())
+    register(lambda: QSVTMapper())
     register(lambda: ControlledPSPMapper())
     register(lambda: AliasSamplingStatePreparation())
     register(lambda: QROMStatePreparation())

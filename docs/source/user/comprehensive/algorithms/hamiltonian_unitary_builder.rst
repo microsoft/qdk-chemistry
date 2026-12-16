@@ -668,6 +668,95 @@ The latter retains the SELECT construction prior to version 2.4.0.
 
 Use ``dense_pure_state`` PREPARE for QIR export.
 
+.. _qsvt-builder:
+
+Quantum singular value transformation
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+.. rubric:: Factory name: ``"qsvt"``
+
+The :class:`~qdk_chemistry.algorithms.hamiltonian_unitary_builder.qsvt.QSVTBuilder` describes a
+unitary whose *success block* applies a real polynomial to a normalized Hermitian operator.
+It accepts a Pauli :class:`~qdk_chemistry.data.QubitOperator` and returns a
+:class:`~qdk_chemistry.data.UnitaryRepresentation`. Set ``phases`` to a nonempty sequence
+of native projector angles in radians, first applied first. Supply known angles directly,
+or use :func:`~qdk_chemistry.algorithms.hamiltonian_unitary_builder.qsvt.phase_synthesis.synthesize_qsvt_phases`
+with ascending, real, definite-parity Chebyshev coefficients for a polynomial bounded by one on
+:math:`[-1,1]`. Building the unitary does not repeat phase synthesis.
+
+``block_encoding_builder`` is an :class:`~qdk_chemistry.data.AlgorithmRef` to the
+:ref:`plain Pauli LCU builder <lcu-builder>` (default ``lcu``, ``quantum_walk=False``, ``power=1``).
+Walks, other encodings and non-unit powers are not interchangeable with this oracle.
+The :class:`~qdk_chemistry.data.unitary_representation.containers.qsvt.QSVTContainer`
+records :math:`\alpha=\sum_j |h_j|` over the retained Pauli terms as ``input_scale``.
+The polynomial acts on :math:`H_{\rm retained}/\alpha`, not on energies in Hartree directly.
+The full circuit is unitary; in general its success block is not, and there is no QPE energy decoder.
+
+This example centers a filter at :math:`E_\star` by explicitly encoding :math:`H-E_\star I`.
+Use the same energy convention for the center and the input operator, including any constant offset.
+In the two-determinant subspace of the hydrogen molecule above, :math:`p(x)=1-x^2` passes
+the central eigenstate with amplitude one. Its amplitude remains at least one half for
+:math:`|E-E_\star|\leq\alpha/\sqrt{2}`. Dense diagonalization here is a small-system reference,
+not an input to QSVT when the desired energy window is known.
+
+.. tab:: Python API
+
+  .. literalinclude:: ../../../_static/examples/python/hamiltonian_unitary_builder.py
+    :language: python
+    :start-after: # start-cell-qsvt-window
+    :end-before: # end-cell-qsvt-window
+
+.. _qsvt-circuit-mapper:
+
+.. rubric:: Circuit mapper
+
+Map the representation with ``create("circuit_mapper", "qsvt")``.
+The :class:`~qdk_chemistry.algorithms.circuit_mapper.QSVTMapper` delegates the bare oracle to
+``block_encoding_mapper``. Its default is ``prepare_select_prepare`` with dense PREPARE and
+unary-iteration Pauli SELECT. For example, the following configuration uses QROM for PREPARE;
+its table loader is owned by that oracle, not by QSVT:
+
+.. code-block:: python
+
+   from qdk_chemistry.algorithms import create
+   from qdk_chemistry.data import AlgorithmRef
+
+   mapper = create("circuit_mapper", "qsvt", block_encoding_mapper=AlgorithmRef(
+       "circuit_mapper", "prepare_select_prepare",
+       prepare=AlgorithmRef("state_prep", "qrom", rotation_bit_precision=8),
+   ))
+
+``alias_sampling`` and ``qrom`` support Q# simulation and estimation. At finite PREPARE precision
+the filter acts on the block actually encoded; the phase plan's residual does not cover this error.
+These PREPAREs inherit the inner mapper's QIR export limitation. Use the dense default for QIR or
+serialization of the compiled :class:`~qdk_chemistry.data.Circuit`. The mathematical representation
+can be serialized to JSON or HDF5 regardless of the PREPARE choice.
+
+For :math:`d+1` angles, the coherent operation uses one extraction flag and makes :math:`d`
+oracle queries, alternating forward and adjoint, beginning with forward. It does not measure the
+success registers. The standalone circuit runs once on the zero input and returns measurements
+of ``[system | block ancillas | flag]`` in register order. A shared phase gradient, if needed,
+is prepared and restored once and is excluded from readout. Accept an output only when every
+index in ``circuit.metadata.success_zero_qubits`` reads zero. Executor bitstrings place index zero
+on the right. For trial state :math:`|\psi\rangle` and implemented success block :math:`K`, the
+ideal probability is :math:`P=\|K|\psi\rangle\|^2`. Independent retries require :math:`1/P`
+attempts on average if :math:`P>0`; this multiplies gate use and serial runtime, not peak qubits.
+Account for trial-state preparation and readout on each attempt when estimating a workflow.
+
+By default, the QSVT mapper leaves oracle queries uncached so the estimator traces their rotations
+and scratch-qubit allocations in context. For faster standalone gate and measurement counts, set
+``cache_oracle_estimates=True`` on the mapper. This reuses the cost of each oracle direction; it
+does not reduce the number of queries the circuit executes. Use the default when you need rotation
+depth or peak logical qubits: replaying a cached query does not reproduce its scheduling or scratch
+allocations. The reusable Q# operation remains uncached in either mode.
+
+.. tab:: Python API -- success probability and conditional overlap
+
+   .. literalinclude:: ../../../_static/examples/python/hamiltonian_unitary_builder.py
+      :language: python
+      :start-after: # start-cell-qsvt-success
+      :end-before: # end-cell-qsvt-success
+
 .. _sossa-builder:
 
 Sum-of-squares spectral amplification

@@ -8,6 +8,7 @@
 from .base import CircuitMapperFactory
 from .pauli_sequence_mapper import PauliSequenceMapper, PauliSequenceMapperSettings
 from .psp_mapper import PSPMapper, PSPMapperSettings
+from .qsvt_mapper import QSVTMapper, QSVTMapperSettings
 from .sossa_mapper import SOSSAMapper, SOSSAMapperSettings
 
 __all__ = [
@@ -16,6 +17,8 @@ __all__ = [
     "PSPMapperSettings",
     "PauliSequenceMapper",
     "PauliSequenceMapperSettings",
+    "QSVTMapper",
+    "QSVTMapperSettings",
     "SOSSAMapper",
     "SOSSAMapperSettings",
 ]

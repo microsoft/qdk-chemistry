@@ -115,12 +115,19 @@ class LCUBuilder(HamiltonianUnitaryBuilder):
             UnitaryRepresentation: The unitary representation wrapping the built LCUContainer.
 
         """
+        lcu, scale = self._build_lcu_with_scale(qubit_hamiltonian)
+        if self._settings.get("quantum_walk"):
+            return UnitaryRepresentation(container=LCUWalkContainer(block_encoding=lcu, power=lcu.power, scale=scale))
+        return UnitaryRepresentation(container=lcu)
+
+    def _build_lcu_with_scale(self, qubit_hamiltonian: QubitOperator) -> tuple[LCUContainer, float]:
+        """Build the PREPARE/SELECT data and return the exact one-norm used to normalize it."""
+        self._settings.lock()
         if not isinstance(qubit_hamiltonian, QubitOperator):
             raise TypeError(
                 f"The {self.name()!r} builder takes a QubitOperator, got {type(qubit_hamiltonian).__name__}."
             )
         power: int = self._settings.get("power")
-        quantum_walk: bool = self._settings.get("quantum_walk")
 
         container_type = qubit_hamiltonian.get_container_type()
         if not isinstance(qubit_hamiltonian.get_container(), PauliDecompositionContainer):
@@ -139,22 +146,12 @@ class LCUBuilder(HamiltonianUnitaryBuilder):
         num_prepare_ancillas = int(np.ceil(np.log2(num_terms)))
 
         l1_norm = sum(abs(coefficient) for _, coefficient in real_terms)
+        if not np.isfinite(l1_norm):
+            raise ValueError("LCU block encoding requires a finite retained coefficient one-norm.")
         prepare_wfn = self._build_prepare(real_terms, l1_norm, num_prepare_ancillas, self._settings.get("tolerance"))
         select = self._build_select(real_terms, qubit_hamiltonian.num_qubits, num_prepare_ancillas)
 
-        lcu_container = LCUContainer(
-            power=power,
-            prepare=prepare_wfn,
-            select=select,
-        )
-
-        container = (
-            LCUWalkContainer(block_encoding=lcu_container, power=power, scale=l1_norm)
-            if quantum_walk
-            else lcu_container
-        )
-
-        return UnitaryRepresentation(container=container)
+        return LCUContainer(power=power, prepare=prepare_wfn, select=select), l1_norm
 
     @staticmethod
     def _build_prepare(
