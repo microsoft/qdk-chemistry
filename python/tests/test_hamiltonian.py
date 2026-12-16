@@ -1186,7 +1186,7 @@ class TestCholeskyHamiltonian:
 
     @pytest.mark.slow
     def test_zns_tight_tolerance_matches_exact_integrals(self):
-        """Verify that a tight Cholesky decomposition of ZnS matches the RHF energy from the exact integrals."""
+        """Verify that tight Cholesky decompositions of ZnS match the RHF energy from the exact integrals."""
         structure = Structure(["Zn", "S"], np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 2.046 * ANGSTROM_TO_BOHR]]))
         _, wavefunction = algorithms.create("scf_solver", "qdk", method="hf").run(structure, 0, 1, "def2-qzvpp")
         # Four doubly occupied and four virtual valence orbitals; the other occupied orbitals are inactive.
@@ -1209,10 +1209,13 @@ class TestCholeskyHamiltonian:
         exact_energy = rhf_energy(algorithms.create("hamiltonian_constructor", "qdk").run(orbitals))
         # The computed ERI matrix of ZnS is positive semidefinite only to about 1e-10, where residual diagonals turn
         # negative. The decomposition must stop at that level instead of fitting and amplifying the integral error.
-        cholesky_energy = rhf_energy(
-            algorithms.create("hamiltonian_constructor", "qdk_cholesky", cholesky_tolerance=1e-12).run(orbitals)
-        )
-        assert abs(cholesky_energy - exact_energy) < 1e-8
+        # The threshold's rise to the most negative residual diagonal stops it there; with span factor 0, nothing else
+        # limits the amplification.
+        for span_settings in ({}, {"cholesky_span_factor": 0.0}):
+            cholesky = algorithms.create(
+                "hamiltonian_constructor", "qdk_cholesky", cholesky_tolerance=1e-12, **span_settings
+            )
+            assert abs(rhf_energy(cholesky.run(orbitals)) - exact_energy) < 1e-8, span_settings
 
 
 class TestSparseHamiltonianContainer:
