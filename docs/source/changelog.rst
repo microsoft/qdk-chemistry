@@ -23,6 +23,7 @@ See :ref:`release-v2.4.0` for full details.
 
 Behavior changes and fixes:
 
+- MCP Apps visualization resources send the required ``appInfo`` field during initialization, fixing widget and scatter-plot startup in MCP Apps hosts
 - Python 3.10 is no longer supported; Python 3.11 or newer is required
 - Sparse Hamiltonian containers use serialization schema ``0.3.0``; migrate older files with ``python -m qdk_chemistry.migrate`` and explicitly expand symmetry representatives in newly constructed sparse maps
 - PySCF references use the Hamiltonian's stored one- and two-electron integrals and core energy; conversions requiring eight-fold symmetry reject more general downfolded integrals
