@@ -94,6 +94,10 @@ namespace QDKChemistry.Utils.UnaryPhaseEstimation {
     /// Lee et al. Even More Efficient Quantum Computations of Chemistry Through Tensor Hypercontraction.
     /// https://journals.aps.org/prxquantum/abstract/10.1103/PRXQuantum.2.030305
     ///
+    /// `phaseQubitPrep` must put the window amplitude of slot `t` on the register value `t` with
+    /// `phaseQubits[0]` as the most significant bit, as the schedule and the inverse QFT read it, and
+    /// leave values past `numQueries` empty.
+    ///
     /// `numAncillas` counts the block ancilla the walk reflects about. The `numSharedAncillas`
     /// shared qubits sit past them: `prepareSharedOp` initializes them once around the query
     /// schedule and whoever consumes them leaves them in that state. Set `statePrepUsesShared` or

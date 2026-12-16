@@ -131,14 +131,17 @@ state and representation.
 Truncation and normalization
 ----------------------------
 
-SRE does not truncate: every nonzero coefficient in the supplied wavefunction
-is used, regardless of magnitude. Optional truncation belongs to caller code.
-QDK's ``wavefunction.truncate(max_determinants=...)`` returns a new wavefunction
-containing the requested number of largest-magnitude coefficients, normalized
-to one, without modifying the source.
+The SRE algorithm uses every nonzero coefficient in the supplied wavefunction,
+regardless of magnitude. Optional (recommended) truncation can reduce the computational cost
+and should be performed before evaluating the SRE.
+QDK's ``wavefunction.truncate(max_determinants=...)`` method retains the
+requested number of largest-magnitude coefficients and renormalizes the
+resulting state. It returns a new wavefunction without modifying the original.
 
-To retain amplitudes satisfying :math:`|c_x| > \epsilon`, first count them in
-the original coefficients, then pass that count to QDK's truncation method.
+QDK's truncation method accepts a determinant count, not an amplitude cutoff.
+To apply a cutoff :math:`\epsilon`, count the coefficients in the original
+wavefunction satisfying :math:`|c_x| > \epsilon`, then use that number as
+``max_determinants``.
 The following continuation of the example uses the H2 state already calculated
 above. It rejects invalid cutoffs, nonfinite coefficients and empty selections
 before native truncation:
@@ -148,9 +151,7 @@ before native truncation:
    :start-after: # start-cell-truncation
    :end-before: # end-cell-truncation
 
-The reported entropy describes the supplied state, including any caller-side
-approximation. Keep the cutoff or discarded probability separately if needed;
-SRE cannot recover this context from a pre-truncated wavefunction.
+The reported entropy describes the supplied (potentially trunacted) state.
 
 The **supplied input** must have a finite, positive squared norm differing from
 one by at most ``normalization_tolerance`` (default :math:`10^{-12}`).
@@ -202,12 +203,7 @@ Return value and storage
 ------------------------
 
 The return value is a Python ``float``: the second-order entropy :math:`M_2`
-in bits. There is no dedicated result object or result-specific JSON/HDF5
-schema. QDK's existing job/cache and remote serialization paths support scalar
-floats.
-
-Store any preprocessing context, such as a cutoff or discarded probability,
-alongside the scalar in the caller's own workflow.
+in bits.
 
 Available implementations
 -------------------------
@@ -245,7 +241,7 @@ tractable number of retained configurations; illustrative timings are provided
 below. For dense states on small qubit registers, Pauli-based calculations may
 outperform the present replica-based implementation.
 
-.. list-table:: Historical illustrative timings for the serial replica implementation
+.. list-table:: Illustrative timings for the serial replica implementation
    :header-rows: 1
    :widths: 50 50
 
@@ -265,10 +261,8 @@ outperform the present replica-based implementation.
 These are illustrative replica-kernel timings (median of three calls per
 cutoff), obtained with the same 24-qubit :math:`\mathrm{N}_2` CAS(10,12)
 wavefunction evaluated at different amplitude cutoffs.
-They were measured before the amplitude-row lookup optimization and have not
-been remeasured for the revised kernel.
-Wavefunction loading and non-kernel work are excluded. These measurements do not
-establish the end-to-end cost of the caller-side truncation workflow.
+Wavefunction loading and the remaining work within the algorithm call
+are excluded. The latter adds a few seconds per call in this benchmark.
 
 
 The initial backend does not support complex coefficients, alternative

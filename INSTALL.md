@@ -42,6 +42,11 @@ simplest option when you need PySCF.
 > **NOTE:** Commands below are given for Linux/macOS (`bash`) and Windows (PowerShell). Where the
 > Linux/macOS commands use `python3`, use `python` on Windows.
 
+Standard (GIL-enabled) CPython 3.11 and newer share a `cp311-abi3` QDK Chemistry
+wheel per platform and architecture. Pip installs the matching `nanobind-backend`
+wheel for your interpreter. The backend and other dependencies must also support
+your Python version.
+
 ### Step 1: Create a virtual environment
 
 Use a virtual environment to avoid conflicts with other packages:
@@ -109,7 +114,7 @@ The examples and test suite live in the source repository. Clone it and check ou
 pip show qdk-chemistry          # check your installed version
 git clone https://github.com/microsoft/qdk-chemistry.git
 cd qdk-chemistry
-git checkout v2.2.0              # match the tag to your installed version
+git checkout v2.4.0              # match the tag to your installed version
 ```
 
 > **NOTE:** The `main` branch is the active development branch and may be incompatible with the released pip package. Check out the release tag matching the exact version reported by `pip show qdk-chemistry`.
@@ -132,7 +137,7 @@ If you chose the minimal `pip install qdk-chemistry` above, you can add specific
 | `openfermion-extras` | OpenFermion ecosystem packages | openfermion |
 | `networkx-extras` | NetworkX ecosystem packages | networkx |
 | `docs` | [Sphinx documentation build tools](docs/README.md) | sphinx, sphinx-rtd-theme, myst-parser, breathe, sphinx-autodoc-typehints, sphinx-inline-tabs, sphinxcontrib-napoleon, sphinxcontrib-bibtex, sphinx_copybutton |
-| `qre` | Quantum Resource Estimator support | qdk[qre,jupyter]>=1.31.0 |
+| `qre` | Quantum Resource Estimator support | qdk[qre,jupyter]>=1.34.0 |
 | `dev` | Development and testing tools | pytest, ruff, mypy, and related tooling |
 | `test` | Testing tools and optional runtime dependencies; does not include `docs` | qdk-chemistry[azure-quantum,coverage,discovery,jupyter,mcp,networkx-extras,openfermion-extras,plugins,qiskit-extras,qre], nbclient, nbformat, pennylane, rdkit, requests>=2.33.0 |
 | `all` | Union of all defined extras | azure-quantum, coverage, dev, discovery, docs, jupyter, mcp, networkx-extras, openfermion-extras, plugins, qiskit-extras, qre, test |
@@ -206,7 +211,7 @@ After the initial build, restart VS Code and reopen in the container to ensure t
 
 ### Step 4: Develop
 
-The dev container installs the Python package in editable mode, so changes to pure Python files are available immediately. After changing pybind11 sources, rebuild the Python package:
+The dev container installs the Python package in editable mode, so changes to pure Python files are available immediately. After changing nanobind sources, rebuild the Python package:
 
 ```bash
 python -m pip install --no-build-isolation --check-build-dependencies --no-deps \
@@ -253,7 +258,7 @@ QDK/Chemistry requires both a C and a C++ compiler supporting the ISO C++20 stan
 |-----------------|-----------------|----------|
 | GNU  | 13+ | Linux |
 | AppleClang | 17+ | macOS |
-| MSVC | Visual Studio 2022 Build Tools | Windows |
+| MSVC | Visual Studio 2026 Build Tools | Windows |
 | clang-cl | 17+ | Windows |
 
 **NOTE**: Before installing dependencies on Ubuntu/Debian, update package indices with:
@@ -269,7 +274,7 @@ sudo dnf makecache
 ```
 
 On Windows, dependencies come from two places: the compiler, CMake, and Ninja ship with the
-Visual Studio 2022 Build Tools, and the C++ libraries come from
+Visual Studio 2026 Build Tools, and the C++ libraries come from
 [vcpkg](https://learn.microsoft.com/vcpkg/). The Windows column below gives the vcpkg port name for
 each library; they are all declared in [`vcpkg.json`](vcpkg.json), so a single
 `vcpkg install --overlay-ports=vcpkg-overlay/ports` resolves the whole set.
@@ -296,11 +301,11 @@ sudo apt install python3 python3-pip python3-venv cmake ninja-build libeigen3-de
 
 #### Quick install (Windows)
 
-Install the Visual Studio 2022 Build Tools with the C++ workload, which also provides CMake and
+Install the Visual Studio 2026 Build Tools with the C++ workload, which also provides CMake and
 Ninja:
 
 ```powershell
-winget install --id Microsoft.VisualStudio.2022.BuildTools -e -s winget `
+winget install --id Microsoft.VisualStudio.BuildTools -e -s winget `
     --override "--quiet --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
 ```
 
@@ -330,7 +335,7 @@ These dependencies are automatically downloaded and built by the CMake build sys
 
 **NOTE**: The source code of MACIS is included in the `external` directory of QDK/Chemistry. `MACIS` carries its own set of dependencies which are automatically managed by the `MACIS` build system. While building `MACIS` and its dependencies can be time consuming, it is strongly encouraged to allow the QDK/Chemistry build system handle this dependency to ensure proper interaction of up- and down-stream components.
 
-**NOTE**: SeQuant is always built from source at its pinned revision, with BTAS as its numerical backend. BTAS uses the BLAS++/LAPACK++ libraries that `MACIS` brings in.
+**NOTE**: SeQuant is built from source at its pinned revision, with BTAS as its numerical backend. BTAS uses the BLAS++/LAPACK++ libraries that `MACIS` brings in. Builds with `QDK_ALLOW_DEPENDENCY_FETCH=OFF` use an installed SeQuant instead: install the standalone project [`cpp/cmake/sequant`](cpp/cmake/sequant/CMakeLists.txt), which applies the same pins and patches, into the prefix that holds BLAS++/LAPACK++.
 
 ### Note on LAPACK Usage
 
@@ -392,7 +397,7 @@ cd ..
 
 **Windows (PowerShell):**
 
-Run from a **Developer PowerShell for VS 2022** so that the compiler is on `PATH`, with the vcpkg
+Run from a Visual Studio 2026 **Developer PowerShell** so that the compiler is on `PATH`, with the vcpkg
 dependencies already installed. The [build scripts](#building-on-windows) do both for you.
 
 ```powershell
@@ -415,7 +420,7 @@ $env:CMAKE_BUILD_PARALLEL_LEVEL = 1
 python -m pip install ".[all]"
 ```
 
-> **For active developers:** The pip source build includes a full C++ compilation, which is slow. For faster iteration, [build and install the C++ library separately](#building-the-c-library) first, then [link the Python build to it](#linking-to-an-existing-c-installation). That way `pip install` only rebuilds the pybind11 bindings.
+> **For active developers:** The pip source build includes a full C++ compilation, which is slow. For faster iteration, [build and install the C++ library separately](#building-the-c-library) first, then [link the Python build to it](#linking-to-an-existing-c-installation). That way `pip install` only rebuilds the nanobind bindings.
 
 #### Building on Windows
 
@@ -560,7 +565,7 @@ cmake --build cpp/build
 
 **Windows (PowerShell):**
 
-From a Developer PowerShell for VS 2022, with the vcpkg dependencies already installed:
+From a Visual Studio 2026 Developer PowerShell, with the vcpkg dependencies already installed:
 
 ```powershell
 cd C:\full\path\to\qdk-chemistry
