@@ -976,15 +976,17 @@ void SCFImpl::init_density_matrix_() {
   }
 
   if (num_density_matrices_ == 2 &&
-      (method != DensityInitializationMethod::UserProvided &&
-       method != DensityInitializationMethod::File)) {
+      (method == DensityInitializationMethod::SOAD ||
+       method == DensityInitializationMethod::Atom)) {
     memcpy(P_.data() + num_atomic_orbitals_ * num_atomic_orbitals_, P_.data(),
            sizeof(double) * num_atomic_orbitals_ * num_atomic_orbitals_);
     P_ *= 0.5;
-    if (nelec_[0] == nelec_[1]) {  // spin(2S) = alpha - beta = 0
-      QDK_LOGGER().warn(
-          "Breaking symmetry not implemented for spin 0 molecule");
-    }
+  }
+  if (num_density_matrices_ == 2 &&
+      method != DensityInitializationMethod::UserProvided &&
+      method != DensityInitializationMethod::File &&
+      nelec_[0] == nelec_[1]) {  // spin(2S) = alpha - beta = 0
+    QDK_LOGGER().warn("Breaking symmetry not implemented for spin 0 molecule");
   }
 }
 
