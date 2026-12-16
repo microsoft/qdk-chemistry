@@ -9,12 +9,12 @@
 #include <algorithm>
 #include <blas.hh>
 #include <iostream>
-#include <lapack.hh>
 #include <limits>
 #include <qdk/chemistry/utils/logger.hpp>
 #include <vector>
 
 #include "../scf/scf_impl.h"
+#include "../util/pseudo_canonical.h"
 #include "../util/similarity_transform.h"
 #include "line_search.h"
 #include "qdk/chemistry/scf/core/scf.h"
@@ -880,47 +880,6 @@ void GDM::transform_history_(Eigen::Block<RowMajorMatrix>& history,
 }
 
 /**
- * @brief Diagonalize an MO sub-block and rotate the corresponding orbital block
- *
- * This helper computes eigenpairs of a symmetric MO-space sub-block using
- * LAPACK `syev`, stores the resulting eigenvalues into a target slice, and
- * applies the eigenvector rotation to the corresponding orbital columns:
- * C_block <- C_block * U.
- *
- * @param[in,out] input_block_output_eigenvectors On input: symmetric block to
- * diagonalize. On output: eigenvectors used for rotation.
- * @param[in] block_size Dimension of the square sub-block to diagonalize.
- * @param[in,out] eigenvalues Vector receiving eigenvalues for this block.
- * @param[in] eigenvalue_start_index Start index in `eigenvalues` where this
- * block's eigenvalues are written.
- * @param[in,out] transformed_orbitals Orbital coefficient sub-block rotated in
- * place.
- * @param[in] num_atomic_orbitals Row count used for GEMM in the orbital
- * rotation.
- * @param[in] num_molecular_orbitals Leading dimension of the parent orbital
- * coefficient matrix.
- */
-static void calculate_pseudo_canonical_orbital_block(
-    RowMajorMatrix& input_block_output_eigenvectors, const int block_size,
-    Eigen::VectorXd& eigenvalues, const int eigenvalue_start_index,
-    Eigen::Block<RowMajorMatrix> transformed_orbitals,
-    const int num_atomic_orbitals, const int num_molecular_orbitals) {
-  if (block_size == 0) {
-    return;
-  }
-  lapack::syev(lapack::Job::Vec, lapack::Uplo::Lower, block_size,
-               input_block_output_eigenvectors.data(), block_size,
-               eigenvalues.data() + eigenvalue_start_index);
-  input_block_output_eigenvectors.transposeInPlace();
-  RowMajorMatrix copied_orbitals = transformed_orbitals;
-  blas::gemm(blas::Layout::RowMajor, blas::Op::NoTrans, blas::Op::NoTrans,
-             num_atomic_orbitals, block_size, block_size, 1.0,
-             copied_orbitals.data(), block_size,
-             input_block_output_eigenvectors.data(), block_size, 0.0,
-             transformed_orbitals.data(), num_molecular_orbitals);
-}
-
-/**
  * @brief Rotate a packed gradient sub-block to the pseudo-canonical basis
  *
  * Interprets a contiguous slice of current_vector (starting at start_index)
@@ -993,50 +952,22 @@ void GDM::generate_restricted_unrestricted_pseudo_canonical_orbital_(
     return;
   }
 
-  RowMajorMatrix F_MO =
-      RowMajorMatrix::Zero(num_molecular_orbitals, num_molecular_orbitals);
-  const double* C_block_ptr =
-      C.data() + num_atomic_orbitals * num_molecular_orbitals * spin_index;
-  const double* F_block_ptr =
-      F.data() + num_atomic_orbitals * num_atomic_orbitals * spin_index;
-  std::vector<double> atba_workspace(static_cast<size_t>(num_atomic_orbitals) *
-                                     num_molecular_orbitals);
-  similarity_transform(
-      blas::Layout::RowMajor, num_molecular_orbitals, num_atomic_orbitals, 1.0,
-      C_block_ptr, num_molecular_orbitals, F_block_ptr, num_atomic_orbitals,
-      0.0, F_MO.data(), num_molecular_orbitals, &atba_workspace);
-
-  // Perform pseudo-canonical transformation
-  // Diagonalize occupied/virtual blocks and rotate orbitals to the
-  // pseudo-canonical basis.
-  RowMajorMatrix Uii =
-      F_MO.block(0, 0, num_occupied_orbitals, num_occupied_orbitals);
-  auto C_occ_view = C.block(num_atomic_orbitals * spin_index, 0,
-                            num_atomic_orbitals, num_occupied_orbitals);
-  calculate_pseudo_canonical_orbital_block(
-      Uii, num_occupied_orbitals, pseudo_canonical_eigenvalues_, 0, C_occ_view,
-      num_atomic_orbitals, num_molecular_orbitals);
-
-  RowMajorMatrix Uaa = F_MO.block(num_occupied_orbitals, num_occupied_orbitals,
-                                  num_virtual_orbitals, num_virtual_orbitals);
-  auto C_virt_view =
-      C.block(num_atomic_orbitals * spin_index, num_occupied_orbitals,
-              num_atomic_orbitals, num_virtual_orbitals);
-  calculate_pseudo_canonical_orbital_block(
-      Uaa, num_virtual_orbitals, pseudo_canonical_eigenvalues_,
-      num_occupied_orbitals, C_virt_view, num_atomic_orbitals,
-      num_molecular_orbitals);
+  const PseudoCanonicalBlocks blocks = pseudo_canonicalize_spin_block(
+      F, C, spin_index, num_atomic_orbitals, num_molecular_orbitals,
+      num_occupied_orbitals, pseudo_canonical_eigenvalues_.data());
 
   // Transform the vectors in history_kappa, history_dgrad, and
   // current_gradient_spin to accommodate current pseudo-canonical orbitals
-  transform_history_(history_kappa_spin, Uii, Uaa, history_size_,
-                     num_occupied_orbitals, num_virtual_orbitals);
-  transform_history_(history_dgrad_spin, Uii, Uaa, history_size_,
-                     num_occupied_orbitals, num_virtual_orbitals);
+  transform_history_(history_kappa_spin, blocks.U_occ, blocks.U_virt,
+                     history_size_, num_occupied_orbitals,
+                     num_virtual_orbitals);
+  transform_history_(history_dgrad_spin, blocks.U_occ, blocks.U_virt,
+                     history_size_, num_occupied_orbitals,
+                     num_virtual_orbitals);
 
   rotate_gradient_to_pseudo_canonical_basis(
       current_gradient_spin, 0, num_occupied_orbitals, num_virtual_orbitals,
-      Uii, Uaa, current_gradient_spin);
+      blocks.U_occ, blocks.U_virt, current_gradient_spin);
 }
 
 void GDM::build_restricted_unrestricted_pseudo_canonical_orbitals_hessian_(
@@ -1096,60 +1027,12 @@ void GDM::generate_restricted_open_shell_pseudo_canonical_orbital_(
   const int size_open_virtual = num_open_orbitals * num_virtual_orbitals;
   const int size_closed_virtual = num_closed_orbitals * num_virtual_orbitals;
 
-  RowMajorMatrix F_up_mo =
-      RowMajorMatrix::Zero(num_molecular_orbitals, num_molecular_orbitals);
-  RowMajorMatrix F_dn_mo = F_up_mo;
-
-  const double* C_block_ptr = C.data();
-  const double* F_up_block_ptr = F.data();
-  const double* F_dn_block_ptr =
-      F.data() + num_atomic_orbitals * num_atomic_orbitals;
-  std::vector<double> atba_workspace(static_cast<size_t>(num_atomic_orbitals) *
-                                     num_molecular_orbitals);
-
-  similarity_transform(
-      blas::Layout::RowMajor, num_molecular_orbitals, num_atomic_orbitals, 1.0,
-      C_block_ptr, num_molecular_orbitals, F_up_block_ptr, num_atomic_orbitals,
-      0.0, F_up_mo.data(), num_molecular_orbitals, &atba_workspace);
-  similarity_transform(
-      blas::Layout::RowMajor, num_molecular_orbitals, num_atomic_orbitals, 1.0,
-      C_block_ptr, num_molecular_orbitals, F_dn_block_ptr, num_atomic_orbitals,
-      0.0, F_dn_mo.data(), num_molecular_orbitals, &atba_workspace);
-
-  // Perform pseudo-canonical transformation
-  // Diagonalize occupied/virtual blocks and rotate orbitals to the
-  // pseudo-canonical basis.
-  RowMajorMatrix Uii =
-      0.5 * (F_up_mo.block(0, 0, num_closed_orbitals, num_closed_orbitals) +
-             F_dn_mo.block(0, 0, num_closed_orbitals, num_closed_orbitals));
-  auto C_closed_view = C.block(0, 0, num_atomic_orbitals, num_closed_orbitals);
-  calculate_pseudo_canonical_orbital_block(
-      Uii, num_closed_orbitals, pseudo_canonical_eigenvalues_, 0, C_closed_view,
-      num_atomic_orbitals, num_molecular_orbitals);
-
-  RowMajorMatrix Uww =
-      0.5 * (F_up_mo.block(num_closed_orbitals, num_closed_orbitals,
-                           num_open_orbitals, num_open_orbitals) +
-             F_dn_mo.block(num_closed_orbitals, num_closed_orbitals,
-                           num_open_orbitals, num_open_orbitals));
-  auto C_open_view =
-      C.block(0, num_closed_orbitals, num_atomic_orbitals, num_open_orbitals);
-  calculate_pseudo_canonical_orbital_block(
-      Uww, num_open_orbitals, pseudo_canonical_eigenvalues_,
-      num_closed_orbitals, C_open_view, num_atomic_orbitals,
-      num_molecular_orbitals);
-
-  RowMajorMatrix Uaa =
-      0.5 * (F_up_mo.block(num_occupied_orbitals, num_occupied_orbitals,
-                           num_virtual_orbitals, num_virtual_orbitals) +
-             F_dn_mo.block(num_occupied_orbitals, num_occupied_orbitals,
-                           num_virtual_orbitals, num_virtual_orbitals));
-  auto C_virt_view = C.block(0, num_occupied_orbitals, num_atomic_orbitals,
-                             num_virtual_orbitals);
-  calculate_pseudo_canonical_orbital_block(
-      Uaa, num_virtual_orbitals, pseudo_canonical_eigenvalues_,
-      num_occupied_orbitals, C_virt_view, num_atomic_orbitals,
-      num_molecular_orbitals);
+  const PseudoCanonicalBlocks blocks = pseudo_canonicalize_rohf_orbitals(
+      F, C, num_atomic_orbitals, num_molecular_orbitals, num_electrons_[0],
+      num_electrons_[1], pseudo_canonical_eigenvalues_.data());
+  const auto& Uii = blocks.U_occ;
+  const auto& Uww = blocks.U_open;
+  const auto& Uaa = blocks.U_virt;
 
   // Transform the vectors in history_kappa, history_dgrad, and current_gradient
   // to accommodate current pseudo-canonical orbitals

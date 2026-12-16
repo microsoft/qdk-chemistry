@@ -375,6 +375,10 @@ void SCFAlgorithm::set_rohf_convergence_cache(const RowMajorMatrix& fock,
   rohf_total_density_ = density;
 }
 
+void SCFAlgorithm::set_last_density_matrix(const RowMajorMatrix& density) {
+  P_last_ = density;
+}
+
 double SCFAlgorithm::calculate_og_error_(const RowMajorMatrix& F,
                                          const RowMajorMatrix& P,
                                          const RowMajorMatrix& S,

@@ -76,6 +76,9 @@ void DIIS_GDM::iterate(SCFImpl& scf_impl) {
           get_rohf_convergence_fock_matrix(),
           get_rohf_convergence_density_matrix());
     }
+    if (ctx_.cfg->scf_algorithm.enable_damping) {
+      diis_algorithm_->set_last_density_matrix(P_last_);
+    }
     diis_algorithm_->iterate(scf_impl);
   }
 }
