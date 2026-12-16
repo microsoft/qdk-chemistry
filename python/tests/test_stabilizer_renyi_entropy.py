@@ -69,11 +69,11 @@ def _ordered_replica_moment(state: np.ndarray) -> float:
     )
 
 
-def _calculate(state, *, truncate=False, cutoff=1e-12):
-    """Evaluate a small qubit state with the requested truncation settings."""
+def _calculate(state, **settings):
+    """Evaluate a small qubit state with the requested numerical settings."""
     algorithm = ReplicaStabilizerRenyiEntropy()
-    algorithm.settings().set("truncate", truncate)
-    algorithm.settings().set("coefficient_cutoff", cutoff)
+    for name, value in settings.items():
+        algorithm.settings().set(name, value)
     return algorithm.run(create_dense_wavefunction(state))
 
 
@@ -95,19 +95,17 @@ def _calculate(state, *, truncate=False, cutoff=1e-12):
 def test_stabilizer_states(state):
     """Check that computational, plus, Bell and graph stabilizers have zero magic."""
     result = _calculate(state)
-    assert result.entropy == pytest.approx(0.0, abs=1e-12)
-    assert copysign(1.0, result.entropy) == 1.0
+    assert type(result) is float
+    assert result == pytest.approx(0.0, abs=1e-12)
+    assert copysign(1.0, result) == 1.0
     assert _pauli_entropy(np.asarray(state)) == pytest.approx(0.0, abs=1e-12)
 
 
 def test_real_magic_state():
-    """Check the analytical H-state entropy and representation metadata."""
+    """Check the analytical H-state entropy in bits."""
     state = np.array([np.cos(np.pi / 8), np.sin(np.pi / 8)])
     result = _calculate(state)
-    assert result.entropy == pytest.approx(log2(4 / 3), abs=1e-12)
-    assert result.alpha == result.log_base == 2
-    assert result.encoding == "jordan-wigner"
-    assert result.fermion_mode_order == "blocked"
+    assert result == pytest.approx(log2(4 / 3), abs=1e-12)
 
 
 @pytest.mark.parametrize("entangled", [False, True])
@@ -117,26 +115,25 @@ def test_two_qubit_magic_state(entangled):
     state = np.kron(h_state, h_state)
     if entangled:
         state = state[[0, 3, 2, 1]]
-    assert _calculate(state).entropy == pytest.approx(2 * log2(4 / 3), abs=1e-12)
+    assert _calculate(state) == pytest.approx(2 * log2(4 / 3), abs=1e-12)
     assert _pauli_entropy(state) == pytest.approx(2 * log2(4 / 3), abs=1e-12)
 
 
 @pytest.mark.parametrize("truncate", [False, True])
-def test_calculation_and_result_do_not_trace_function_entry(monkeypatch, truncate):
-    """Keep calculation and result serialization free of function-entry tracing."""
+def test_calculation_does_not_trace_function_entry(monkeypatch, truncate):
+    """Keep entropy calculation free of function-entry tracing."""
     state = np.array([0.6, -0.8])
     wavefunction = create_dense_wavefunction(state)
-    algorithm = algorithms.create("stabilizer_renyi_entropy", truncate=truncate, coefficient_cutoff=0.7)
+    if truncate:
+        wavefunction = wavefunction.truncate(max_determinants=1)
+    algorithm = algorithms.create("stabilizer_renyi_entropy")
     expected = 0.0 if truncate else _pauli_entropy(state)
     trace_entering = MagicMock()
     monkeypatch.setattr(Logger, "trace_entering", trace_entering)
 
     result = algorithm.run(wavefunction)
-    restored = type(result).from_json(result.to_json())
-
     trace_entering.assert_not_called()
-    assert result.entropy == pytest.approx(expected, abs=1e-12)
-    assert restored.content_hash() == result.content_hash()
+    assert result == pytest.approx(expected, abs=1e-12)
 
 
 @pytest.mark.parametrize("seed", [7, 29, 91])
@@ -154,7 +151,7 @@ def test_three_independent_real_state_calculations(seed, support_size, batched, 
     state[indices] = coefficients
     expected = _pauli_entropy(state)
     assert -log2(_ordered_replica_moment(state)) == pytest.approx(expected, abs=1e-12)
-    assert _calculate(state).entropy == pytest.approx(expected, abs=1e-12)
+    assert _calculate(state) == pytest.approx(expected, abs=1e-12)
 
 
 @pytest.mark.parametrize("seed", [42, 91])
@@ -166,7 +163,7 @@ def test_batched_replica_against_all_paulis(seed, num_configurations):
     state = np.zeros(32)
     state[labels] = rng.standard_normal(num_configurations)
     state /= np.linalg.norm(state)
-    assert _calculate(state).entropy == pytest.approx(_pauli_entropy(state), abs=1e-12)
+    assert _calculate(state) == pytest.approx(_pauli_entropy(state), abs=1e-12)
 
 
 def test_batched_replica_large_support_with_stabilizer_factor():
@@ -174,7 +171,7 @@ def test_batched_replica_large_support_with_stabilizer_factor():
     state = np.random.default_rng(42).standard_normal(16)
     state /= np.linalg.norm(state)
     expanded = np.kron(np.ones(16) / 4, state)
-    assert _calculate(expanded).entropy == pytest.approx(_pauli_entropy(state), abs=1e-12)
+    assert _calculate(expanded) == pytest.approx(_pauli_entropy(state), abs=1e-12)
 
 
 @pytest.mark.parametrize("signs", [False, True])
@@ -183,7 +180,7 @@ def test_batched_replica_dense_stabilizer(signs):
     state = np.ones(256) / 16
     if signs:
         state *= np.array([-1 if (x & 3) == 3 else 1 for x in range(256)])
-    assert _calculate(state).entropy == pytest.approx(0.0, abs=1e-12)
+    assert _calculate(state) == pytest.approx(0.0, abs=1e-12)
 
 
 def test_batched_replica_fixed_particle_number():
@@ -193,7 +190,7 @@ def test_batched_replica_fixed_particle_number():
     state = np.zeros(256)
     state[labels] = np.random.default_rng(42).standard_normal(len(labels))
     state /= np.linalg.norm(state)
-    assert _calculate(state).entropy == pytest.approx(-log2(_ordered_replica_moment(state)), abs=1e-12)
+    assert _calculate(state) == pytest.approx(-log2(_ordered_replica_moment(state)), abs=1e-12)
 
 
 @pytest.mark.parametrize("positions", [[0, 1, 2, 3, 63], [0, 7, 63, 64, 129]])
@@ -205,10 +202,12 @@ def test_batched_replica_arbitrary_width_labels_and_input_order(positions):
     wavefunction = create_sparse_wavefunction(max(positions) + 1, labels, state)
     original_hash = wavefunction.content_hash()
     result = ReplicaStabilizerRenyiEntropy().run(wavefunction)
-    assert result.num_qubits == max(positions) + 1
-    assert result.entropy == pytest.approx(_pauli_entropy(state), abs=1e-12)
+    n, extracted, _ = sre._sparse_coefficients(wavefunction, normalization_tolerance=1e-12)
+    assert n == max(positions) + 1
+    assert extracted == labels
+    assert result == pytest.approx(_pauli_entropy(state), abs=1e-12)
     permuted = create_sparse_wavefunction(max(positions) + 1, labels[::-1], state[::-1])
-    assert ReplicaStabilizerRenyiEntropy().run(permuted).to_json() == result.to_json()
+    assert ReplicaStabilizerRenyiEntropy().run(permuted) == result
     np.testing.assert_array_equal(wavefunction.get_coefficients(), state)
     assert wavefunction.content_hash() == original_hash
 
@@ -236,17 +235,15 @@ def test_real_clifford_invariance(gate):
         for x, coefficient in enumerate(state):
             target = x ^ ((x & 1) << 2) if gate == "cnot" else x ^ (((x & 1) ^ ((x >> 2) & 1)) * 5)
             transformed[target] = coefficient
-    assert _calculate(transformed).entropy == pytest.approx(_calculate(state).entropy, abs=1e-12)
+    assert _calculate(transformed) == pytest.approx(_calculate(state), abs=1e-12)
 
 
 def test_global_sign_and_tensor_additivity():
     """Preserve global-sign invariance and entropy additivity."""
     first = np.array([np.cos(0.21), -np.sin(0.21)])
     second = np.array([np.cos(0.37), np.sin(0.37)])
-    assert _calculate(-first).entropy == pytest.approx(_calculate(first).entropy, abs=1e-12)
-    assert _calculate(np.kron(first, second)).entropy == pytest.approx(
-        _calculate(first).entropy + _calculate(second).entropy, abs=1e-12
-    )
+    assert _calculate(-first) == pytest.approx(_calculate(first), abs=1e-12)
+    assert _calculate(np.kron(first, second)) == pytest.approx(_calculate(first) + _calculate(second), abs=1e-12)
 
 
 def test_sparse_input_order_and_repeated_calls():
@@ -258,8 +255,8 @@ def test_sparse_input_order_and_repeated_calls():
     permuted = create_sparse_wavefunction(4, labels[::-1], coefficients[::-1])
     expected = algorithm.run(first)
     algorithm.run(create_dense_wavefunction([1.0, 0.0]))
-    assert algorithm.run(permuted).to_json() == expected.to_json()
-    assert algorithm.run(first).content_hash() == expected.content_hash()
+    assert algorithm.run(permuted) == expected
+    assert algorithm.run(first) == expected
 
 
 def test_blocked_jordan_wigner_labels():
@@ -267,114 +264,107 @@ def test_blocked_jordan_wigner_labels():
     orbitals = create_test_orbitals(2)
     determinants = [Configuration.from_spin_half_string("20"), Configuration.from_spin_half_string("02")]
     wavefunction = Wavefunction(StateVectorContainer(np.array([0.6, -0.8]), determinants, orbitals, "electrons"))
-    n, labels, coefficients = sre._sparse_coefficients(wavefunction)
+    n, labels, coefficients = sre._sparse_coefficients(wavefunction, normalization_tolerance=1e-12)
     assert n == 4
     assert labels == [5, 10]
     np.testing.assert_array_equal(coefficients, [0.6, -0.8])
     state = np.zeros(16)
     state[[5, 10]] = coefficients
-    assert ReplicaStabilizerRenyiEntropy().run(wavefunction).entropy == pytest.approx(_pauli_entropy(state), abs=1e-12)
+    assert ReplicaStabilizerRenyiEntropy().run(wavefunction) == pytest.approx(_pauli_entropy(state), abs=1e-12)
 
 
 @pytest.mark.parametrize("labels", [[0, 1], [0, 1 << 69]])
 def test_register_width_and_labels_above_int64(labels):
     """Retain empty upper modes and integer labels wider than 64 bits."""
     wavefunction = create_sparse_wavefunction(70, labels, [np.cos(np.pi / 8), np.sin(np.pi / 8)])
-    n, extracted, _ = sre._sparse_coefficients(wavefunction)
+    n, extracted, _ = sre._sparse_coefficients(wavefunction, normalization_tolerance=1e-12)
     assert n == 70
     assert extracted == labels
     result = ReplicaStabilizerRenyiEntropy().run(wavefunction)
-    assert result.num_qubits == 70
-    assert result.entropy == pytest.approx(log2(4 / 3), abs=1e-12)
+    assert result == pytest.approx(log2(4 / 3), abs=1e-12)
 
 
-def test_truncation_disabled_preserves_every_nonzero_coefficient():
-    """Ignore the cutoff and retain tiny amplitudes when truncation is disabled."""
-    state = [1.0, 1e-13, -2e-13, 0.0]
-    result = _calculate(state, cutoff=0.9)
-    assert not result.truncation_enabled
-    assert result.coefficient_cutoff is None
-    assert result.num_configurations == result.num_retained_configurations == 3
-    assert result.discarded_weight == 0
-
-
-def test_default_cutoff_and_tiny_discarded_probability():
-    """Record tiny discarded weights without modifying the input state or hash."""
-    wavefunction = create_dense_wavefunction([1.0, 1e-13, -2e-13, 1e-10])
+def test_every_nonzero_coefficient_reaches_kernel(monkeypatch):
+    """Retain tiny nonzeros and aligned labels without modifying the supplied state."""
+    wavefunction = create_dense_wavefunction([1.0, 1e-13, -2e-13, 0.0])
     original = wavefunction.get_coefficients().copy()
     original_hash = wavefunction.content_hash()
-    algorithm = ReplicaStabilizerRenyiEntropy()
-    assert algorithm.settings().get("coefficient_cutoff") == 1e-12
-    algorithm.settings().set("truncate", True)
-    result = algorithm.run(wavefunction)
-    assert result.truncation_enabled
-    assert result.coefficient_cutoff == 1e-12
-    assert result.num_configurations == 4
-    assert result.num_retained_configurations == 2
-    assert result.discarded_weight == pytest.approx(5e-26, rel=1e-12, abs=0)
+    kernel = MagicMock(wraps=sre._replica_moment)
+    monkeypatch.setattr(sre, "_replica_moment", kernel)
+    ReplicaStabilizerRenyiEntropy().run(wavefunction)
+    labels, coefficients = kernel.call_args.args
+    assert labels == [0, 1, 2]
+    np.testing.assert_array_equal(coefficients, original[:3])
     np.testing.assert_array_equal(wavefunction.get_coefficients(), original)
     assert wavefunction.content_hash() == original_hash
 
 
-def test_custom_cutoff_renormalizes_and_records_weight():
-    """Check retained-state normalization, entropy and discarded probability."""
-    state = np.array([np.sqrt(0.75), 0.2, -0.4, np.sqrt(0.05)])
-    result = _calculate(state, truncate=True, cutoff=0.2)
-    retained = state.copy()
-    retained[np.abs(retained) <= 0.2] = 0
-    retained /= np.linalg.norm(retained)
-    assert result.num_configurations == 4
-    assert result.num_retained_configurations == 3
-    assert result.discarded_weight == pytest.approx(0.04, abs=1e-15)
-    assert result.entropy == pytest.approx(_pauli_entropy(retained), abs=1e-12)
+@pytest.mark.parametrize("retained_indices", [[0], [0, 2, 3], [0, 1, 2, 3]])
+def test_externally_truncated_wavefunction(retained_indices):
+    """Evaluate the caller-retained normalized state without mutating its source."""
+    coefficients = np.array([np.sqrt(0.75), 0.2, -0.4, np.sqrt(0.05)])
+    determinants = [Configuration.from_spin_half_string(s) for s in ["20", "02", "ud", "du"]]
+    wavefunction = Wavefunction(StateVectorContainer(coefficients, determinants, create_test_orbitals(2), "electrons"))
+    original_hash = wavefunction.content_hash()
+    truncated = wavefunction.truncate(max_determinants=len(retained_indices))
+    expected = np.zeros(16)
+    labels = np.array([5, 10, 9, 6])
+    expected[labels[retained_indices]] = coefficients[retained_indices]
+    expected /= np.linalg.norm(expected)
+    assert ReplicaStabilizerRenyiEntropy().run(truncated) == pytest.approx(_pauli_entropy(expected), abs=1e-12)
+    np.testing.assert_array_equal(wavefunction.get_coefficients(), coefficients)
+    assert wavefunction.content_hash() == original_hash
 
 
-def test_strict_cutoff_boundary():
-    """Discard amplitudes equal to the selected cutoff."""
-    result = _calculate([np.sqrt(0.5), 0.5, -0.5, 0.0], truncate=True, cutoff=0.5)
-    assert result.num_configurations == 3
-    assert result.num_retained_configurations == 1
-    assert result.discarded_weight == pytest.approx(0.5, abs=1e-15)
-    assert result.entropy == 0
-
-
-def test_zero_cutoff_and_no_discarded_support():
-    """Preserve all nonzero amplitudes with a zero cutoff."""
-    state = [0.6, -0.8, 0.0, 0.0]
-    result = _calculate(state, truncate=True, cutoff=0.0)
-    assert result.num_configurations == result.num_retained_configurations == 2
-    assert result.discarded_weight == 0
-    assert result.entropy == pytest.approx(_calculate(state).entropy, abs=1e-12)
-
-
-@pytest.mark.parametrize("cutoff", [-1.0, float("nan"), float("inf")])
-def test_invalid_cutoff_only_applies_when_enabled(cutoff):
-    """Validate cutoff values only when truncation is requested."""
-    with pytest.raises(ValueError, match="finite and non-negative"):
-        _calculate([1.0, 0.0], truncate=True, cutoff=cutoff)
-    assert _calculate([1.0, 0.0], cutoff=cutoff).entropy == 0
-
-
-def test_all_coefficients_discarded():
-    """Reject a cutoff that removes the entire nonzero expansion."""
-    with pytest.raises(ValueError, match="removed every"):
-        _calculate([0.6, -0.8], truncate=True, cutoff=0.8)
-
-
-@pytest.mark.parametrize("truncate", [False, True])
-@pytest.mark.parametrize("state", [[0.0, 0.0], [0.6, 0.7], [np.sqrt(1 + 2e-10), 0.0], [1e200, 0.0]])
-def test_unnormalized_input_rejected_before_truncation(state, truncate):
-    """Reject materially unnormalized states before applying any cutoff."""
+@pytest.mark.parametrize("state", [[0.0, 0.0], [0.6, 0.7], [np.sqrt(1 + 2e-12), 0.0], [1e200, 0.0], [1e154, 1e154]])
+def test_unnormalized_input_rejected(state):
+    """Reject materially unnormalized states with the existing normalization error."""
     with pytest.raises(ValueError, match="must be normalized"):
-        _calculate(state, truncate=truncate, cutoff=2.0)
+        _calculate(state)
 
 
-def test_roundoff_normalization_is_bounded_and_does_not_mutate():
+def test_roundoff_normalization_is_bounded_and_does_not_mutate(monkeypatch):
     """Correct permitted normalization drift without changing the supplied coefficients."""
-    state = [np.sqrt(1 + 0.5e-10), 0.0]
+    state = [np.sqrt(1 + 0.5e-12), 0.0]
     wavefunction = create_dense_wavefunction(state)
-    assert ReplicaStabilizerRenyiEntropy().run(wavefunction).entropy == 0
+    kernel = MagicMock(wraps=sre._replica_moment)
+    monkeypatch.setattr(sre, "_replica_moment", kernel)
+    assert ReplicaStabilizerRenyiEntropy().run(wavefunction) == 0
+    np.testing.assert_array_equal(kernel.call_args.args[1], [1.0])
     np.testing.assert_array_equal(wavefunction.get_coefficients(), state)
+
+
+def test_custom_normalization_tolerance():
+    """Accept bounded drift only when the caller explicitly allows it."""
+    state = [np.sqrt(1 + 2e-11), 0.0]
+    with pytest.raises(ValueError, match="must be normalized"):
+        _calculate(state)
+    assert _calculate(state, normalization_tolerance=1e-10) == 0.0
+
+
+@pytest.mark.parametrize("setting", ["normalization_tolerance", "numerical_tolerance"])
+@pytest.mark.parametrize("value", [-1.0, np.nan, np.inf, -np.inf])
+def test_invalid_tolerance(setting, value):
+    """Reject invalid numerical settings explicitly."""
+    with pytest.raises(ValueError, match=f"{setting} must be finite and non-negative"):
+        _calculate([1.0, 0.0], **{setting: value})
+
+
+@pytest.mark.parametrize("state", [[0.0, 0.0], [1e-200, 0.0]])
+def test_zero_squared_norm_rejected_with_permissive_tolerance(state):
+    """Reject zero and underflowed norms even when normalization tolerance is loose."""
+    with pytest.raises(ValueError, match="positive squared norm"):
+        _calculate(state, normalization_tolerance=2.0)
+
+
+def test_zero_qubit_register_rejected_before_kernel(monkeypatch):
+    """Preserve the removed result constructor's positive-register restriction."""
+    monkeypatch.setattr(sre, "_sparse_coefficients", lambda *_args, **_kwargs: (0, [0], np.array([1.0])))
+    kernel = MagicMock(side_effect=AssertionError("Zero-qubit inputs must not reach the kernel."))
+    monkeypatch.setattr(sre, "_replica_moment", kernel)
+    with pytest.raises(ValueError, match="num_qubits must be a positive integer"):
+        _calculate([1.0, 0.0])
+    kernel.assert_not_called()
 
 
 @pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
@@ -414,7 +404,7 @@ def test_complex_storage_with_real_values():
     real = create_dense_wavefunction([0.6, -0.8])
     coefficients = np.array([0.6, -0.8], dtype=complex)
     wavefunction = Wavefunction(StateVectorContainer(coefficients, real.get_active_determinants(), real.get_orbitals()))
-    assert ReplicaStabilizerRenyiEntropy().run(wavefunction).entropy == pytest.approx(_calculate([0.6, -0.8]).entropy)
+    assert ReplicaStabilizerRenyiEntropy().run(wavefunction) == pytest.approx(_calculate([0.6, -0.8]))
 
 
 def test_amplitude_container_rejected():
@@ -460,14 +450,14 @@ def test_bounded_moment_roundoff(monkeypatch):
     """Clip a moment exceeding one only within the existing roundoff tolerance."""
     monkeypatch.setattr(sre, "_replica_moment", lambda *_args: 1 + 0.5e-12)
     result = _calculate([1.0, 0.0])
-    assert result.entropy == 0
-    assert copysign(1.0, result.entropy) == 1.0
+    assert result == 0
+    assert copysign(1.0, result) == 1.0
 
 
 def test_bounded_entropy_roundoff(monkeypatch):
     """Clip an injected entropy just above the register-size bound."""
     monkeypatch.setattr(sre, "_replica_moment", lambda *_args: 2.0 ** -(1 + 0.5e-12))
-    assert _calculate([1.0, 0.0]).entropy == 1
+    assert _calculate([1.0, 0.0]) == 1
 
 
 @pytest.mark.parametrize("excess", [2e-12, 1e-5])
@@ -476,6 +466,15 @@ def test_entropy_above_roundoff_tolerance_raises(monkeypatch, excess):
     monkeypatch.setattr(sre, "_replica_moment", lambda *_args: 2.0 ** -(1 + excess))
     with pytest.raises(RuntimeError, match="above n"):
         _calculate([1.0, 0.0])
+
+
+@pytest.mark.parametrize("moment", [1 + 2e-10, 2.0 ** -(1 + 2e-10)])
+def test_custom_numerical_tolerance(monkeypatch, moment):
+    """Apply the configured allowance to both moment and entropy bounds."""
+    monkeypatch.setattr(sre, "_replica_moment", lambda *_args: moment)
+    with pytest.raises(RuntimeError, match="replica calculation produced"):
+        _calculate([1.0, 0.0])
+    assert _calculate([1.0, 0.0], numerical_tolerance=1e-9) == (0.0 if moment > 1 else 1.0)
 
 
 def test_h2_ground_state_against_all_paulis():
@@ -490,6 +489,7 @@ def test_h2_ground_state_against_all_paulis():
         index = int("".join(str(bit) for bit in reversed(determinant.to_bits(4))), 2)
         state[index] = coefficient
     result = algorithms.create("stabilizer_renyi_entropy", "replica").run(ground_state)
-    assert result.num_qubits == 4
-    assert result.entropy == pytest.approx(_pauli_entropy(state), abs=1e-10)
-    assert result.entropy > 0
+    n, _, _ = sre._sparse_coefficients(ground_state, normalization_tolerance=1e-12)
+    assert n == 4
+    assert result == pytest.approx(_pauli_entropy(state), abs=1e-10)
+    assert result > 0

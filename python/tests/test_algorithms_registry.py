@@ -41,8 +41,11 @@ def test_stabilizer_renyi_entropy_registration():
     algorithm = registry.create("stabilizer_renyi_entropy")
     assert algorithm.type_name() == "stabilizer_renyi_entropy"
     assert algorithm.name() == "replica"
-    assert not algorithm.settings().get("truncate")
-    assert algorithm.settings().get("coefficient_cutoff") == 1e-12
+    assert algorithm.settings().get("normalization_tolerance") == 1e-12
+    assert algorithm.settings().get("numerical_tolerance") == 1e-12
+    configured = registry.create("stabilizer_renyi_entropy", normalization_tolerance=1e-10, numerical_tolerance=1e-9)
+    assert configured.settings().get("normalization_tolerance") == 1e-10
+    assert configured.settings().get("numerical_tolerance") == 1e-9
 
 
 def test_stabilizer_renyi_entropy_cache(tmp_path, monkeypatch):
@@ -54,8 +57,8 @@ def test_stabilizer_renyi_entropy_cache(tmp_path, monkeypatch):
     monkeypatch.setattr(ReplicaStabilizerRenyiEntropy, "_run_impl", implementation)
     cached = registry.create("stabilizer_renyi_entropy").run(wavefunction, cache=tmp_path)
     implementation.assert_not_called()
-    assert cached.to_json() == result.to_json()
-    assert cached.content_hash() == result.content_hash()
+    assert type(result) is type(cached) is float
+    assert cached == result
 
 
 def test_algorithm_wrapper_forwards_remote_execution_options(monkeypatch):

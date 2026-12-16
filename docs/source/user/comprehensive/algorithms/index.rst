@@ -92,7 +92,7 @@ The following table summarizes the available algorithm classes in QDK/Chemistry 
      - Orbitals → Stability
    * - :doc:`StabilizerRenyiEntropy <stabilizer_renyi_entropy>`
      - Second-order stabilizer Renyi entropy (magic) of real wavefunctions
-     - Wavefunction → StabilizerRenyiEntropyResult
+     - Wavefunction → float (bits)
    * - :doc:`PhaseEstimation <phase_estimation>`
      - Quantum phase estimation
      - Circuit + HamiltonianDescription → QpeResult

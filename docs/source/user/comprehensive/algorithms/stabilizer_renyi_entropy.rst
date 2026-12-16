@@ -69,9 +69,8 @@ Given a normalized real ``wavefunction`` from a coefficient-based calculation:
    from qdk_chemistry import algorithms
 
    sre_calculator = algorithms.create("stabilizer_renyi_entropy", "replica")
-   result = sre_calculator.run(wavefunction)
-   print(result.entropy)  # M_2 in bits
-   print(result.get_summary())
+   entropy = sre_calculator.run(wavefunction)
+   print(entropy)  # M_2 in bits
 
 Direct construction with
 :class:`~qdk_chemistry.algorithms.ReplicaStabilizerRenyiEntropy` is also supported.
@@ -132,28 +131,31 @@ state and representation.
 Truncation and normalization
 ----------------------------
 
-Truncation is **off by default**.
-Every nonzero coefficient is used, regardless of magnitude.
-To enable it:
+SRE does not truncate: every nonzero coefficient in the supplied wavefunction
+is used, regardless of magnitude. Optional truncation belongs to caller code.
+QDK's ``wavefunction.truncate(max_determinants=...)`` returns a new wavefunction
+containing the requested number of largest-magnitude coefficients, normalized
+to one, without modifying the source.
 
-.. code-block:: python
+To retain amplitudes satisfying :math:`|c_x| > \epsilon`, first count them in
+the original coefficients, then pass that count to QDK's truncation method.
+The following continuation of the example uses the H2 state already calculated
+above. It rejects invalid cutoffs, nonfinite coefficients and empty selections
+before native truncation:
 
-   sre_calculator = algorithms.create("stabilizer_renyi_entropy")
-   sre_calculator.settings().set("truncate", True)
-   # Optional: the default amplitude cutoff is 1e-12.
-   sre_calculator.settings().set("coefficient_cutoff", 1e-10)
-   result = sre_calculator.run(wavefunction)
+.. literalinclude:: ../../../_static/examples/python/stabilizer_renyi_entropy.py
+   :language: python
+   :start-after: # start-cell-truncation
+   :end-before: # end-cell-truncation
 
-With truncation enabled, only coefficients satisfying
-:math:`|c_x| > \epsilon` are retained.
-The retained state is always renormalized before the stabilizer Renyi
-entropy is computed.
-The cutoff must be finite and non-negative; an empty retained state raises an error.
-When truncation is disabled the cutoff setting is ignored.
+The reported entropy describes the supplied state, including any caller-side
+approximation. Keep the cutoff or discarded probability separately if needed;
+SRE cannot recover this context from a pre-truncated wavefunction.
 
-The **original input**, before any requested truncation, must have a finite
-squared norm differing from one by at most :math:`10^{-10}`.
-Larger deviations raise an error.
+The **supplied input** must have a finite, positive squared norm differing from
+one by at most ``normalization_tolerance`` (default :math:`10^{-12}`).
+Only drift within the configured tolerance is corrected; larger deviations raise
+an error. A register with at least one qubit and nonzero support is required.
 Nonfinite coefficients and genuinely complex amplitudes are rejected.
 However, complex storage containing exactly real values is accepted.
 Wavefunctions must provide an explicit coefficient expansion using a
@@ -172,42 +174,40 @@ Available settings
      - Type
      - Default
      - Description
-   * - ``truncate``
-     - bool
-     - ``False``
-     - Enable coefficient truncation; the retained state is renormalized.
-   * - ``coefficient_cutoff``
+   * - ``normalization_tolerance``
      - double
      - ``1e-12``
-     - Strict amplitude threshold; used only when truncation is enabled.
+     - Allowed absolute deviation of the supplied squared norm from one.
+   * - ``numerical_tolerance``
+     - double
+     - ``1e-12``
+     - Allowed roundoff beyond the moment and entropy bounds.
 
-Result and persistence
-----------------------
+Both settings must be finite and non-negative. Zero allows no roundoff
+excursion and may reject ordinary floating-point drift. Large values weaken the
+corresponding checks and permit more clipping at the theoretical bounds.
+Neither setting is a coefficient cutoff.
 
-:class:`~qdk_chemistry.data.StabilizerRenyiEntropyResult` is immutable and records:
-
-* ``entropy``: :math:`M_2` in bits;
-* ``alpha=2`` and ``log_base=2``;
-* ``num_qubits``, ``encoding="jordan-wigner"``, and
-  ``fermion_mode_order="blocked"``;
-* ``num_configurations`` and ``num_retained_configurations``: numbers of nonzero
-  configurations before and after truncation;
-* ``truncation_enabled`` and ``coefficient_cutoff`` (``None`` when disabled);
-* ``discarded_weight``: probability weight removed from the original normalized
-  state, before renormalizing the retained coefficients.
-
-The result supports standard content hashing, registry discovery, and versioned
-JSON/HDF5 persistence:
+Configure them through the factory or the algorithm's settings:
 
 .. code-block:: python
 
-   from qdk_chemistry.data import StabilizerRenyiEntropyResult
-
-   result.to_json_file("state.stabilizer_renyi_entropy_result.json")
-   loaded = StabilizerRenyiEntropyResult.from_json_file(
-       "state.stabilizer_renyi_entropy_result.json"
+   sre_calculator = algorithms.create(
+       "stabilizer_renyi_entropy",
+       normalization_tolerance=1e-12,
+       numerical_tolerance=1e-12,
    )
-   result.to_hdf5_file("state.stabilizer_renyi_entropy_result.h5")
+
+Return value and storage
+------------------------
+
+The return value is a Python ``float``: the second-order entropy :math:`M_2`
+in bits. There is no dedicated result object or result-specific JSON/HDF5
+schema. QDK's existing job/cache and remote serialization paths support scalar
+floats.
+
+Store any preprocessing context, such as a cutoff or discarded probability,
+alongside the scalar in the caller's own workflow.
 
 Available implementations
 -------------------------
@@ -232,9 +232,9 @@ The 2-SRE is implemented following the replica method introduced in Magic in gen
        c_{x\oplus z\oplus w}
        c_{y\oplus z\oplus w},
 
-where :math:`S` is the set of :math:`N_{\mathrm{conf}}=|S|` retained configurations with nonzero coefficients
-after any requested cutoff, and :math:`c_x` are the normalized coefficients of
-the retained state.
+where :math:`S` is the set of :math:`N_{\mathrm{conf}}=|S|` configurations with
+nonzero coefficients in the supplied state, and :math:`c_x` are its normalized
+coefficients. Any optional cutoff has already been applied by the caller.
 
 Worst-case runtime is :math:`O(N_{\mathrm{conf}}^4)`; auxiliary storage is
 :math:`O(N_{\mathrm{conf}}^2)`, independent of the full Hilbert-space dimension.
@@ -245,7 +245,7 @@ tractable number of retained configurations; illustrative timings are provided
 below. For dense states on small qubit registers, Pauli-based calculations may
 outperform the present replica-based implementation.
 
-.. list-table:: Illustrative timings for the serial replica implementation
+.. list-table:: Historical illustrative timings for the serial replica implementation
    :header-rows: 1
    :widths: 50 50
 
@@ -265,8 +265,10 @@ outperform the present replica-based implementation.
 These are illustrative replica-kernel timings (median of three calls per
 cutoff), obtained with the same 24-qubit :math:`\mathrm{N}_2` CAS(10,12)
 wavefunction evaluated at different amplitude cutoffs.
-Wavefunction loading and the remaining work within the algorithm call
-are excluded. The latter adds a few seconds per call in this benchmark.
+They were measured before the amplitude-row lookup optimization and have not
+been remeasured for the revised kernel.
+Wavefunction loading and non-kernel work are excluded. These measurements do not
+establish the end-to-end cost of the caller-side truncation workflow.
 
 
 The initial backend does not support complex coefficients, alternative
@@ -277,7 +279,6 @@ Related classes
 ---------------
 
 - :class:`~qdk_chemistry.data.Wavefunction`
-- :class:`~qdk_chemistry.data.StabilizerRenyiEntropyResult`
 
 Further reading
 ---------------

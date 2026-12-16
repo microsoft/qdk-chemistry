@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from qdk_chemistry.algorithms.base import Algorithm, AlgorithmFactory
-from qdk_chemistry.data import Settings, StabilizerRenyiEntropyResult, Wavefunction
+from qdk_chemistry.data import Settings, Wavefunction
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -27,8 +27,6 @@ __all__ = [
     "StabilizerRenyiEntropySettings",
 ]
 
-_NORMALIZATION_TOLERANCE = 1e-10
-_MOMENT_TOLERANCE = 1e-12
 _SCALAR_CONFIGURATION_LIMIT = 16
 
 
@@ -36,14 +34,19 @@ class StabilizerRenyiEntropySettings(Settings):
     """Settings for real, second-order stabilizer Renyi entropy."""
 
     def __init__(self) -> None:
-        """Initialize optional amplitude truncation, disabled by default."""
+        """Initialize input-normalization and numerical-bound tolerances."""
         super().__init__()
-        self._set_default("truncate", "bool", False, "Truncate and renormalize the coefficient expansion.")
         self._set_default(
-            "coefficient_cutoff",
+            "normalization_tolerance",
             "double",
             1e-12,
-            "Retain only abs(coefficient) > cutoff when truncation is enabled.",
+            "Allowed absolute deviation of the input squared norm from one.",
+        )
+        self._set_default(
+            "numerical_tolerance",
+            "double",
+            1e-12,
+            "Allowed roundoff beyond the Pauli fourth-moment and entropy bounds.",
         )
 
 
@@ -55,11 +58,13 @@ class StabilizerRenyiEntropy(Algorithm):
         return "stabilizer_renyi_entropy"
 
     @abstractmethod
-    def _run_impl(self, wavefunction: Wavefunction) -> StabilizerRenyiEntropyResult:
-        """Compute stabilizer Renyi entropy of an active-space wavefunction."""
+    def _run_impl(self, wavefunction: Wavefunction) -> float:
+        """Return stabilizer Renyi entropy in bits for an active-space wavefunction."""
 
 
-def _sparse_coefficients(wavefunction: Wavefunction) -> tuple[int, list[int], "NDArray[np.float64]"]:
+def _sparse_coefficients(
+    wavefunction: Wavefunction, *, normalization_tolerance: float
+) -> tuple[int, list[int], "NDArray[np.float64]"]:
     """Extract real, normalized occupation coefficients without a dense vector."""
     if not isinstance(wavefunction, Wavefunction):
         raise TypeError("wavefunction must be a Wavefunction.")
@@ -80,12 +85,17 @@ def _sparse_coefficients(wavefunction: Wavefunction) -> tuple[int, list[int], "N
         raise ValueError("The replica backend currently supports only real coefficients.")
 
     coefficients = np.asarray(coefficients.real, dtype=np.float64)
-    norm_squared = fsum(float(c) * float(c) for c in coefficients)
-    if not isfinite(norm_squared) or abs(norm_squared - 1.0) > _NORMALIZATION_TOLERANCE:
+    try:
+        norm_squared = fsum(float(c) * float(c) for c in coefficients)
+    except OverflowError as error:
+        raise ValueError("The input wavefunction must be normalized: squared-norm summation overflowed.") from error
+    if not isfinite(norm_squared) or abs(norm_squared - 1.0) > normalization_tolerance:
         raise ValueError(
             "The input wavefunction must be normalized: "
-            f"sum(abs(c)**2) = {norm_squared!r}, tolerance = {_NORMALIZATION_TOLERANCE}."
+            f"sum(abs(c)**2) = {norm_squared!r}, tolerance = {normalization_tolerance}."
         )
+    if norm_squared <= 0:
+        raise ValueError("The wavefunction must have a positive squared norm.")
 
     # Assume all determinants use the same occupation representation.
     bits_per_mode = determinants[0].bits_per_mode()
@@ -182,9 +192,9 @@ def _replica_moment(labels: list[int], coefficients: "NDArray[np.float64]") -> f
         common = values[z] * values[w] * values[q]
         for x in range(y):
             # x<y<z<w. For q=y^z^w, x^z^w=x^y^q.
-            row = partners[x]
+            row_values = values[partners[x]]
             distinct_sums.append(
-                float(values[x] * values[y] * np.sum(common * values[row[z]] * values[row[w]] * values[row[q]]))
+                float(values[x] * values[y] * np.sum(common * row_values[z] * row_values[w] * row_values[q]))
             )
 
     return fsum(
@@ -206,7 +216,7 @@ class ReplicaStabilizerRenyiEntropy(StabilizerRenyiEntropy):
     """
 
     def __init__(self) -> None:
-        """Initialize the replica backend with truncation disabled."""
+        """Initialize the replica backend with configurable numerical tolerances."""
         super().__init__()
         self._settings = StabilizerRenyiEntropySettings()
 
@@ -214,50 +224,39 @@ class ReplicaStabilizerRenyiEntropy(StabilizerRenyiEntropy):
         """Return the backend identifier."""
         return "replica"
 
-    def _run_impl(self, wavefunction: Wavefunction) -> StabilizerRenyiEntropyResult:
-        """Validate, optionally truncate, and evaluate the second-order entropy.
+    def _run_impl(self, wavefunction: Wavefunction) -> float:
+        """Validate and return the supplied state's second-order entropy in bits.
 
-        The original squared norm must differ from one by at most ``1e-10``.
-        Only this bounded numerical drift is corrected. Truncation, when
-        requested, uses the supplied amplitudes and always renormalizes.
+        Only normalization drift within ``normalization_tolerance`` is corrected.
+        Every nonzero coefficient is retained; any truncation is caller-side.
         """
-        num_qubits, labels, coefficients = _sparse_coefficients(wavefunction)
+        normalization_tolerance = self._settings.get("normalization_tolerance")
+        numerical_tolerance = self._settings.get("numerical_tolerance")
+        for name, value in (
+            ("normalization_tolerance", normalization_tolerance),
+            ("numerical_tolerance", numerical_tolerance),
+        ):
+            if not isfinite(value) or value < 0:
+                raise ValueError(f"{name} must be finite and non-negative.")
+        num_qubits, labels, coefficients = _sparse_coefficients(
+            wavefunction, normalization_tolerance=normalization_tolerance
+        )
+        if num_qubits < 1:
+            raise ValueError("num_qubits must be a positive integer.")
         support = coefficients != 0
-        num_configurations = int(np.count_nonzero(support))
-        truncation_enabled = self._settings.get("truncate")
-        cutoff = None
-        retained = support
-        if truncation_enabled:
-            cutoff = self._settings.get("coefficient_cutoff")
-            if not isfinite(cutoff) or cutoff < 0:
-                raise ValueError("coefficient_cutoff must be finite and non-negative.")
-            retained = np.abs(coefficients) > cutoff
-        if not np.any(retained):
-            raise ValueError("Truncation removed every nonzero coefficient.")
-
-        # Sum the discarded mass directly to preserve weights much smaller than
-        # machine epsilon, instead of subtracting the retained norm from one.
-        norm_squared = fsum(float(c) * float(c) for c in coefficients)
-        discarded_weight = fsum(float(c) * float(c) for c in coefficients[~retained]) / norm_squared
-        retained_coefficients = coefficients[retained]
+        if not np.any(support):
+            raise ValueError("The wavefunction must contain at least one nonzero coefficient.")
+        retained_coefficients = coefficients[support]
         retained_norm = sqrt(fsum(float(c) * float(c) for c in retained_coefficients))
         retained_coefficients = retained_coefficients / retained_norm
-        retained_labels = [x for x, keep in zip(labels, retained, strict=True) if keep]
+        retained_labels = [x for x, keep in zip(labels, support, strict=True) if keep]
         moment = _replica_moment(retained_labels, retained_coefficients)
-        if not isfinite(moment) or moment <= 0 or moment > 1.0 + _MOMENT_TOLERANCE:
+        if not isfinite(moment) or moment <= 0 or moment > 1.0 + numerical_tolerance:
             raise RuntimeError(f"The replica calculation produced an invalid Pauli fourth moment: {moment!r}.")
         entropy = 0.0 if moment >= 1.0 else -log2(moment)
-        if entropy > num_qubits + _MOMENT_TOLERANCE:
+        if entropy > num_qubits + numerical_tolerance:
             raise RuntimeError(f"The replica calculation produced entropy {entropy!r} above n = {num_qubits}.")
-        return StabilizerRenyiEntropyResult(
-            entropy=min(entropy, float(num_qubits)),
-            num_qubits=num_qubits,
-            num_configurations=num_configurations,
-            num_retained_configurations=len(retained_labels),
-            truncation_enabled=truncation_enabled,
-            coefficient_cutoff=cutoff,
-            discarded_weight=discarded_weight,
-        )
+        return float(min(entropy, num_qubits))
 
 
 class StabilizerRenyiEntropyFactory(AlgorithmFactory):
