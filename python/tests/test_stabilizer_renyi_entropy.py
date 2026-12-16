@@ -381,6 +381,70 @@ def test_empty_expansion():
         ReplicaStabilizerRenyiEntropy().run(wavefunction)
 
 
+@pytest.mark.parametrize("spin_half_first", [False, True])
+def test_mixed_configuration_encodings_rejected(monkeypatch, spin_half_first):
+    """Reject mixed occupation encodings in either order before entering the kernel."""
+    determinants = [
+        Configuration.from_bitstring("10000000"),
+        Configuration.from_bitstring("01000000"),
+        Configuration.from_bitstring("11010000"),
+        Configuration.from_spin_half_string("0d000000"),
+    ]
+    if spin_half_first:
+        determinants = determinants[-1:] + determinants[:-1]
+    wavefunction = Wavefunction(StateVectorContainer(np.full(4, 0.5), determinants, ModelOrbitals(4)))
+    kernel = MagicMock(wraps=sre._replica_moment)
+    monkeypatch.setattr(sre, "_replica_moment", kernel)
+    with pytest.raises(ValueError, match="All configurations must use the same occupation encoding"):
+        ReplicaStabilizerRenyiEntropy().run(wavefunction)
+    kernel.assert_not_called()
+
+
+@pytest.mark.parametrize("spin_half", [False, True])
+@pytest.mark.parametrize(("num_modes", "occupied_mode"), [(2, 2), (65, 69)])
+def test_occupations_outside_register_rejected(monkeypatch, spin_half, num_modes, occupied_mode):
+    """Reject lost occupations in either encoding, including registers wider than 64 modes."""
+    symmetries = sym.SymmetryProduct([sym.axes.spin(1, True)])
+    alpha = sym.SymmetryLabel([sym.axes.alpha()])
+    beta = sym.SymmetryLabel([sym.axes.beta()])
+    active = sym.SymmetryBlockedIndexSet(symmetries, {alpha: num_modes, beta: num_modes}, {alpha: [], beta: []})
+    if spin_half:
+        strings = [
+            "0" * occupied_mode + "2",
+            "u" + "0" * (occupied_mode - 1) + "d",
+            "0u" + "0" * (occupied_mode - 2) + "d",
+            "uu",
+        ]
+        determinants = [Configuration.from_spin_half_string(value.ljust(occupied_mode + 1, "0")) for value in strings]
+    else:
+        determinants = [
+            Configuration.from_bitstring(format(label, f"0{occupied_mode + 1}b")[::-1])
+            for label in (0, 1, 2, (1 << occupied_mode) | 3)
+        ]
+    wavefunction = Wavefunction(StateVectorContainer(np.full(4, 0.5), determinants, ModelOrbitals(active)))
+    kernel = MagicMock(wraps=sre._replica_moment)
+    monkeypatch.setattr(sre, "_replica_moment", kernel)
+    with pytest.raises(ValueError, match="occupied modes outside the selected occupation register"):
+        ReplicaStabilizerRenyiEntropy().run(wavefunction)
+    kernel.assert_not_called()
+
+
+def test_frozen_core_with_unoccupied_padding():
+    """Keep inactive core occupations separate while accepting unoccupied active-storage padding."""
+    symmetries = sym.SymmetryProduct([sym.axes.spin(1, True)])
+    alpha = sym.SymmetryLabel([sym.axes.alpha()])
+    beta = sym.SymmetryLabel([sym.axes.beta()])
+    extents = {alpha: 4, beta: 4}
+    active = sym.SymmetryBlockedIndexSet(symmetries, extents, {alpha: [1, 2], beta: [1, 2]})
+    inactive = sym.SymmetryBlockedIndexSet(symmetries, extents, {alpha: [0], beta: [0]})
+    determinants = [Configuration.from_spin_half_string(value.ljust(8, "0")) for value in ("20", "02", "ud", "du")]
+    coefficients = np.array([np.sqrt(0.75), 0.2, -0.4, np.sqrt(0.05)])
+    wavefunction = Wavefunction(StateVectorContainer(coefficients, determinants, ModelOrbitals(active, inactive)))
+    active_only = Wavefunction(StateVectorContainer(coefficients, determinants, ModelOrbitals(2)))
+    assert sre._sparse_coefficients(wavefunction, normalization_tolerance=1e-12)[:2] == (4, [5, 10, 9, 6])
+    assert ReplicaStabilizerRenyiEntropy().run(wavefunction) == ReplicaStabilizerRenyiEntropy().run(active_only)
+
+
 def test_duplicate_configurations_rejected():
     """Reject repeated computational-basis labels."""
     wavefunction = create_sparse_wavefunction(1, [0, 0], [0.6, 0.8])

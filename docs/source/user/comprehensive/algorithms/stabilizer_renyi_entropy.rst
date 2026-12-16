@@ -161,6 +161,10 @@ Nonfinite coefficients and genuinely complex amplitudes are rejected.
 However, complex storage containing exactly real values is accepted.
 Wavefunctions must provide an explicit coefficient expansion using a
 :class:`~qdk_chemistry.data.StateVectorContainer`.
+All configurations must use the same occupation encoding (binary spinless or
+spin-half); mixed encodings are rejected.
+Occupied modes outside the selected register are rejected; unoccupied storage
+padding is allowed.
 Amplitude containers (e.g., coupled-cluster or MP2) and MPS containers
 are not accepted.
 

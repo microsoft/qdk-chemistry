@@ -97,12 +97,15 @@ def _sparse_coefficients(
     if norm_squared <= 0:
         raise ValueError("The wavefunction must have a positive squared norm.")
 
-    # Assume all determinants use the same occupation representation.
     bits_per_mode = determinants[0].bits_per_mode()
     if bits_per_mode not in (1, 2):
         raise ValueError("Only binary spinless or spin-half occupation configurations are supported.")
+    if any(det.bits_per_mode() != bits_per_mode for det in determinants):
+        raise ValueError("All configurations must use the same occupation encoding.")
     num_qubits = wavefunction.get_configuration_set().num_modes() * bits_per_mode
     labels = [sum(int(bit) << q for q, bit in enumerate(det.to_bits(num_qubits))) for det in determinants]
+    if any(label.bit_count() != det.total_occupation() for det, label in zip(determinants, labels, strict=True)):
+        raise ValueError("Configurations must not contain occupied modes outside the selected occupation register.")
     if len(set(labels)) != len(labels):
         raise ValueError("The coefficient expansion must not contain duplicate configurations.")
     return num_qubits, labels, coefficients
