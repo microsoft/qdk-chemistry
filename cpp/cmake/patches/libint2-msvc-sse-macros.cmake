@@ -65,6 +65,8 @@ message(STATUS "libint2 MSVC SSE macro patching complete.")
 # constructor required by MSVC Debug CRT (_ITERATOR_DEBUG_LEVEL=2).
 # The vector destructor rebinds allocator<T,N> to allocator<_ContainerProxy,N>,
 # which requires a converting constructor that the class lacks (C2440 error).
+# The constructed allocator has no stack storage; libint2's allocate() and
+# deallocate() then use the heap.
 set(_alloc_file "${_base}/include/libint2/util/array_adaptor.h")
 if(NOT EXISTS "${_alloc_file}")
     message(WARNING "libint2-msvc-sse-macros: ${_alloc_file} not found, skipping")
@@ -74,34 +76,23 @@ endif()
 file(READ "${_alloc_file}" _alloc_content)
 set(_alloc_original "${_alloc_content}")
 
-string(REPLACE
-    "  template <class _Up>
+# Insert the constructor only once: the replacement keeps the text it replaces,
+# so a second run on the same sources would add it again.
+string(FIND "${_alloc_content}"
+    "ext_stack_allocator(const ext_stack_allocator<U, N>&)" _rebind_ctor_pos)
+if(_rebind_ctor_pos EQUAL -1)
+    string(REPLACE
+        "  template <class _Up>
   struct rebind {"
-    "  // MSVC Debug CRT rebinds allocator<T> to allocator<_ContainerProxy> for iterator tracking.
+        "  // MSVC Debug CRT rebinds allocator<T> to allocator<_ContainerProxy> for iterator tracking.
   template <typename U>
   ext_stack_allocator(const ext_stack_allocator<U, N>&) noexcept
       : stack_(nullptr), free_(nullptr) {}
 
   template <class _Up>
   struct rebind {"
-    _alloc_content "${_alloc_content}")
-
-# Also fix allocate() and pointer_on_stack() to gracefully handle stack_==nullptr
-# (which happens when the allocator was constructed via the rebind constructor above).
-string(REPLACE
-    "  T* allocate(std::size_t n) {
-    assert(stack_ != nullptr && \"array_view_allocator not initialized\");
-    if (stack_ + N - free_ >="
-    "  T* allocate(std::size_t n) {
-    if (stack_ != nullptr && stack_ + N - free_ >="
-    _alloc_content "${_alloc_content}")
-
-string(REPLACE
-    "  bool pointer_on_stack(T* ptr) const {
-    return stack_ <= ptr && ptr < stack_ + N;"
-    "  bool pointer_on_stack(T* ptr) const {
-    return stack_ != nullptr && stack_ <= ptr && ptr < stack_ + N;"
-    _alloc_content "${_alloc_content}")
+        _alloc_content "${_alloc_content}")
+endif()
 
 if(NOT "${_alloc_content}" STREQUAL "${_alloc_original}")
     file(WRITE "${_alloc_file}" "${_alloc_content}")
@@ -111,3 +102,35 @@ else()
 endif()
 
 message(STATUS "libint2 MSVC allocator patching complete.")
+
+# Patch CMakeLists.txt: libint2's library compiles part of its C++ API
+# (src/truncated_coulomb.cc includes boys.h), whose headers stop with an #error
+# unless __cplusplus reports C++11 or later. MSVC reports 199711L unless
+# /Zc:__cplusplus is set, as cpp/CMakeLists.txt does for the chemistry target.
+set(_cmake_file "${_base}/CMakeLists.txt")
+if(NOT EXISTS "${_cmake_file}")
+    message(WARNING "libint2-msvc-sse-macros: ${_cmake_file} not found, skipping")
+    return()
+endif()
+
+file(READ "${_cmake_file}" _cmake_content)
+set(_cmake_original "${_cmake_content}")
+
+string(REPLACE
+    "if (MSVC)
+    set_target_properties(
+      int-obj"
+    "if (MSVC)
+    target_compile_options(int-obj PRIVATE /Zc:__cplusplus)
+    set_target_properties(
+      int-obj"
+    _cmake_content "${_cmake_content}")
+
+if(NOT "${_cmake_content}" STREQUAL "${_cmake_original}")
+    file(WRITE "${_cmake_file}" "${_cmake_content}")
+    message(STATUS "  Patched: ${_cmake_file} (added /Zc:__cplusplus to int-obj)")
+else()
+    message(STATUS "  Already patched or pattern not found: ${_cmake_file}")
+endif()
+
+message(STATUS "libint2 MSVC __cplusplus patching complete.")
