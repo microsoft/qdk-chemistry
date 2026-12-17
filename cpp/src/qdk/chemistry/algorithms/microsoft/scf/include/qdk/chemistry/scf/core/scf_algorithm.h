@@ -204,6 +204,13 @@ class SCFAlgorithm {
   void set_rohf_convergence_cache(const RowMajorMatrix& fock,
                                   const RowMajorMatrix& density);
 
+  /**
+   * @brief Propagate the previous density matrix from an outer composite
+   * algorithm (e.g. DIIS_GDM) so inner sub-algorithms that apply damping use
+   * the true prior density.
+   */
+  void set_last_density_matrix(const RowMajorMatrix& density);
+
  protected:
   const SCFContext& ctx_;  ///< Reference to SCF context
   double og_error_ = 0.0;  ///< Current orbital gradient error
