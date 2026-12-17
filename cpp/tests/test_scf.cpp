@@ -2198,20 +2198,26 @@ TEST_F(ScfTest, DampedDiisGdmReconstructsUndampedDensityAtHandoff) {
 
   auto water = testing::create_water_structure();
   auto oh = testing::create_oh_structure();
+  auto h2_cation = std::make_shared<Structure>(
+      std::vector<Eigen::Vector3d>{{0.0, 0.0, 0.0}, {0.0, 0.0, 2.0}},
+      std::vector<std::string>{"H", "H"});
 
   struct Case {
     const char* label;
     std::shared_ptr<Structure> structure;
+    int charge;
     int multiplicity;
     qcs::SCFOrbitalType orbital_type;
     double reference_energy;
   };
 
   const std::vector<Case> cases = {
-      {"rhf", water, 1, qcs::SCFOrbitalType::Restricted, -75.98979578716},
-      {"rohf", oh, 2, qcs::SCFOrbitalType::RestrictedOpenShell,
+      {"rhf", water, 0, 1, qcs::SCFOrbitalType::Restricted, -75.98979578716},
+      {"rohf", oh, 0, 2, qcs::SCFOrbitalType::RestrictedOpenShell,
        -75.390010389227},
-      {"uhf", oh, 2, qcs::SCFOrbitalType::Unrestricted, -75.393846033459},
+      {"uhf", oh, 0, 2, qcs::SCFOrbitalType::Unrestricted, -75.393846033459},
+      {"h2_cation_uhf", h2_cation, 1, 2, qcs::SCFOrbitalType::Unrestricted,
+       -0.600264666688},
   };
 
   for (const auto& test_case : cases) {
@@ -2224,7 +2230,7 @@ TEST_F(ScfTest, DampedDiisGdmReconstructsUndampedDensityAtHandoff) {
     Logger::set_global_level(LogLevel::info);
 
     auto molecule = qdk::chemistry::utils::microsoft::convert_to_molecule(
-        *test_case.structure, 0, test_case.multiplicity);
+        *test_case.structure, test_case.charge, test_case.multiplicity);
 
     qcs::SCFConfig config{};
     config.mpi = qcs::ParallelConfig{1, 0, 1, 0};
@@ -2255,9 +2261,11 @@ TEST_F(ScfTest, DampedDiisGdmReconstructsUndampedDensityAtHandoff) {
     const auto undamp_pos =
         log_text.find("Reconstructing undamped density before switching");
     const auto switch_pos = log_text.find("Switching from DIIS to GDM");
-    ASSERT_NE(undamp_pos, std::string::npos);
-    ASSERT_NE(switch_pos, std::string::npos);
-    EXPECT_LT(undamp_pos, switch_pos);
+    EXPECT_NE(undamp_pos, std::string::npos);
+    EXPECT_NE(switch_pos, std::string::npos);
+    if (undamp_pos != std::string::npos && switch_pos != std::string::npos) {
+      EXPECT_LT(undamp_pos, switch_pos);
+    }
 
     const auto& C = solver.get_orbitals_matrix();
     const auto& P = solver.get_density_matrix();
@@ -2307,5 +2315,12 @@ TEST_F(ScfTest, UserProvidedWithoutDensityThrows) {
   config.grad_eri = config.eri;
 
   qcs::SCFImpl solver(molecule, config);
-  EXPECT_THROW(solver.run(), std::runtime_error);
+  try {
+    solver.run();
+    FAIL() << "Expected std::runtime_error when UserProvided density is unset";
+  } catch (const std::runtime_error& e) {
+    EXPECT_NE(std::string(e.what()).find("requires an input density matrix"),
+              std::string::npos)
+        << "Unexpected error message: " << e.what();
+  }
 }
