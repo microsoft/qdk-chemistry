@@ -480,8 +480,8 @@ class TestPauliProductFormulaOutput:
 # every tower into one rotation and Toffolis.
 _COUNT_KEYS = ("numQubits", "rotationCount", "rotationDepth", "tCount", "cczCount", "ccixCount", "measurementCount")
 _BENCHMARK_COUNTS = {
-    2: (34, 131632, 131433, 697995, 1177641, 0, 1177651),
-    4: (78, 24549, 24274, 758427, 592250, 0, 592260),
+    2: (34, 131632, 131533, 697995, 1177641, 0, 1177651),
+    4: (78, 24549, 24382, 758427, 592250, 0, 592260),
 }
 
 #: Logical counts treat a rotation by a multiple of pi/4 as a Clifford or T gate, and floating-point

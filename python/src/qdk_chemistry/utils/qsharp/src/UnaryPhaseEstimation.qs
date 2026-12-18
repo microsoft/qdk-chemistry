@@ -8,9 +8,7 @@ namespace QDKChemistry.Utils.UnaryPhaseEstimation {
     import Std.Canon.ApplyQFT;
     import Std.Diagnostics.Fact;
     import Std.ResourceEstimation.EnableMemoryComputeArchitecture;
-    import Std.ResourceEstimation.IsResourceEstimating;
     import Std.ResourceEstimation.LeastRecentlyUsed;
-    import QDKChemistry.Utils.Loop.ResourceEstimateLoopAdjoint;
     import QDKChemistry.Utils.UnaryIteration.AddressQubits;
     import QDKChemistry.Utils.UnaryIteration.UnaryIterationWithControl;
 
@@ -37,25 +35,10 @@ namespace QDKChemistry.Utils.UnaryPhaseEstimation {
         }
     }
 
-    internal operation ApplySignedPowerScheduleDirect(
-        applyBlockEncoding : (Qubit[] => Unit is Adj),
-        applyReflection : (Qubit[] => Unit is Adj + Ctl),
-        numQueries : Int,
-        phaseReg : Qubit[],
-        allQubits : Qubit[],
-    ) : Unit is Adj {
-        UnaryIterationWithControl(phaseReg, numQueries + 1, (slot, selected) => {
-            ApplySignedPowerSlot(
-                applyBlockEncoding,
-                applyReflection,
-                slot < numQueries,
-                selected,
-                allQubits
-            );
-        });
-    }
-
     /// Applies `numQueries` self-inverse blocks, omitting the one reflection `phaseReg` selects.
+    ///
+    /// Each slot runs at its own leaf of the unary iteration, under resource estimation too, so the
+    /// unary tree's qubit accesses stay between consecutive queries, as memory placement needs.
     ///
     /// `phaseReg` must be supported on `0..numQueries`; addresses past that alias valid slots
     /// (see `UnaryIterationWithControl`) and realize a wrong walk power.
@@ -67,25 +50,15 @@ namespace QDKChemistry.Utils.UnaryPhaseEstimation {
         allQubits : Qubit[],
     ) : Unit is Adj {
         Fact(numQueries > 0, "numQueries must be positive");
-        if IsResourceEstimating() {
-            UnaryIterationWithControl(phaseReg, numQueries + 1, (slot, selected) => {
-                if slot == 0 {
-                    ResourceEstimateLoopAdjoint(numQueries, 2, _ =>
-                        ApplySignedPowerSlot(applyBlockEncoding, applyReflection, true, selected, allQubits)
-                    );
-                } elif slot == numQueries {
-                    ApplySignedPowerSlot(applyBlockEncoding, applyReflection, false, selected, allQubits);
-                }
-            });
-        } else {
-            ApplySignedPowerScheduleDirect(
+        UnaryIterationWithControl(phaseReg, numQueries + 1, (slot, selected) => {
+            ApplySignedPowerSlot(
                 applyBlockEncoding,
                 applyReflection,
-                numQueries,
-                phaseReg,
+                slot < numQueries,
+                selected,
                 allQubits
             );
-        }
+        });
     }
 
     /// Build a unary-iteration QPE circuit for an arbitrary (non-power-of-two) query count.
@@ -148,12 +121,7 @@ namespace QDKChemistry.Utils.UnaryPhaseEstimation {
                 blockEncodingUsesShared
                 ? (register) => applyBlockEncoding(register + sharedQubits)
                 | applyBlockEncoding;
-            // Batching slots at the first leaf hides the unary tree's intervening memory accesses.
-            if computeCapacity > 0 {
-                ApplySignedPowerScheduleDirect(blockEncoding, applyReflection, numQueries, Reversed(phaseQubits), allTargets);
-            } else {
-                ApplySignedPowerSchedule(blockEncoding, applyReflection, numQueries, Reversed(phaseQubits), allTargets);
-            }
+            ApplySignedPowerSchedule(blockEncoding, applyReflection, numQueries, Reversed(phaseQubits), allTargets);
         }
 
         Adjoint ApplyQFT(phaseQubits);
