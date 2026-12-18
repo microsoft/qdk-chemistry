@@ -4,10 +4,12 @@
 
 namespace QDKChemistry.Utils.PauliExp {
 
+    import QDKChemistry.Utils.Loop.ResourceEstimateLoop;
     import Std.Arrays.Subarray;
+    import Std.Diagnostics.Fact;
     import Std.Math.Max;
-    import Std.ResourceEstimation.IsResourceEstimating;
-    import Std.ResourceEstimation.RepeatEstimates;
+    import Std.ResourceEstimation.EnableMemoryComputeArchitecture;
+    import Std.ResourceEstimation.LeastRecentlyUsed;
 
     /// Non-identity qubit positions and axes for each term; an empty row is identity.
     struct RepPauliExpParams {
@@ -43,17 +45,11 @@ namespace QDKChemistry.Utils.PauliExp {
         let step = params.numPrefixTerms..suffixStart - 1;
         let suffix = suffixStart..Length(params.pauliCoefficients) - 1;
         PauliExp(params.pauliIndices[prefix], params.pauliOps[prefix], params.pauliCoefficients[prefix], systems);
-        if IsResourceEstimating() {
-            within {
-                RepeatEstimates(params.repetitions);
-            } apply {
-                PauliExp(params.pauliIndices[step], params.pauliOps[step], params.pauliCoefficients[step], systems);
-            }
-        } else {
-            for _ in 1..params.repetitions {
-                PauliExp(params.pauliIndices[step], params.pauliOps[step], params.pauliCoefficients[step], systems);
-            }
-        }
+        ResourceEstimateLoop(
+            params.repetitions,
+            1,
+            _ => PauliExp(params.pauliIndices[step], params.pauliOps[step], params.pauliCoefficients[step], systems)
+        );
         PauliExp(params.pauliIndices[suffix], params.pauliOps[suffix], params.pauliCoefficients[suffix], systems);
     }
 
@@ -64,6 +60,17 @@ namespace QDKChemistry.Utils.PauliExp {
         }
         use qs = Qubit[Max(system) + 1];
         RepPauliExp(params, Subarray(system, qs));
+    }
+
+    /// Applies least-recently-used placement before allocating the system; -1 disables placement.
+    operation MakeRepPauliExpCircuitWithComputeCapacity(
+        params : RepPauliExpParams, system : Int[], computeCapacity : Int
+    ) : Unit {
+        Fact(computeCapacity == -1 or computeCapacity > 0, "computeCapacity must be -1 or positive");
+        if computeCapacity > 0 {
+            EnableMemoryComputeArchitecture(computeCapacity, LeastRecentlyUsed());
+        }
+        MakeRepPauliExpCircuit(params, system);
     }
 
     /// Uncontrolled entry point for `RepPauliExp`.

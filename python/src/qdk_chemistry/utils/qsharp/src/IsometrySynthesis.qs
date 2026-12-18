@@ -53,10 +53,10 @@ namespace QDKChemistry.Utils.IsometrySynthesis {
 
     /// Circuit data of a dense real isometry from the C++
     /// `qdk::chemistry::utils::dense_isometry_synthesis`, applied as
-    /// V → UCR₀ → CNOT → W₀ → UCR₁ → CNOT → W₁ → UCR₂ → B for two added qubits, V → UCR₀ → B for
-    /// one, and B for none.
+    /// V → R₀ → CNOT → W₀ → R₁ → CNOT → W₁ → R₂ → B for two added qubits, V → R₀ → B for
+    /// one, and B for none, where each Rⱼ is an Ry on one added qubit with an angle per input state.
     struct DenseIsometrySynthesis {
-        /// Ry angles of each UCRⱼ, one per input state.
+        /// Ry angles of each Rⱼ, one per input state.
         rotationAngles : Double[][],
         /// W₀ and W₁ on the input register; empty unless two qubits are added.
         mixingGivens : GivensDecomposition[],
@@ -301,7 +301,7 @@ namespace QDKChemistry.Utils.IsometrySynthesis {
     /// Applies a dense isometry to the little-endian `input` and the `added` qubits in |0⟩,
     /// using the prepared `phaseGradient` and a clean `angleReg` of the same length.
     /// The forward circuit fixes the measured-out loads together with the signs of the Givens unitaries in one
-    /// final lookup, plus one after UCR₁ for two added qubits.
+    /// final lookup, plus one after R₁ for two added qubits.
     operation ApplyDenseIsometry(
         synthesis : DenseIsometrySynthesis,
         input : Qubit[],

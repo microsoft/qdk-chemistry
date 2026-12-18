@@ -141,6 +141,13 @@ It is pure storage: the sites are not expanded into determinants, so coefficient
 Sites whose sector labels carry a total-spin axis (:class:`~qdk_chemistry.data.symmetry.TotalSpinValue`) store spin-adapted reduced tensors, in which each index stands for one spin multiplet and the physical basis is ``('0', 'u', '2')``, which the ``matrix_product_state`` preparation loads with the ``unitary_synthesis_householder`` or ``unitary_synthesis_block_sparse`` circuit mapper.
 Particle counts and RDMs are available only if they are passed to the constructor.
 
+.. tab:: Python API
+
+   .. literalinclude:: ../../../_static/examples/python/release_notes_v2_4.py
+      :language: python
+      :start-after: # start-cell-mps
+      :end-before: # end-cell-mps
+
 Properties
 ~~~~~~~~~~
 

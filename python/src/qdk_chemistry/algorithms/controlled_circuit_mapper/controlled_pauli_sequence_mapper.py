@@ -24,6 +24,8 @@ class ControlledPauliSequenceMapperSettings(ControlledCircuitMapperSettings):
         use_hamming_weight_phasing: Whether to phase each declared layer's equal-angle rotations
             through Hamming-weight registers. Pays off only when layers hold many equal angles.
             Defaults to ``False``.
+        placement_enabled: Whether the enclosing circuit enables memory placement. Standard QPE
+            sets this automatically. This does not enable placement on the standalone circuit.
         max_hamming_weight_phasing_batch_size: Largest batch phased through one register, or ``-1``
             (default) for no cap. A smaller cap needs fewer scratch qubits, and a cap one below a
             power of two, such as 7 or 15, saves a place value per batch. Ignored when phasing is off.
@@ -39,6 +41,12 @@ class ControlledPauliSequenceMapperSettings(ControlledCircuitMapperSettings):
             False,
             "Whether to phase each declared layer's equal-angle rotations through Hamming-weight "
             "registers. Pays off only when layers hold many equal angles.",
+        )
+        self._set_default(
+            "placement_enabled",
+            "bool",
+            False,
+            "Count phased scratch accesses explicitly when the enclosing circuit enables memory placement.",
         )
         self._set_default(
             "max_hamming_weight_phasing_batch_size",
@@ -169,8 +177,12 @@ class ControlledPauliSequenceMapper(ControlledCircuitMapper):
             },
         )
 
-        controlled_unitary_op = QSHARP_UTILS.ControlledPauliExp.MakeRepControlledPauliExpOp(
-            evo_params, layer_offsets, use_hamming_weight_phasing, max_batch_size
+        controlled_unitary_op = QSHARP_UTILS.ControlledPauliExp.MakeRepControlledPauliExpOpWithPlacement(
+            evo_params,
+            layer_offsets,
+            use_hamming_weight_phasing,
+            max_batch_size,
+            self._settings.get("placement_enabled"),
         )
 
         return Circuit(

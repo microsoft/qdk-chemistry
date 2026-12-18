@@ -53,6 +53,14 @@ Acronym definitions
    DIIS
       Direct Inversion in the Iterative Subspace.
 
+   DSRG-PT2
+      Second-order Driven Similarity Renormalization Group Perturbation Theory.
+      A perturbative approach to constructing effective Hamiltonians with flow-controlled regularization.
+
+   DUCC
+      Double Unitary Coupled Cluster.
+      A downfolding approach that incorporates external-orbital correlation into an effective active-space Hamiltonian.
+
    ECP
       Effective Core Potential, a pseudopotential that replaces core electrons to simplify calculations.
 

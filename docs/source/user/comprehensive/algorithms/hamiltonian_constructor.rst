@@ -11,6 +11,7 @@ Overview
 The electronic Hamiltonian describes the energy of a system of electrons in the field of atomic nuclei.
 It consists of kinetic energy terms, electron-nucleus attraction terms, and electron-electron repulsion terms.
 The ``HamiltonianConstructor`` algorithm computes the matrix elements of this operator in a given orbital basis, which can be the full orbital space or an active subspace.
+It always computes the bare operator from the orbitals' basis set, so it cannot recover an :doc:`effective Hamiltonian <effective_hamiltonian_constructor>` from that Hamiltonian's orbitals.
 
 Conversion with :func:`~qdk_chemistry.plugins.pyscf.conversion.hamiltonian_to_scf` uses the
 :class:`~qdk_chemistry.data.Hamiltonian` object's stored one- and two-electron integrals and scalar core energy in its molecular-orbital basis,

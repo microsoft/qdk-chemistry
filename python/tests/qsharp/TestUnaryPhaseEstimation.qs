@@ -11,15 +11,17 @@
 /// `internal` `ApplySignedPowerSchedule` reachable from here.
 namespace QDKChemistry.TestUtils.UnaryPhaseEstimationTests {
 
-    import Std.Canon.ApplyToEach;
+    import Std.Arrays.Reversed;
+    import Std.Canon.ApplyQFT;
     import Std.Canon.ApplyXorInPlace;
-    import Std.Diagnostics.Fact;
     import Std.Math.AbsI;
+    import Std.ResourceEstimation.EnableMemoryComputeArchitecture;
+    import Std.ResourceEstimation.LeastRecentlyUsed;
+    import Std.StatePreparation.PreparePureStateD;
     import QDKChemistry.Utils.UnaryIteration.AddressQubits;
     import QDKChemistry.Utils.UnaryPhaseEstimation.ApplySignedPowerSchedule;
     import QDKChemistry.Utils.UnaryPhaseEstimation.ApplySignedPowerScheduleDirect;
     import QDKChemistry.Utils.UnaryPhaseEstimation.MakeUnaryQPECircuit;
-    import QDKChemistry.Utils.UnaryPhaseEstimation.PhaseRegisterSize;
 
     /// Checks the generic schedule against the explicit walk power.
     function TestMakeSignedPowerScheduleAgainstWalkOp(
@@ -73,13 +75,34 @@ namespace QDKChemistry.TestUtils.UnaryPhaseEstimationTests {
         ResetAll(qs);
     }
 
-    /// Runs `MakeUnaryQPECircuit` on a synthetic one-qubit walk with an exact eigenphase.
-    operation TestRunSyntheticWalkQpe(numQueries : Int, theta : Double, systemAngle : Double) : Result[] {
-        Fact(
-            2^PhaseRegisterSize(numQueries) == numQueries + 1,
-            "numQueries must be one less than a power of two",
-        );
+    /// Compare the placement-enabled factory against a traversal with one action at each leaf.
+    operation TestSignedPowerScheduleMemoryTraffic(
+        numQueries : Int,
+        computeCapacity : Int,
+        useFactory : Bool
+    ) : Unit {
+        let applyBlockEncoding = (register) => T(register[0]);
+        let applyReflection = (register) => Z(register[0]);
+        if useFactory {
+            let noop = QDKChemistry.Utils.PrepSelPrep.NoOpPrepare;
+            let _ = MakeUnaryQPECircuit(
+                noop, applyBlockEncoding, applyReflection, noop, noop, numQueries, 1, 0, 0, false, false, computeCapacity
+            );
+        } else {
+            EnableMemoryComputeArchitecture(computeCapacity, LeastRecentlyUsed());
+            use phase = Qubit[AddressQubits(numQueries + 1)];
+            use targets = Qubit[1];
+            ApplySignedPowerScheduleDirect(applyBlockEncoding, applyReflection, numQueries, Reversed(phase), targets);
+            Adjoint ApplyQFT(phase);
+            for q in phase {
+                let _ = MResetZ(q);
+            }
+            ResetAll(targets);
+        }
+    }
 
+    /// Runs `MakeUnaryQPECircuit` on a synthetic one-qubit walk with an exact eigenphase.
+    operation TestRunSyntheticWalkQpe(numQueries : Int, theta : Double, systemAngle : Double, window : Double[]) : Result[] {
         return MakeUnaryQPECircuit(
             (systems) => Ry(systemAngle, systems[0]),
             (qubits) => {
@@ -88,7 +111,7 @@ namespace QDKChemistry.TestUtils.UnaryPhaseEstimationTests {
                 Rz(theta, qubits[0]);
             },
             (qubits) => X(qubits[0]),
-            ApplyToEach(H, _),
+            PreparePureStateD(window, _),
             QDKChemistry.Utils.PrepSelPrep.NoOpPrepare,
             numQueries,
             1,

@@ -43,7 +43,8 @@ class UnitarySynthesisMapperSettings(Settings):
             "rotation_bit_precision",
             "int",
             10,
-            "Number of bits for rotation angle precision, from 1 to 30 inclusive.",
+            "Number of bits for rotation angles, from 1 to 30 inclusive. With one bit, Ry can only apply "
+            "I or -I, so rotations cannot transfer amplitude between basis states.",
             (1, 30),
         )
         self._set_default(

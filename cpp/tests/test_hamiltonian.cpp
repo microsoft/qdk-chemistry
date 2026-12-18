@@ -2175,6 +2175,28 @@ TEST_F(HamiltonianTest, FCIDUMPRejectsFourFoldTwoBodySymmetry) {
   EXPECT_EQ(buffer.str(), "existing content");
 }
 
+TEST_F(HamiltonianTest, FCIDUMPRejectsFourFoldCholeskyFactors) {
+  // A pair-symmetric and a pair-antisymmetric factor give integrals with
+  // 4-fold but not 8-fold symmetry. Rows are the pairs 00, 01, 10, 11.
+  Eigen::MatrixXd factors(4, 2);
+  factors.col(0) << 1.0, 0.25, 0.25, 0.5;
+  factors.col(1) << 0.0, 0.4, -0.4, 0.0;
+  Hamiltonian h(std::make_unique<CholeskyHamiltonianContainer>(
+      one_body, factors,
+      std::make_shared<ModelOrbitals>(2, model_spin_symmetry(true)),
+      core_energy, inactive_fock));
+
+  const std::string filename = "test.cholesky.hamiltonian.fcidump";
+  std::filesystem::remove(filename);
+  try {
+    h.to_fcidump_file(filename, 1, 1);
+    FAIL() << "Expected four-fold-symmetric FCIDUMP export to be rejected";
+  } catch (const std::runtime_error& error) {
+    EXPECT_NE(std::string(error.what()).find("8-fold"), std::string::npos);
+  }
+  EXPECT_FALSE(std::filesystem::exists(filename));
+}
+
 TEST_F(HamiltonianTest, SparseContainerFCIDUMPRequiresEightfoldClasses) {
   Eigen::SparseMatrix<double> sparse_one_body(2, 2);
   sparse_one_body.insert(0, 0) = 1.0;

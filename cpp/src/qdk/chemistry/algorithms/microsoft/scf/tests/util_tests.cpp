@@ -10,6 +10,7 @@
 #include <qdk/chemistry/scf/util/cache.h>
 #include <qdk/chemistry/scf/util/class_registry.h>
 #include <qdk/chemistry/scf/util/gauxc_util.h>
+#include <qdk/chemistry/scf/util/int1e.h>
 #include <qdk/chemistry/scf/util/singleton.h>
 
 #include <Eigen/Dense>
@@ -628,6 +629,45 @@ TEST(AtomGuessTest, RejectsInsufficientShellsForPerAtomEcpCounts) {
   RowMajorMatrix density = RowMajorMatrix::Zero(n, n);
   EXPECT_THROW(atom_guess(*mixed_basis, *mol, density.data()),
                std::runtime_error);
+}
+
+// Empty shell lists and per-atom missing shells must be rejected at
+// construction time: libint2::Engine segfaults when compute_shell_pairs
+// receives an empty basis (max_l == -1), and native SCF guesses (ASAHF/SOAD)
+// assume every atom in mol->n_atoms has at least one basis shell.
+TEST(AtomGuessTest, RejectsAtomWithZeroShells) {
+  // Guard directly against calling libint2::Engine on an empty shell list.
+  EXPECT_THROW(OneBodyIntegral::compute_shell_pairs({}), std::invalid_argument);
+
+  auto mol = std::make_shared<Molecule>();
+  mol->atomic_nums = {19, 6};
+  mol->n_atoms = 2;
+  mol->atomic_charges = {19, 6};
+  mol->total_nuclear_charge = 25;
+  mol->n_electrons = 24;
+  mol->charge = 1;
+  mol->multiplicity = 1;
+  mol->coords = {{{0.0, 0.0, 0.0}}, {{0.0, 0.0, 4.0}}};
+
+  // Build shells only for atom 1 (C), leaving atom 0 (K) with zero shells.
+  auto c_mol = std::make_shared<Molecule>();
+  c_mol->atomic_nums = {6};
+  c_mol->n_atoms = 1;
+  c_mol->atomic_charges = {6};
+  c_mol->total_nuclear_charge = 6;
+  c_mol->n_electrons = 6;
+  c_mol->coords = {{{0.0, 0.0, 4.0}}};
+  auto c_basis = BasisSet::from_database_json(c_mol, "cc-pvdz", BasisMode::RAW,
+                                              true, false);
+  auto shells = c_basis->shells;
+  for (auto& shell : shells) {
+    shell.atom_index = 1;
+  }
+  // BasisSet construction must reject the uncovered K atom instead of allowing
+  // an incomplete basis into SCF/initial-guess routines.
+  EXPECT_THROW(BasisSet(mol, shells, std::vector<Shell>{},
+                        std::vector<int>({0, 0}), BasisMode::RAW, true, false),
+               std::invalid_argument);
 }
 
 TEST(AtomGuessTest, CompareWithFileGuess) {

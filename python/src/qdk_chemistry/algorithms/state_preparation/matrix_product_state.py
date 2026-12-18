@@ -77,9 +77,8 @@ class MatrixProductStatePreparationSettings(Settings):
             "rotation_bit_precision",
             "int",
             10,
-            "Size of the phase gradient register, which sets the precision of every rotation "
-            "angle. The upper bound of 30 is a sanity limit as 2^-30 is far below chemical "
-            "accuracy.",
+            "Number of phase gradient qubits used to encode each rotation angle, from 1 to 30. "
+            "With one bit, Ry can only apply I or -I and cannot transfer amplitude between basis states.",
             (1, 30),
         )
         self._set_default(
@@ -104,15 +103,16 @@ class MatrixProductStatePreparation(StatePreparation):
     r"""Matrix Product State (MPS) state preparation.
 
     Implements the MPS state preparation algorithm based on :cite:`Berry2025` and :cite:`Rupprecht2026`,
-    which prepares the state one site at a time using an ancilla register that stores the virtual bond.
+    which prepares the state one site at a time. The last sites hold the virtual bond until they are prepared.
     Site zero is loaded as an initial state, and every later site is applied as an isometry from its
     left bond, held in the bond register, to its physical state and right bond. The nested
     ``unitary_synthesis`` circuit mapper synthesizes each isometry.
 
-    Sites with the ``('0', 'u', 'd', '2')`` physical basis are spatial
-    orbitals in the blocked Jordan-Wigner layout. Sites
-    with the ``('0', '1')`` physical basis are spinless modes in the
-    Jordan-Wigner layout.
+    A determinant-basis input must be a real, right-canonical MPS with orthogonality center zero.
+    Its amplitudes multiply creation operators in chain order, with alpha before beta
+    within each doubly occupied site. The circuit supplies the sign of the permutation
+    into Jordan-Wigner order. For spatial orbitals (``'0', 'u', 'd', '2'``), all alpha
+    modes precede all beta modes. Spinless sites (``'0', '1'``) use one qubit per mode.
 
     A charge- and spin-adapted (U(1) x SU(2)) MPS is loaded from its reduced tensors following
     :cite:`Hennefarth2026`. Its sector labels carry a
@@ -180,20 +180,24 @@ class MatrixProductStatePreparation(StatePreparation):
         ):
             labels = ", ".join(f"'{label}'" for label in _PHYSICAL_BASIS_LABELS[dimension])
             raise ValueError(f"MPS state preparation requires physical basis ordering ({labels}).")
-        # The bond register holds the largest bond, and at least one qubit.
-        ancilla_bits = max(1, (mps.max_bond_dimension() - 1).bit_length())
-        ancilla_dim = 1 << ancilla_bits
-        mapper, method = self._create_site_mapper(ancilla_bits)
+        qubits_per_site = (dimension - 1).bit_length()
+        bond_bits = (mps.max_bond_dimension() - 1).bit_length()
+        mapper, method = self._create_site_mapper()
 
         # Sites are synthesized from the last one so that each dense right factor V, which the
         # circuit of its site leaves out, can be absorbed into the right bond of the site before.
         syntheses: list[dict[str, Any]] = []
         right_factor: np.ndarray | None = None
+        # A right-canonical site's left bond fits in its physical qubits plus its right bond.
+        # Working backwards, grow the register from zero up to the largest bond width.
+        right_bits = 0
         for index in range(len(mps_sites) - 1, 0, -1):
+            left_bits = min(bond_bits, right_bits + qubits_per_site)
+            mapper.settings().update("num_input_qubits", left_bits)
             if method == "block_sparse":
-                matrix: np.ndarray | sparse.csc_array = self._sparse_site_isometry(mps_sites[index], ancilla_dim)
+                matrix: np.ndarray | sparse.csc_array = self._sparse_site_isometry(mps_sites[index], 1 << right_bits)
             else:
-                isometry = self._site_isometry(mps_sites[index], ancilla_dim)
+                isometry = self._site_isometry(mps_sites[index], 1 << right_bits)
                 if right_factor is not None:
                     bond = right_factor.shape[0]
                     isometry[:, :bond] = right_factor @ isometry[:, :bond]
@@ -204,7 +208,11 @@ class MatrixProductStatePreparation(StatePreparation):
                 raise ValueError(f"{_DESCRIPTION} requires isometric sites; site {index} is not: {error}") from error
             synthesis = mapper.synthesize(UnitaryRepresentation(container))
             right_factor = synthesis.pop("rightFactor", None)
+            if left_bits == right_bits + qubits_per_site:
+                # A square synthesis has no omitted factor.
+                right_factor = None
             syntheses.append(synthesis)
+            right_bits = left_bits
         syntheses.reverse()
 
         # With a left bond of dimension one the packed matrix is (physical, right). Dividing by the largest
@@ -227,10 +235,10 @@ class MatrixProductStatePreparation(StatePreparation):
         return method, {
             "initialStateVec": (vector / np.linalg.norm(vector)).tolist(),
             "numSites": mps.num_sites(),
-            "numQubitsPerSite": (dimension - 1).bit_length(),
+            "numQubitsPerSite": qubits_per_site,
             "siteToOrbitalOrder": mps.site_to_orbital_order(),
             "rotationBitPrecision": self._settings.get("rotation_bit_precision"),
-            "numAncillaQubits": ancilla_bits,
+            "numBondQubits": bond_bits,
             "siteDecompositions": syntheses,
         }
 
@@ -501,8 +509,8 @@ class MatrixProductStatePreparation(StatePreparation):
             shape=(4 * num_columns, num_columns),
         )
 
-    def _create_site_mapper(self, ancilla_bits: int) -> tuple[UnitarySynthesisMapper, str]:
-        """Return the nested site mapper, configured for the bond register, and its method.
+    def _create_site_mapper(self) -> tuple[UnitarySynthesisMapper, str]:
+        """Return the nested site mapper and its method.
 
         Raises:
             TypeError: If the ``unitary_synthesis`` setting does not refer to a unitary synthesis mapper.
@@ -521,8 +529,6 @@ class MatrixProductStatePreparation(StatePreparation):
                 f"{_DESCRIPTION} requires the unitary_synthesis_dense, unitary_synthesis_block_sparse or "
                 f"unitary_synthesis_householder circuit mapper, got {mapper.type_name()} '{mapper.name()}'."
             )
-        # The bond register is the input register; the site qubits are the added qubits.
-        mapper.settings().update("num_input_qubits", ancilla_bits)
         mapper.settings().update("rotation_bit_precision", self._settings.get("rotation_bit_precision"))
         return mapper, method
 

@@ -133,6 +133,12 @@ class QpeCircuitBuilder(Algorithm):
         num_system_qubits = self._num_system_qubits(qubit_hamiltonian, unitary_rep)
         circuit_mapper = self._create_nested("controlled_circuit_mapper")
         circuit_mapper.settings().update("control_indices", [0])
+        if (
+            self._settings.has("compute_capacity")
+            and self._settings.get("compute_capacity") > 0
+            and circuit_mapper.settings().has("placement_enabled")
+        ):
+            circuit_mapper.settings().update("placement_enabled", True)
         circuit = circuit_mapper.run(unitary_rep)
         width = circuit.num_qubits
         if width is None:

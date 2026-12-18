@@ -18,7 +18,7 @@ from qdk_chemistry.data.unitary_representation.containers.pauli_product_formula 
     ExponentiatedPauliTerm,
     PauliProductFormulaContainer,
 )
-from qdk_chemistry.utils.qsharp import QSHARP_UTILS, use_qsharp_context
+from qdk_chemistry.utils.qsharp import get_qsharp_context, use_qsharp_context
 
 from .helpers import apply_operation, assert_states_match_up_to_global_phase
 
@@ -27,7 +27,8 @@ _DENSE, _BLOCK_SPARSE, _HOUSEHOLDER = (
     "unitary_synthesis_block_sparse",
     "unitary_synthesis_householder",
 )
-# At the default 10 rotation bits every quantized angle is within 2^-10 of its target.
+# Ry rounds to a grid of 4*pi/2^b radians, so each angle is off by at most 2*pi/2^b modulo 4*pi.
+# This infidelity threshold is for the small circuits below, not a per-angle error bound.
 _INFIDELITY_TOLERANCE = 1e-3
 
 
@@ -65,9 +66,16 @@ def _assert_realizes(circuit, matrix, seed: int, preimage=None) -> None:
     op = circuit._qsharp_op
     num_ancillas = circuit.metadata.num_phase_gradient_ancillas
     if num_ancillas:
-        op = QSHARP_UTILS.CircuitComposition.MakeSharedAncillaOp(
-            op, QSHARP_UTILS.PhaseGradient.PreparePhaseGradientState, num_ancillas
-        )
+        # CircuitComposition.MakeSharedAncillaOp needs Ctl, which measurement-based synthesis lacks.
+        context = get_qsharp_context()
+        if not hasattr(context.code, "_TestWithPhaseGradient"):
+            context.eval(
+                "function _TestWithPhaseGradient(op : Qubit[] => Unit is Adj, numAncillas : Int) : Qubit[] => Unit {"
+                " (qs) => { within {"
+                " QDKChemistry.Utils.PhaseGradient.PreparePhaseGradientState(qs[Length(qs) - numAncillas...]);"
+                " } apply { op(qs); } } }"
+            )
+        op = context.code._TestWithPhaseGradient(op, num_ancillas)
     assert circuit.num_qubits == num_qubits + num_ancillas
     reverse = _bit_reversal(num_qubits)
     initial = np.zeros(1 << num_qubits)

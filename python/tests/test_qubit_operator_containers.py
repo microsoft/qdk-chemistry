@@ -46,7 +46,12 @@ from qdk_chemistry.data.qubit_operator.containers.sum_of_squares import (
 from qdk_chemistry.plugins.networkx import QDK_CHEMISTRY_HAS_NETWORKX
 from qdk_chemistry.utils.pauli_commutation import commutator_bound_first_order
 
-from .helpers import create_random_factorized_hamiltonian, create_test_orbitals
+from .helpers import (
+    create_dense_test_hamiltonian,
+    create_random_factorized_hamiltonian,
+    create_test_orbitals,
+    fourfold_average,
+)
 
 
 def _sum_of_squares_container() -> SumOfSquaresContainer:
@@ -455,6 +460,14 @@ class TestSumOfSquaresQubitMapper:
 
         with pytest.raises(ValueError, match=match):
             SumOfSquaresQubitMapper().run(Hamiltonian(factorized), mapping)
+
+    def test_rejects_a_hamiltonian_without_a_factorized_container(self) -> None:
+        """Dense integrals, here 4-fold symmetric as from downfolding, are rejected rather than mapped."""
+        two_body = fourfold_average(np.random.default_rng(1).normal(size=(2,) * 4))
+        hamiltonian = create_dense_test_hamiltonian(np.eye(2), two_body)
+
+        with pytest.raises(TypeError, match="DFTHCHamiltonianContainer"):
+            SumOfSquaresQubitMapper().run(hamiltonian, MajoranaMapping.jordan_wigner(4))
 
 
 def _run_builder(qubit_hamiltonian, builder_type, **settings):

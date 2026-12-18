@@ -2448,6 +2448,52 @@ class TestPyscfPlugin:
         assert scf_ecp.mol.multiplicity == 2
         assert scf_ecp.mol.nelectron == 19
 
+    def test_orbitals_to_scf_rounds_fractional_occupation_sums(self):
+        """Count electrons by rounding fractional occupation sums, not truncating them."""
+        scf_solver = algorithms.create("scf_solver", "pyscf")
+        _, wavefunction = scf_solver.run(create_water_structure(), 0, 1, "sto-3g")
+        orbitals = wavefunction.get_orbitals()
+
+        # Natural-orbital-like occupations of five electrons per spin, summing to just below 5 after round-off.
+        occupations = np.array([1.0, 0.99, 0.98, 0.97, 0.9, 0.1, 0.06 - 1e-12])
+        assert int(np.sum(occupations)) == 4
+        scf = orbitals_to_scf(orbitals, occupations, occupations)
+
+        assert scf.mol.nelectron == 10
+        assert scf.mol.charge == 0
+        assert scf.mol.spin == 0
+        assert np.array_equal(scf.mo_occ, 2 * occupations)
+
+        with pytest.raises(ValueError, match="integer number of electrons"):
+            orbitals_to_scf(orbitals, occupations - 0.1, occupations)
+
+    def test_orbitals_to_scf_allows_round_off_in_empty_spin_channel(self):
+        """Count zero electrons for a spin channel whose occupations sum to round-off noise."""
+        scf_solver = algorithms.create("scf_solver", "pyscf")
+        hydrogen = Structure(["H"], np.array([[0.0, 0.0, 0.0]]))
+        _, wavefunction = scf_solver.run(hydrogen, 0, 2, "6-31g")
+
+        scf = orbitals_to_scf(wavefunction.get_orbitals(), np.array([1.0, 0.0]), np.array([1e-16, 0.0]))
+
+        assert scf.mol.nelectron == 1
+        assert scf.mol.charge == 0
+        assert scf.mol.spin == 1
+
+    def test_orbitals_to_scf_sums_float32_occupations_in_float64(self):
+        """Count electrons from float32 occupations without float32 summation error or modifying the input."""
+        scf_solver = algorithms.create("scf_solver", "pyscf")
+        _, wavefunction = scf_solver.run(create_water_structure(), 0, 1, "sto-3g")
+
+        # The stored values sum to exactly 5, but float32 accumulation can give 4.9999995.
+        occupations = np.array([1, 1, 1, 1, 2**-24, 2**-22, 1 - 2**-24 - 2**-22], dtype=np.float32)
+        original = occupations.copy()
+        scf = orbitals_to_scf(wavefunction.get_orbitals(), occupations, occupations)
+
+        assert scf.mol.nelectron == 10
+        assert scf.mol.charge == 0
+        assert occupations.dtype == np.float32
+        assert np.array_equal(occupations, original)
+
     @pytest.mark.parametrize("constructor", ["qdk", "qdk_cholesky"])
     @pytest.mark.parametrize("relativity", ["sf-x2c", "sf-x2c-contracted"])
     def test_hamiltonian_to_scf_preserves_x2c_hamiltonian(self, constructor: str, relativity: str) -> None:
@@ -2629,6 +2675,55 @@ class TestPyscfPlugin:
         occupation = np.array([1.0, 0.0, 0.0])
         with pytest.raises(ValueError, match="8-fold" if defect == "fourfold" else "non-finite"):
             hamiltonian_to_scf(hamiltonian, occupation, occupation)
+
+    @pytest.mark.parametrize("block", ["alpha-alpha", "beta-beta"])
+    def test_hamiltonian_to_scf_rejects_fourfold_same_spin_blocks(self, block: str) -> None:
+        """Each same-spin block of an unrestricted Hamiltonian needs 8-fold symmetry, as a restricted one does."""
+        num_orbitals = 3
+        tensor = np.random.default_rng(706).normal(size=(num_orbitals,) * 4)
+        fourfold = (
+            tensor + tensor.transpose(2, 3, 0, 1) + tensor.transpose(1, 0, 3, 2) + tensor.transpose(3, 2, 1, 0)
+        ) / 4
+        eightfold = (fourfold + fourfold.transpose(1, 0, 2, 3)) / 2
+        alpha_alpha, beta_beta = (fourfold, eightfold) if block == "alpha-alpha" else (eightfold, fourfold)
+        one_body = np.diag([-1.0, -0.5, 0.5])
+        orbitals = data.ModelOrbitals(num_orbitals, SymmetryProduct([axes.spin(1, False)]))
+        hamiltonian = data.Hamiltonian(
+            data.CanonicalFourCenterHamiltonianContainer(
+                one_body,
+                one_body,
+                alpha_alpha.ravel(),
+                eightfold.ravel(),
+                beta_beta.ravel(),
+                orbitals,
+                0.0,
+                np.empty((0, 0)),
+                np.empty((0, 0)),
+            )
+        )
+        occupation = np.array([1.0, 0.0, 0.0])
+        with pytest.raises(ValueError, match=rf"PySCF \({block} block\) requires two-body integrals with 8-fold"):
+            hamiltonian_to_scf(hamiltonian, occupation, occupation)
+
+    def test_coupled_cluster_rejects_fourfold_two_body(self) -> None:
+        """The calculator builds its reference with hamiltonian_to_scf, so 4-fold integrals fail before CCSD."""
+        num_orbitals = 3
+        tensor = np.random.default_rng(706).normal(size=(num_orbitals,) * 4)
+        fourfold = (
+            tensor + tensor.transpose(2, 3, 0, 1) + tensor.transpose(1, 0, 3, 2) + tensor.transpose(3, 2, 1, 0)
+        ) / 4
+        orbitals = data.ModelOrbitals(num_orbitals, SymmetryProduct([axes.spin(1, True)]))
+        hamiltonian = data.Hamiltonian(
+            data.CanonicalFourCenterHamiltonianContainer(
+                np.diag([-1.0, -0.5, 0.5]), fourfold.ravel(), orbitals, 0.0, np.eye(num_orbitals)
+            )
+        )
+        reference = data.Wavefunction(
+            data.StateVectorContainer(data.Configuration.from_spin_half_string("200"), orbitals)
+        )
+        calculator = algorithms.create("dynamical_correlation_calculator", "pyscf_coupled_cluster")
+        with pytest.raises(ValueError, match="8-fold"):
+            calculator.run(Ansatz(hamiltonian, reference))
 
     def test_hamiltonian_to_scf_passes_symmetric_part_of_one_body_integrals(self) -> None:
         """Hermitian Hamiltonians pass the symmetric part of finite one-body integrals; others are rejected."""

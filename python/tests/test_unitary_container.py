@@ -9,6 +9,7 @@ import copy
 import json
 import pickle
 import tracemalloc
+from pathlib import Path
 from unittest.mock import Mock
 
 import h5py
@@ -151,6 +152,57 @@ class TestPauliProductFormulaContainer:
 
         assert pickle.loads(pickle.dumps(term)) == term
         assert copy.deepcopy(term) == term
+
+    @pytest.mark.parametrize("offsets", [(), (1, 3), (0, 2), (0, 2, 2, 3), (0, 1.0, 3), (False, 3), (0, 3)])
+    def test_invalid_layer_offsets(self, step_terms: list[ExponentiatedPauliTerm], offsets: tuple) -> None:
+        """Layer boundaries cover the step and contain only disjoint supports."""
+        with pytest.raises(ValueError, match="layer_offsets"):
+            PauliProductFormulaContainer(step_terms, 1, 2, layer_offsets=offsets)
+
+    def test_empty_layer_offsets(self) -> None:
+        """An empty product formula has one boundary and no layers."""
+        container = PauliProductFormulaContainer([], 1, 2, layer_offsets=(0,))
+        assert container.layer_offsets == (0,)
+
+    def test_layer_offsets_roundtrip(self, tmp_path: Path) -> None:
+        """Serialization preserves layers and numeric term ordering beyond ten terms."""
+        terms = [ExponentiatedPauliTerm({index % 3: "X"}, 0.01 * index) for index in range(12)]
+        container = PauliProductFormulaContainer(terms, 3, 3, scale=0.4, layer_offsets=(0, 3, 6, 9, 12))
+        restored_json = PauliProductFormulaContainer.from_json(json.loads(json.dumps(container.to_json())))
+        with h5py.File(tmp_path / "layered.h5", "w") as handle:
+            container.to_hdf5(handle)
+        with h5py.File(tmp_path / "layered.h5", "r") as handle:
+            restored_hdf5 = PauliProductFormulaContainer.from_hdf5(handle)
+        for restored in (restored_json, restored_hdf5):
+            assert restored.step_terms == tuple(terms)
+            assert restored.layer_offsets == container.layer_offsets
+            assert restored.step_reps == 3
+            assert restored.scale == 0.4
+
+    def test_reorder_layer_offsets(self, step_terms: list[ExponentiatedPauliTerm]) -> None:
+        """Reordering preserves scale while conservatively splitting declared layers."""
+        container = PauliProductFormulaContainer(step_terms, 2, 2, scale=0.4, layer_offsets=(0, 2, 3))
+        reordered = container.reorder_terms([1, 2, 0])
+        assert reordered.layer_offsets == (0, 1, 2, 3)
+        assert reordered.scale == 0.4
+
+    @pytest.mark.parametrize("cancel", [False, True])
+    def test_combine_layer_offsets(self, cancel: bool) -> None:
+        """Boundary fusion and cancellation retain valid layers on surviving terms."""
+        first = PauliProductFormulaContainer(
+            [ExponentiatedPauliTerm({0: "X"}, 0.1), ExponentiatedPauliTerm({1: "Z"}, 0.2)],
+            1,
+            3,
+            layer_offsets=(0, 2),
+        )
+        tail = [ExponentiatedPauliTerm({1: "Z"}, -0.2 if cancel else 0.3)]
+        if cancel:
+            tail.append(ExponentiatedPauliTerm({0: "X"}, -0.1))
+        tail.append(ExponentiatedPauliTerm({2: "Y"}, 0.4))
+        combined = first.combine(PauliProductFormulaContainer(tail, 1, 3))
+        assert combined.layer_offsets == ((0, 1) if cancel else (0, 2, 3))
+        assert len(combined.step_terms) == (1 if cancel else 3)
+        assert combined.step_terms[-1] == tail[-1]
 
     @pytest.mark.parametrize("step_reps", [0, -1])
     def test_non_positive_step_reps_raises(self, step_terms, step_reps):
@@ -516,6 +568,25 @@ class TestUnitaryMatrixContainer:
         # A dense 4096x4096 float64 array alone takes 128 MiB.
         assert peak < 8 * 1024 * 1024, f"peak was {peak / 2**20:.1f} MiB"
 
+    def test_sparse_validation_bounds_gram_storage(self):
+        """A shared row would make every entry of the Gram matrix nonzero."""
+        size = 1024
+        matrix = sparse.csc_array((np.ones(size), np.zeros(size, dtype=int), np.arange(size + 1)), shape=(size, size))
+        tracemalloc.start()
+        try:
+            with pytest.raises(ValueError, match="orthonormal"):
+                UnitaryMatrixContainer(matrix)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert peak < 8 * 1024 * 1024, f"peak was {peak / 2**20:.1f} MiB"
+
+        # The first and last columns must be compared even though they fall in different batches.
+        matrix = sparse.identity(size, format="csc")
+        matrix.indices[-1] = 0
+        with pytest.raises(ValueError, match="orthonormal"):
+            UnitaryMatrixContainer(matrix)
+
     @pytest.mark.parametrize("stored_sparse", [False, True], ids=["dense", "sparse"])
     def test_complex(self, stored_sparse):
         """Complex input is stored as float64 when its imaginary part is round-off and rejected otherwise."""
@@ -614,6 +685,24 @@ class TestUnitaryMatrixContainer:
         assert combined.is_sparse == (sparse.issparse(first) and sparse.issparse(second))
         expected = sparse.csc_array(second) @ sparse.csc_array(first)
         np.testing.assert_allclose(combined.to_dense(), expected.toarray(), atol=1e-14)
+
+    @pytest.mark.parametrize("store", [np.asarray, sparse.csc_array], ids=["dense", "sparse"])
+    def test_combine_with_roundoff(self, store):
+        """Composition uses the orthonormal factors, without changing the stored inputs."""
+        angle = np.deg2rad(16)
+        c, s = np.cos(angle), np.sin(angle)
+        rotation = np.array([[c, -s], [s, c]], dtype=np.float32)
+        step = UnitaryMatrixContainer(store(rotation))
+        combined = step.combine(step).combine(step)
+        unit = rotation.astype(float) / np.linalg.norm(rotation[:, 0].astype(float))
+        np.testing.assert_allclose(combined.to_dense(), unit @ unit @ unit, atol=1e-14, rtol=0)
+        np.testing.assert_array_equal(step.to_dense(), rotation)
+        assert combined.is_sparse == step.is_sparse
+
+        # The polar factor of a symmetric positive definite matrix is the identity.
+        column = UnitaryMatrixContainer(store([[1.0], [0.0]]))
+        near_identity = UnitaryMatrixContainer(store([[1.0, 6e-9], [6e-9, 1.0]]))
+        np.testing.assert_allclose(column.combine(near_identity).to_dense(), column.to_dense(), atol=1e-14)
 
     def test_combine_rejects_mismatch(self):
         """Different widths, a non-square second factor or another container type are rejected."""

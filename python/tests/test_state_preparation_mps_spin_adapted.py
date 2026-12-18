@@ -17,7 +17,7 @@ from scipy import sparse
 from qdk_chemistry.algorithms import create
 from qdk_chemistry.data import Configuration, MPSContainer, MPSSite, QubitOperator, Wavefunction
 from qdk_chemistry.data import symmetry as sym
-from qdk_chemistry.utils.qsharp import QSHARP_UTILS
+from qdk_chemistry.utils.qsharp import use_qsharp_context
 
 from .helpers import apply_operation, create_test_orbitals
 from .test_state_preparation_mps import _FIXTURES, _fixture_site_tensors, _target_state, make_mps, synthesis_ref
@@ -285,22 +285,21 @@ def test_matches_dense_matrix_product_state(mapper):
 
 
 @_MAPPERS
-def test_shared_phase_gradient_prepares_target(mapper):
+def test_shared_phase_gradient_prepares_target(qsharp_test_context, qsharp_test_utils, mapper):
     """Without its own gradient the circuit acts on [state | gradient], prepares the MPS and restores the gradient."""
     sites = _random_sites(*_RANDOM["singlet"])
     target = _target_state(make_mps(_right_canonical_tensors(_unfold(sites, 0), 4)))
-    circuit = create(
-        "state_prep",
-        "matrix_product_state",
-        unitary_synthesis=synthesis_ref(mapper),
-        rotation_bit_precision=8,
-        allocate_phase_gradient=False,
-    ).run(Wavefunction(_container(sites)))
-    assert circuit.metadata.num_phase_gradient_ancillas == 8
-    op = QSHARP_UTILS.CircuitComposition.MakeSharedAncillaOp(
-        circuit._qsharp_op, QSHARP_UTILS.PhaseGradient.PreparePhaseGradientState, 8
-    )
-    output = apply_operation(op, np.eye(1, 1 << circuit.num_qubits).ravel()).reshape(1 << 8, 1 << 8)
+    with use_qsharp_context(qsharp_test_context):
+        circuit = create(
+            "state_prep",
+            "matrix_product_state",
+            unitary_synthesis=synthesis_ref(mapper),
+            rotation_bit_precision=8,
+            allocate_phase_gradient=False,
+        ).run(Wavefunction(_container(sites)))
+        assert circuit.metadata.num_phase_gradient_ancillas == 8
+        op = qsharp_test_utils.MPSPreparationTests.TestMakeSharedPhaseGradientOp(circuit._qsharp_op, 8)
+        output = apply_operation(op, np.eye(1, 1 << circuit.num_qubits).ravel()).reshape(1 << 8, 1 << 8)
     np.testing.assert_allclose(output[:, 1:], 0.0, atol=1e-6, err_msg="phase gradient was not restored")
     assert np.abs(np.vdot(target, output[:, 0])) ** 2 > 1 - 1e-2
 

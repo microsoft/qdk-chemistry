@@ -305,6 +305,13 @@ block_sparse_isometry_synthesis(const Eigen::SparseMatrix<double>& isometry) {
   std::stable_sort(order.begin(), order.end(), [&](auto a, auto b) {
     return group_rows[a].size() > group_rows[b].size();
   });
+  // A group with fewer rows than columns would overrun the completion slots.
+  for (std::size_t g = 0; g < group_cols.size(); ++g) {
+    if (group_rows[g].size() < group_cols[g].size()) {
+      throw std::invalid_argument(
+          "Block-sparse isometry synthesis requires orthonormal columns.");
+    }
+  }
   // Lay the blocks out largest first, each followed by its completion.
   std::vector<Eigen::Index> row_permutation, column_permutation(rows);
   std::vector<Eigen::MatrixXd> blocks;
@@ -328,7 +335,7 @@ block_sparse_isometry_synthesis(const Eigen::SparseMatrix<double>& isometry) {
     }
     // The residual only grows, so reject before completing a too-large block.
     residual += std::pow(detail::isometry_residual(block), 2);
-    if (size < width || !(std::sqrt(residual) <= 1.0e-8 * cols)) {
+    if (!(std::sqrt(residual) <= 1.0e-8 * cols)) {
       throw std::invalid_argument(
           "Block-sparse isometry synthesis requires orthonormal columns.");
     }

@@ -10,7 +10,7 @@ namespace QDKChemistry.Utils.UnaryPhaseEstimation {
     import Std.ResourceEstimation.EnableMemoryComputeArchitecture;
     import Std.ResourceEstimation.IsResourceEstimating;
     import Std.ResourceEstimation.LeastRecentlyUsed;
-    import Std.ResourceEstimation.RepeatEstimates;
+    import QDKChemistry.Utils.Loop.ResourceEstimateLoopAdjoint;
     import QDKChemistry.Utils.UnaryIteration.AddressQubits;
     import QDKChemistry.Utils.UnaryIteration.UnaryIterationWithControl;
 
@@ -70,11 +70,9 @@ namespace QDKChemistry.Utils.UnaryPhaseEstimation {
         if IsResourceEstimating() {
             UnaryIterationWithControl(phaseReg, numQueries + 1, (slot, selected) => {
                 if slot == 0 {
-                    within {
-                        RepeatEstimates(numQueries);
-                    } apply {
-                        ApplySignedPowerSlot(applyBlockEncoding, applyReflection, true, selected, allQubits);
-                    }
+                    ResourceEstimateLoopAdjoint(numQueries, 2, _ =>
+                        ApplySignedPowerSlot(applyBlockEncoding, applyReflection, true, selected, allQubits)
+                    );
                 } elif slot == numQueries {
                     ApplySignedPowerSlot(applyBlockEncoding, applyReflection, false, selected, allQubits);
                 }
@@ -93,6 +91,10 @@ namespace QDKChemistry.Utils.UnaryPhaseEstimation {
     /// Build a unary-iteration QPE circuit for an arbitrary (non-power-of-two) query count.
     /// Lee et al. Even More Efficient Quantum Computations of Chemistry Through Tensor Hypercontraction.
     /// https://journals.aps.org/prxquantum/abstract/10.1103/PRXQuantum.2.030305
+    ///
+    /// `phaseQubitPrep` must put the window amplitude of slot `t` on the register value `t` with
+    /// `phaseQubits[0]` as the most significant bit, as the schedule and the inverse QFT read it, and
+    /// leave values past `numQueries` empty.
     ///
     /// `numAncillas` counts the block ancilla the walk reflects about. The `numSharedAncillas`
     /// shared qubits sit past them: `prepareSharedOp` initializes them once around the query
@@ -146,13 +148,12 @@ namespace QDKChemistry.Utils.UnaryPhaseEstimation {
                 blockEncodingUsesShared
                 ? (register) => applyBlockEncoding(register + sharedQubits)
                 | applyBlockEncoding;
-            ApplySignedPowerSchedule(
-                blockEncoding,
-                applyReflection,
-                numQueries,
-                Reversed(phaseQubits),
-                allTargets
-            );
+            // Batching slots at the first leaf hides the unary tree's intervening memory accesses.
+            if computeCapacity > 0 {
+                ApplySignedPowerScheduleDirect(blockEncoding, applyReflection, numQueries, Reversed(phaseQubits), allTargets);
+            } else {
+                ApplySignedPowerSchedule(blockEncoding, applyReflection, numQueries, Reversed(phaseQubits), allTargets);
+            }
         }
 
         Adjoint ApplyQFT(phaseQubits);
