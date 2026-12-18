@@ -281,8 +281,9 @@ def test_folded_h2_singlet_has_ground_state_energy(mapper):
 @_MAPPERS
 def test_matches_dense_matrix_product_state(mapper):
     """The spin-adapted circuit and the dense circuit on the determinant form prepare the same state."""
-    sites = _random_sites(*_RANDOM["doublet"])
-    determinant = make_mps(_right_canonical_tensors(_unfold(sites, 1), _RANDOM["doublet"][0]))
+    # Three sites suffice to exercise all four fusion channels.
+    sites = _random_sites(num_sites=3, num_electrons=3, two_spin=1, max_multiplicity=3, seed=2)
+    determinant = make_mps(_right_canonical_tensors(_unfold(sites, 1), len(sites)))
     circuit = create(
         "state_prep",
         "matrix_product_state",
