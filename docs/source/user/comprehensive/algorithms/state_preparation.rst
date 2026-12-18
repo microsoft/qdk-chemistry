@@ -306,6 +306,7 @@ For tensors with symmetry blocks, select ``unitary_synthesis_block_sparse``:
 
 Both methods require an adaptive target profile.
 ``rotation_bit_precision`` sets the angle precision in bits (1 through 30, default 10).
+At one bit the rotations cannot transfer amplitude between basis states.
 With ``allocate_phase_gradient=False``, the caller must supply a prepared phase gradient of that width after the state register and exclude it from reflections about zero.
 
 Related classes

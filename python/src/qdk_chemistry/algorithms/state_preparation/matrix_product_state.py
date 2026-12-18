@@ -57,9 +57,8 @@ class MatrixProductStatePreparationSettings(Settings):
             "rotation_bit_precision",
             "int",
             10,
-            "Size of the phase gradient register, which sets the precision of every rotation "
-            "angle. The upper bound of 30 is a sanity limit as 2^-30 is far below chemical "
-            "accuracy.",
+            "Number of phase gradient qubits used to encode each rotation angle, from 1 to 30. "
+            "With one bit, Ry can only apply I or -I and cannot transfer amplitude between basis states.",
             (1, 30),
         )
         self._set_default(
