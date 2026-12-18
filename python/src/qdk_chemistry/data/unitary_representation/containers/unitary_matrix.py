@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -16,11 +17,29 @@ from qdk_chemistry.data._hashing import _hash_array, _hash_bool, _hash_str
 from qdk_chemistry.data.unitary_representation.containers.base import UnitaryContainer
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     import h5py
 
 __all__ = ["UnitaryMatrixContainer"]
 
-_ORTHONORMALITY_TOLERANCE = 1.0e-8  # Per-column Frobenius norm of M^H M - I, as in the C++ synthesis.
+_ORTHONORMALITY_TOLERANCE = 1.0e-8  # Frobenius norm limit per column, as in the C++ synthesis.
+
+
+def _gram_blocks(matrix: np.ndarray | sparse.csc_array) -> Iterator[tuple[slice, np.ndarray | sparse.csc_array]]:
+    """Yield column ranges and the corresponding columns of M.T @ M - I."""
+    cols = matrix.shape[1]
+    if not sparse.issparse(matrix):
+        yield slice(None), matrix.T @ matrix - np.eye(cols)
+        return
+
+    # One shared row can fill the entire Gram matrix. Compare each batch against all columns.
+    transpose = matrix.T.tocsc()
+    identity = sparse.identity(cols, format="csc")
+    batch_size = 64
+    for start in range(0, cols, batch_size):
+        batch = slice(start, start + batch_size)
+        yield batch, transpose @ matrix[:, batch] - identity[:, batch]
 
 
 class UnitaryMatrixContainer(UnitaryContainer):
@@ -63,17 +82,16 @@ class UnitaryMatrixContainer(UnitaryContainer):
             raise ValueError(f"UnitaryMatrixContainer requires between 1 and {rows} columns, got {cols}.")
         if not np.all(np.isfinite(values)):
             raise ValueError("UnitaryMatrixContainer requires a finite matrix.")
-        if sparse.issparse(stored):
-            # Keep the residual sparse: a dense m-by-m Gram matrix would dominate memory for wide isometries.
-            residual = np.linalg.norm(sparse.csc_array(stored.T @ stored - sparse.identity(cols, format="csc")).data)
-        else:
-            residual = np.linalg.norm(stored.T @ stored - np.eye(cols))
-        if not residual <= _ORTHONORMALITY_TOLERANCE * cols:
-            raise ValueError(
-                "UnitaryMatrixContainer requires orthonormal columns; "
-                f"the Frobenius norm of M^H @ M - I is {residual:.3e}."
-            )
+        residual = 0.0
+        for _, error in _gram_blocks(stored):
+            residual = math.hypot(residual, np.linalg.norm(error.data if sparse.issparse(error) else error))
+            if not residual <= _ORTHONORMALITY_TOLERANCE * cols:
+                raise ValueError(
+                    "UnitaryMatrixContainer requires orthonormal columns; "
+                    f"the Frobenius norm of M^T @ M - I is at least {residual:.3e}."
+                )
         self._matrix = stored
+        self._residual = residual
         super().__init__()
 
     @staticmethod
@@ -135,18 +153,32 @@ class UnitaryMatrixContainer(UnitaryContainer):
         """
         raise NotImplementedError("UnitaryMatrixContainer has no Hamiltonian to recover eigenvalues for.")
 
+    def _for_composition(self) -> np.ndarray | sparse.csc_array:
+        """Remove accumulated round-off without changing the stored matrix."""
+        matrix = self._matrix
+        bound = self._residual
+        # Leave room for both operands even when the product has only one column.
+        while bound > _ORTHONORMALITY_TOLERANCE / 4:
+            if bound >= 1:
+                raise ValueError("Matrix is too far from orthonormal for polar refinement.")
+            # One Newton-Schulz polar step sends E = M.T @ M - I to (E^3 - 3E^2)/4, so ||E'|| <= ||E||^2.
+            blocks = [matrix[:, batch] - 0.5 * (matrix @ error) for batch, error in _gram_blocks(matrix)]
+            matrix = sparse.hstack(blocks, format="csc") if self.is_sparse else blocks[0]
+            bound *= bound
+        return matrix
+
     def combine(self, other: UnitaryContainer) -> UnitaryMatrixContainer:
-        """Return ``other.matrix @ self.matrix``, stored sparse only when both factors are sparse.
+        """Apply ``other`` after ``self``, correcting orthonormality drift before multiplication.
 
         Args:
             other: Square container on the same register, applied after this one.
 
         Returns:
-            UnitaryMatrixContainer: The product.
+            UnitaryMatrixContainer: The product, stored sparse only when both factors are sparse.
 
         Raises:
             TypeError: If ``other`` is not a :class:`UnitaryMatrixContainer`.
-            ValueError: If ``other`` is not square or has a different register width.
+            ValueError: If ``other`` is not square, has a different width, or an operand cannot be refined.
 
         """
         if not isinstance(other, UnitaryMatrixContainer):
@@ -157,7 +189,7 @@ class UnitaryMatrixContainer(UnitaryContainer):
             )
         if not other.is_square:
             raise ValueError("Only a square UnitaryMatrixContainer can be appended after another.")
-        return UnitaryMatrixContainer(other._matrix @ self._matrix)  # noqa: SLF001
+        return UnitaryMatrixContainer(other._for_composition() @ self._for_composition())  # noqa: SLF001
 
     def _hash_update(self, h) -> None:
         """Feed identifying data into the hasher."""
