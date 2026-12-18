@@ -280,6 +280,34 @@ and share a compatible gradient between trial-state preparation and its
 block encoding. Standard and iterative QPE do not initialize shared
 gradients; use a self-contained preparation for those paths.
 
+Matrix product state
+~~~~~~~~~~~~~~~~~~~~
+
+.. rubric:: Factory name: ``"matrix_product_state"``
+
+:class:`~qdk_chemistry.algorithms.state_preparation.matrix_product_state.MatrixProductStatePreparation` prepares a real, right-canonical :class:`~qdk_chemistry.data.MPSContainer` with its orthogonality center at site zero.
+Pass the container wrapped in a :class:`~qdk_chemistry.data.Wavefunction` to ``run``.
+The circuit loads the first site and applies an isometry for each remaining site :cite:`Berry2025,Rupprecht2026`.
+The last sites hold the virtual bond until those sites are prepared, so a reflection can undo the preparation without discarding the bond.
+
+Use the same physical basis at every site: ``('0', '1')`` for spinless modes or ``('0', 'u', 'd', '2')`` for spatial orbitals.
+The input amplitudes multiply creation operators in chain order, with alpha before beta on a doubly occupied site.
+The circuit applies the fermionic signs needed to put the modes in Jordan-Wigner order, with all alpha modes before all beta modes for spatial orbitals.
+
+The ``unitary_synthesis`` setting defaults to ``unitary_synthesis_dense``.
+For tensors with symmetry blocks, select ``unitary_synthesis_block_sparse``:
+
+.. tab:: Python API
+
+   .. literalinclude:: ../../../_static/examples/python/state_preparation.py
+      :language: python
+      :start-after: # start-cell-configure-matrix-product-state
+      :end-before: # end-cell-configure-matrix-product-state
+
+Both methods require an adaptive target profile.
+``rotation_bit_precision`` sets the angle precision in bits (1 through 30, default 10).
+With ``allocate_phase_gradient=False``, the caller must supply a prepared phase gradient of that width after the state register and exclude it from reflections about zero.
+
 Related classes
 ---------------
 

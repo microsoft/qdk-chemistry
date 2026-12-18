@@ -8,11 +8,15 @@ namespace QDKChemistry.Utils.MPSStatePrep {
 
     import Std.Arrays.All;
     import Std.Arrays.Enumerated;
+    import Std.Arrays.Flattened;
+    import Std.Arrays.Mapped;
     import Std.Arrays.MappedOverRange;
+    import Std.Arrays.Reversed;
     import Std.Arrays.Sorted;
     import Std.Arrays.Subarray;
     import Std.Diagnostics.Fact;
     import Std.Math.BitSizeI;
+    import Std.Math.MinI;
     import QDKChemistry.Utils.IsometrySynthesis.ApplyDenseIsometry;
     import QDKChemistry.Utils.IsometrySynthesis.ApplySparseIsometry;
     import QDKChemistry.Utils.IsometrySynthesis.DenseIsometrySynthesis;
@@ -73,7 +77,7 @@ namespace QDKChemistry.Utils.MPSStatePrep {
         siteDecompositions : 'Site[],
         applySite : ('Site, Qubit[], Qubit[], Qubit[], Qubit[]) => Unit is Adj,
         state : Qubit[],
-        ancilla : Qubit[],
+        numBondQubits : Int,
         phaseGradient : Qubit[]
     ) : Unit is Adj {
         Fact(Length(siteDecompositions) == numSites - 1, "MPS preparation needs one decomposition per site after the first.");
@@ -88,12 +92,17 @@ namespace QDKChemistry.Utils.MPSStatePrep {
         let qubitsPerSite = Length(state) / numSites;
         let initialBondBits = BitSizeI(Length(initialStateVec) / (1 <<< qubitsPerSite) - 1);
         Fact(
-            Length(initialStateVec) == 1 <<< (qubitsPerSite + initialBondBits) and initialBondBits <= Length(ancilla),
+            Length(initialStateVec) == 1 <<< (qubitsPerSite + initialBondBits) and initialBondBits <= numBondQubits and numBondQubits <= Length(state) - qubitsPerSite,
             "The initial state must cover the first site and a power-of-two part of the bond register."
         );
         let rotationBitPrecision = Length(phaseGradient);
 
-        let initReg = ancilla[...initialBondBits - 1] + MPSSiteQubits(state, numSites, siteToOrbitalOrder[0]);
+        // Keep the bond on the last sites, last site first and alpha before beta within a site.
+        // As the bond shrinks its high bits become physical qubits. Nothing is discarded, even
+        // when a reflection applies the adjoint to a state other than the one prepared here.
+        let sites = Mapped(orbital -> MPSSiteQubits(state, numSites, orbital), siteToOrbitalOrder);
+        let bond = Flattened(Reversed(sites))[...numBondQubits - 1];
+        let initReg = bond[...initialBondBits - 1] + sites[0];
         QROMStatePrepare(
             new QROMStatePrepParams {
                 amplitudes = initialStateVec,
@@ -106,66 +115,43 @@ namespace QDKChemistry.Utils.MPSStatePrep {
 
         {
             use angleReg = Qubit[rotationBitPrecision];
-            for siteIdx in 0..numSites - 2 {
-                let newSite = MPSSiteQubits(state, numSites, siteToOrbitalOrder[siteIdx + 1]);
-                applySite(siteDecompositions[siteIdx], ancilla, newSite, phaseGradient, angleReg);
+            for i in 1..numSites - 1 {
+                let rightBits = MinI(numBondQubits, (numSites - i - 1) * qubitsPerSite);
+                let target = bond[...rightBits - 1] + sites[i];
+                let leftBits = MinI(numBondQubits, Length(target));
+                applySite(siteDecompositions[i - 1], target[...leftBits - 1], target[leftBits...], phaseGradient, angleReg);
             }
         }
         ApplyMPSFermionicOrderSigns(siteToOrbitalOrder, state);
     }
 
-    /// Applies `prepare(state, ancilla, phaseGradient)` to the first `numStateQubits` qubits of
-    /// `state`, leaving any later ones untouched, with phase gradient and bond registers allocated
-    /// here; see `PrepareMPSOnRegister`.
+    /// Prepares the MPS on the first `numStateQubits` qubits, leaving any later ones untouched.
     internal operation PrepareMPSOnState(
         numStateQubits : Int,
-        numAncillaQubits : Int,
         rotationBitPrecision : Int,
-        prepare : (Qubit[], Qubit[], Qubit[]) => Unit is Adj,
+        prepare : (Qubit[], Qubit[]) => Unit is Adj,
         state : Qubit[]
     ) : Unit is Adj {
         use phaseGradient = Qubit[rotationBitPrecision];
         within {
             PreparePhaseGradientState(phaseGradient);
         } apply {
-            PrepareMPSOnRegister(numStateQubits, numAncillaQubits, rotationBitPrecision, prepare, state[...numStateQubits - 1] + phaseGradient);
+            prepare(state[...numStateQubits - 1], phaseGradient);
         }
     }
 
-    /// Applies `prepare(state, ancilla, phaseGradient)` to `qs` = `[state | phaseGradient]`
-    /// with a bond register `ancilla` allocated here.
-    ///
-    /// The last `rotationBitPrecision` qubits of `qs` are a caller-owned register prepared by
-    /// `PreparePhaseGradientState`. Quantized rotations return `ancilla` to |0⟩ only up to
-    /// rotation quantization error, so
-    /// it is reset before release in both directions. The operation and its adjoint are
-    /// therefore inverse only up to that error, which is of the same order as the preparation
-    /// error in `state`.
+    /// Applies `prepare` to `[state | phaseGradient]` with a caller-prepared phase gradient.
     internal operation PrepareMPSOnRegister(
         numStateQubits : Int,
-        numAncillaQubits : Int,
         rotationBitPrecision : Int,
-        prepare : (Qubit[], Qubit[], Qubit[]) => Unit is Adj,
+        prepare : (Qubit[], Qubit[]) => Unit is Adj,
         qs : Qubit[]
     ) : Unit is Adj {
-        body (...) {
-            Fact(
-                Length(qs) == numStateQubits + rotationBitPrecision,
-                "The register must hold the MPS state followed by the phase gradient."
-            );
-            use ancilla = Qubit[numAncillaQubits];
-            prepare(qs[...numStateQubits - 1], ancilla, qs[numStateQubits...]);
-            ResetAll(ancilla);
-        }
-        adjoint (...) {
-            Fact(
-                Length(qs) == numStateQubits + rotationBitPrecision,
-                "The register must hold the MPS state followed by the phase gradient."
-            );
-            use ancilla = Qubit[numAncillaQubits];
-            Adjoint prepare(qs[...numStateQubits - 1], ancilla, qs[numStateQubits...]);
-            ResetAll(ancilla);
-        }
+        Fact(
+            Length(qs) == numStateQubits + rotationBitPrecision,
+            "The register must hold the MPS state followed by the phase gradient."
+        );
+        prepare(qs[...numStateQubits - 1], qs[numStateQubits...]);
     }
 
     /// Parameters of a composable MPS sequential state preparation with dense site isometries.
@@ -175,23 +161,23 @@ namespace QDKChemistry.Utils.MPSStatePrep {
         numQubitsPerSite : Int,
         siteToOrbitalOrder : Int[],
         rotationBitPrecision : Int,
-        numAncillaQubits : Int,
+        numBondQubits : Int,
         siteDecompositions : DenseIsometrySynthesis[],
     }
 
     /// `PrepareMPS` with the site isometries applied by `ApplyDenseIsometry`.
-    operation MPSSequential(params : MPSSequentialParams, state : Qubit[], ancilla : Qubit[], phaseGradient : Qubit[]) : Unit is Adj {
-        PrepareMPS(params.initialStateVec, params.numSites, params.siteToOrbitalOrder, params.siteDecompositions, ApplyDenseIsometry, state, ancilla, phaseGradient);
+    operation MPSSequential(params : MPSSequentialParams, state : Qubit[], phaseGradient : Qubit[]) : Unit is Adj {
+        PrepareMPS(params.initialStateVec, params.numSites, params.siteToOrbitalOrder, params.siteDecompositions, ApplyDenseIsometry, state, params.numBondQubits, phaseGradient);
     }
 
     /// Returns `MPSSequential` on the state register, with its own phase gradient; see `PrepareMPSOnState`.
     function MakeMPSSequentialOp(params : MPSSequentialParams) : Qubit[] => Unit is Adj {
-        PrepareMPSOnState(params.numQubitsPerSite * params.numSites, params.numAncillaQubits, params.rotationBitPrecision, MPSSequential(params, _, _, _), _)
+        PrepareMPSOnState(params.numQubitsPerSite * params.numSites, params.rotationBitPrecision, MPSSequential(params, _, _), _)
     }
 
     /// Returns `MPSSequential` on `[state | phaseGradient]`; see `PrepareMPSOnRegister`.
     function MakeMPSSequentialOpWithPhaseGradient(params : MPSSequentialParams) : Qubit[] => Unit is Adj {
-        PrepareMPSOnRegister(params.numQubitsPerSite * params.numSites, params.numAncillaQubits, params.rotationBitPrecision, MPSSequential(params, _, _, _), _)
+        PrepareMPSOnRegister(params.numQubitsPerSite * params.numSites, params.rotationBitPrecision, MPSSequential(params, _, _), _)
     }
 
     /// Circuit entry point for `MPSSequential`, leaving the state on the allocated qubits.
@@ -207,23 +193,23 @@ namespace QDKChemistry.Utils.MPSStatePrep {
         numQubitsPerSite : Int,
         siteToOrbitalOrder : Int[],
         rotationBitPrecision : Int,
-        numAncillaQubits : Int,
+        numBondQubits : Int,
         siteDecompositions : SparseIsometrySynthesis[],
     }
 
     /// `PrepareMPS` with the site isometries applied by `ApplySparseIsometry`.
-    operation MPSSparse(params : MPSSparseParams, state : Qubit[], ancilla : Qubit[], phaseGradient : Qubit[]) : Unit is Adj {
-        PrepareMPS(params.initialStateVec, params.numSites, params.siteToOrbitalOrder, params.siteDecompositions, ApplySparseIsometry, state, ancilla, phaseGradient);
+    operation MPSSparse(params : MPSSparseParams, state : Qubit[], phaseGradient : Qubit[]) : Unit is Adj {
+        PrepareMPS(params.initialStateVec, params.numSites, params.siteToOrbitalOrder, params.siteDecompositions, ApplySparseIsometry, state, params.numBondQubits, phaseGradient);
     }
 
     /// Returns `MPSSparse` on the state register, with its own phase gradient; see `PrepareMPSOnState`.
     function MakeMPSSparseOp(params : MPSSparseParams) : Qubit[] => Unit is Adj {
-        PrepareMPSOnState(params.numQubitsPerSite * params.numSites, params.numAncillaQubits, params.rotationBitPrecision, MPSSparse(params, _, _, _), _)
+        PrepareMPSOnState(params.numQubitsPerSite * params.numSites, params.rotationBitPrecision, MPSSparse(params, _, _), _)
     }
 
     /// Returns `MPSSparse` on `[state | phaseGradient]`; see `PrepareMPSOnRegister`.
     function MakeMPSSparseOpWithPhaseGradient(params : MPSSparseParams) : Qubit[] => Unit is Adj {
-        PrepareMPSOnRegister(params.numQubitsPerSite * params.numSites, params.numAncillaQubits, params.rotationBitPrecision, MPSSparse(params, _, _, _), _)
+        PrepareMPSOnRegister(params.numQubitsPerSite * params.numSites, params.rotationBitPrecision, MPSSparse(params, _, _), _)
     }
 
     /// Circuit entry point for `MPSSparse`, leaving the state on the allocated qubits.

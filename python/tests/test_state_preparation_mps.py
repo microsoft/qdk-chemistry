@@ -37,12 +37,10 @@ from qdk_chemistry.data import (
     MPSSite,
     Orbitals,
     QubitOperator,
-    UnitaryMatrixContainer,
-    UnitaryRepresentation,
     Wavefunction,
 )
 from qdk_chemistry.data import symmetry as sym
-from qdk_chemistry.utils.qsharp import use_qsharp_context
+from qdk_chemistry.utils.qsharp import QSHARP_UTILS, use_qsharp_context
 
 from .helpers import apply_operation, create_test_basis_set, create_test_orbitals, create_test_wavefunction
 
@@ -85,25 +83,21 @@ def synthesis_ref(method: str) -> AlgorithmRef:
     return AlgorithmRef("circuit_mapper", f"unitary_synthesis_{method}")
 
 
-def preparation_data(mps: MPSContainer, method: str = "dense") -> dict:
-    """Return the Q# MPS Params fields of a container using the selected site synthesis method."""
+def preparation_data(mps: MPSContainer) -> dict:
+    """Return the Q# MPS parameters for dense synthesis."""
     preparer = MatrixProductStatePreparation()
-    preparer.settings().update("unitary_synthesis", synthesis_ref(method))
-    preparer.settings().update("rotation_bit_precision", _AGREEMENT_PRECISION)
     return preparer._generate_preparation_data(mps)[1]
 
 
-def simulate_mps_preparation(qsharp_test_utils, params: dict, method: str):
-    """Run the preparation with its bond register exposed and post-select that register on ``|0>``."""
-    tests = qsharp_test_utils.MPSPreparationTests
-    make_op = tests.TestMakeMPSSparseOp if method == "block_sparse" else tests.TestMakeMPSSequentialOp
-    num_state_qubits = params["numQubitsPerSite"] * params["numSites"]
-    num_bond_qubits = params["numAncillaQubits"]
-    initial = np.eye(1, 1 << (num_state_qubits + num_bond_qubits)).ravel()
-    output = apply_operation(make_op(params), initial)
-    state = output.reshape(1 << num_state_qubits, 1 << num_bond_qubits)[:, 0]
-    probability = float(np.sum(np.abs(state) ** 2))
-    return probability, state / np.sqrt(probability)
+def simulate_mps_preparation(wavefunction: Wavefunction, method: str) -> np.ndarray:
+    """Return the state prepared by the public circuit without postselection."""
+    circuit = create(
+        "state_prep",
+        "matrix_product_state",
+        unitary_synthesis=synthesis_ref(method),
+        rotation_bit_precision=_AGREEMENT_PRECISION,
+    ).run(wavefunction)
+    return apply_operation(circuit._qsharp_op, np.eye(1, 1 << circuit.num_qubits).ravel())
 
 
 # File-backed mps_h2 / mps_spin fixtures; see the module docstring.
@@ -224,13 +218,13 @@ def test_run_rejects_invalid_input(make_wavefunction, settings, error, message):
 
 # MPS state preparation composed with Trotterized QPE to recover classical eigenvalues.
 
-# Per fixture, ``(evolution_time, num_divisions)`` keep the second-order Trotter error below 2e-5
-# (mps_h2) and 4e-4 (mps_spin) in operator norm. Each tolerance exceeds half the energy bin width
-# 2π/(evolution_time·2**_QPE_NUM_BITS), 0.041 and 0.020, plus that Trotter error.
+# Choose times that put the ground phases near the centers of bins 23 and 41.
+# The tolerances allow half a bin in energy (pi / (time * 2**num_bits)) plus Trotter bias.
+# The most frequent bin in a finite sample need not be the nearest one.
 _QPE_NUM_BITS = 7
 _QPE_PROBLEM = {
     # Per fixture: evolution_time, trotter_num_divisions, energy_tolerance.
-    "mps_h2": (0.6, 8, 0.05),
+    "mps_h2": (0.61, 8, 0.05),
     "mps_spin": (1.2, 16, 0.03),
 }
 
@@ -280,20 +274,13 @@ _AGREEMENT_TOLERANCE = 1e-3
 
 @pytest.mark.parametrize("reversed_order", [False, True], ids=["identity-order", "reversed-order"])
 @pytest.mark.parametrize("fixture_name", ["mps_h2", "mps_spin"])
-def test_dense_and_block_sparse_prepare_same_state(
-    qsharp_test_context, qsharp_test_utils, fixture_name, reversed_order
-):
+def test_dense_and_block_sparse_prepare_same_state(fixture_name, reversed_order):
     """The dense circuit, with absorbed right factors, and the block-sparse circuit prepare the same state."""
     order = tuple(reversed(_identity_order(fixture_name))) if reversed_order else _identity_order(fixture_name)
-    mps = _fixture_mps(fixture_name, order)
-    states = {}
-    with use_qsharp_context(qsharp_test_context):
-        for method in ("dense", "block_sparse"):
-            probability, states[method] = simulate_mps_preparation(
-                qsharp_test_utils, preparation_data(mps, method), method
-            )
-            assert probability > 1 - _AGREEMENT_TOLERANCE, method
-    assert np.abs(np.vdot(states["dense"], states["block_sparse"])) ** 2 > 1 - _AGREEMENT_TOLERANCE
+    wavefunction = Wavefunction(_fixture_mps(fixture_name, order))
+    dense = simulate_mps_preparation(wavefunction, "dense")
+    block_sparse = simulate_mps_preparation(wavefunction, "block_sparse")
+    assert np.abs(np.vdot(dense, block_sparse)) ** 2 > 1 - _AGREEMENT_TOLERANCE
 
 
 def test_sparse_site_isometry_scatters_symmetry_blocks():
@@ -367,25 +354,16 @@ def _target_state(mps: MPSContainer) -> np.ndarray:
 
 
 @_METHODS
-def test_multi_site_mps_matches_contraction(qsharp_test_context, qsharp_test_utils, method):
-    """A four-site MPS with unequal bonds, a nontrivial right factor and a permuted order prepares its contraction."""
-    mps = make_mps(_random_right_canonical_tensors([1, 4, 3, 2, 1], 4, seed=11), site_to_orbital_order=(2, 0, 3, 1))
-    if method == "dense":
-        last = MatrixProductStatePreparation._site_isometry(mps.sites()[-1], ancilla_dim=4)
-        mapper = create("circuit_mapper", "unitary_synthesis_dense", num_input_qubits=2)
-        unitary = UnitaryRepresentation(UnitaryMatrixContainer(last.reshape(-1, 2)))
-        right_factor = mapper.synthesize(unitary)["rightFactor"]
-        assert not np.allclose(np.abs(right_factor), np.eye(2), atol=1e-3)
-    params = preparation_data(mps, method)
-    with use_qsharp_context(qsharp_test_context):
-        probability, state = simulate_mps_preparation(qsharp_test_utils, params, method)
-    assert params["numAncillaQubits"] == 2
-    assert probability > 1 - _AGREEMENT_TOLERANCE
-    assert np.abs(np.vdot(_target_state(mps), state)) ** 2 > 1 - _AGREEMENT_TOLERANCE
+def test_multi_site_mps_matches_contraction(method):
+    """A three-qubit bond overlaps only one qubit of the penultimate site in a permuted chain."""
+    mps = make_mps(_random_right_canonical_tensors([1, 3, 5, 2, 1], 4, seed=11), site_to_orbital_order=(2, 0, 3, 1))
+    target = _target_state(mps)
+    state = simulate_mps_preparation(Wavefunction(mps), method)
+    assert np.abs(np.vdot(target, state)) ** 2 > 1 - _AGREEMENT_TOLERANCE
 
 
 @_METHODS
-def test_six_site_identity_order_signs_match_contraction(qsharp_test_context, qsharp_test_utils, method):
+def test_six_site_identity_order_signs_match_contraction(method):
     """A six-site identity-order MPS, whose signs use the parity ladder, prepares its signed contraction."""
     rng = np.random.default_rng(6)
     tensors = []
@@ -398,10 +376,7 @@ def test_six_site_identity_order_signs_match_contraction(qsharp_test_context, qs
     target = _target_state(mps)
     assert (target < 0).any()
     assert (target > 0).any()
-    params = preparation_data(mps, method)
-    with use_qsharp_context(qsharp_test_context):
-        probability, state = simulate_mps_preparation(qsharp_test_utils, params, method)
-    assert probability > 1 - _AGREEMENT_TOLERANCE
+    state = simulate_mps_preparation(Wavefunction(mps), method)
     assert np.abs(np.vdot(target, state)) ** 2 > 1 - _AGREEMENT_TOLERANCE
 
 
@@ -441,6 +416,21 @@ def test_operation_leaves_later_system_qubits_untouched():
     output = apply_operation(circuit._qsharp_op, np.eye(1, 2 << circuit.num_qubits).ravel()).reshape(-1, 2)
     np.testing.assert_allclose(output[:, 1], 0.0, atol=1e-8, err_msg="the extra system qubit was changed")
     assert np.abs(np.vdot(target, output[:, 0])) ** 2 > 1 - _AGREEMENT_TOLERANCE
+
+
+@_METHODS
+def test_amplification_reflects_about_mps(qsharp_test_context, qsharp_test_utils, method):
+    """One Grover round amplifies the marked probability from 1/4 to 1 for an exactly representable state."""
+    mps = make_mps([np.array([[[0.5, 0.5], [0.5, -0.5]]]), _IDENTITY_SITE])
+    with use_qsharp_context(qsharp_test_context):
+        circuit = create(
+            "state_prep", "matrix_product_state", unitary_synthesis=synthesis_ref(method), rotation_bit_precision=6
+        ).run(Wavefunction(mps))
+        amplified = QSHARP_UTILS.AmplitudeAmplification.MakeAmplifiedStateOp(
+            circuit._qsharp_op, qsharp_test_utils.MPSPreparationTests.TestMarkAllOnes, 1
+        )
+        output = apply_operation(amplified, np.array([1.0, 0.0, 0.0, 0.0]))
+    assert abs(output[3]) ** 2 == pytest.approx(1.0, abs=1e-12)
 
 
 @_METHODS
@@ -493,7 +483,7 @@ _OPEN_SHELL_STATES = {
 
 @_METHODS
 @pytest.mark.parametrize("reversed_order", [False, True], ids=["identity-order", "reversed-order"])
-def test_open_shell_states_have_fermionic_signs(qsharp_test_context, qsharp_test_utils, reversed_order, method):
+def test_open_shell_states_have_fermionic_signs(reversed_order, method):
     """The M_s = 0 triplet is degenerate with the sign-free triplet and the open-shell singlet is not."""
     order = (1, 0) if reversed_order else (0, 1)
     fixture = _FIXTURES["mps_h2"]
@@ -503,14 +493,12 @@ def test_open_shell_states_have_fermionic_signs(qsharp_test_context, qsharp_test
         .to_matrix()
     )
     energies = {}
-    with use_qsharp_context(qsharp_test_context):
-        for name, amplitudes in _OPEN_SHELL_STATES.items():
-            params = preparation_data(make_mps(_two_site_tensors(amplitudes), site_to_orbital_order=order), method)
-            probability, state = simulate_mps_preparation(qsharp_test_utils, params, method)
-            assert probability > 1 - _AGREEMENT_TOLERANCE, name
-            # The dump has qubit 0 most significant; the Pauli matrix has it least significant.
-            state = state.reshape((2,) * 4).transpose().reshape(-1)
-            energies[name] = float(np.real(np.vdot(state, hamiltonian @ state)))
+    for name, amplitudes in _OPEN_SHELL_STATES.items():
+        mps = make_mps(_two_site_tensors(amplitudes), site_to_orbital_order=order)
+        state = simulate_mps_preparation(Wavefunction(mps), method)
+        # The dump has qubit 0 most significant; the Pauli matrix has it least significant.
+        state = state.reshape((2,) * 4).transpose().reshape(-1)
+        energies[name] = float(np.real(np.vdot(state, hamiltonian @ state)))
     assert energies["triplet_zero"] == pytest.approx(energies["triplet_plus"], abs=_AGREEMENT_TOLERANCE)
     assert energies["open_shell_singlet"] - energies["triplet_plus"] > 0.1
 
@@ -520,10 +508,10 @@ def test_open_shell_states_have_fermionic_signs(qsharp_test_context, qsharp_test
 # (fixture, method) -> (numQubits, cczCount, ccixCount) at rotation_bit_precision=6 and the identity
 # site_to_orbital_order.
 _EXPECTED_RESOURCES = {
-    ("mps_h2", "dense"): (24, 108, 0),
-    ("mps_h2", "block_sparse"): (24, 45, 0),
-    ("mps_spin", "dense"): (21, 22, 0),
-    ("mps_spin", "block_sparse"): (21, 14, 0),
+    ("mps_h2", "dense"): (22, 39, 0),
+    ("mps_h2", "block_sparse"): (22, 31, 0),
+    ("mps_spin", "dense"): (20, 17, 0),
+    ("mps_spin", "block_sparse"): (20, 12, 0),
 }
 
 
