@@ -568,6 +568,25 @@ class TestUnitaryMatrixContainer:
         # A dense 4096x4096 float64 array alone takes 128 MiB.
         assert peak < 8 * 1024 * 1024, f"peak was {peak / 2**20:.1f} MiB"
 
+    def test_sparse_validation_bounds_gram_storage(self):
+        """A shared row would make every entry of the Gram matrix nonzero."""
+        size = 1024
+        matrix = sparse.csc_array((np.ones(size), np.zeros(size, dtype=int), np.arange(size + 1)), shape=(size, size))
+        tracemalloc.start()
+        try:
+            with pytest.raises(ValueError, match="orthonormal"):
+                UnitaryMatrixContainer(matrix)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert peak < 8 * 1024 * 1024, f"peak was {peak / 2**20:.1f} MiB"
+
+        # The first and last columns must be compared even though they fall in different batches.
+        matrix = sparse.identity(size, format="csc")
+        matrix.indices[-1] = 0
+        with pytest.raises(ValueError, match="orthonormal"):
+            UnitaryMatrixContainer(matrix)
+
     @pytest.mark.parametrize("stored_sparse", [False, True], ids=["dense", "sparse"])
     def test_complex(self, stored_sparse):
         """Complex input is stored as float64 when its imaginary part is round-off and rejected otherwise."""
@@ -666,6 +685,24 @@ class TestUnitaryMatrixContainer:
         assert combined.is_sparse == (sparse.issparse(first) and sparse.issparse(second))
         expected = sparse.csc_array(second) @ sparse.csc_array(first)
         np.testing.assert_allclose(combined.to_dense(), expected.toarray(), atol=1e-14)
+
+    @pytest.mark.parametrize("store", [np.asarray, sparse.csc_array], ids=["dense", "sparse"])
+    def test_combine_with_roundoff(self, store):
+        """Composition uses the orthonormal factors, without changing the stored inputs."""
+        angle = np.deg2rad(16)
+        c, s = np.cos(angle), np.sin(angle)
+        rotation = np.array([[c, -s], [s, c]], dtype=np.float32)
+        step = UnitaryMatrixContainer(store(rotation))
+        combined = step.combine(step).combine(step)
+        unit = rotation.astype(float) / np.linalg.norm(rotation[:, 0].astype(float))
+        np.testing.assert_allclose(combined.to_dense(), unit @ unit @ unit, atol=1e-14, rtol=0)
+        np.testing.assert_array_equal(step.to_dense(), rotation)
+        assert combined.is_sparse == step.is_sparse
+
+        # The polar factor of a symmetric positive definite matrix is the identity.
+        column = UnitaryMatrixContainer(store([[1.0], [0.0]]))
+        near_identity = UnitaryMatrixContainer(store([[1.0, 6e-9], [6e-9, 1.0]]))
+        np.testing.assert_allclose(column.combine(near_identity).to_dense(), column.to_dense(), atol=1e-14)
 
     def test_combine_rejects_mismatch(self):
         """Different widths, a non-square second factor or another container type are rejected."""

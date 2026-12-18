@@ -23,7 +23,8 @@ from qdk_chemistry.utils.qsharp import get_qsharp_context, use_qsharp_context
 from .helpers import apply_operation, assert_states_match_up_to_global_phase
 
 _DENSE, _BLOCK_SPARSE = "unitary_synthesis_dense", "unitary_synthesis_block_sparse"
-# At the default 10 rotation bits every quantized angle is within 2^-10 of its target.
+# Ry rounds to a grid of 4*pi/2^b radians, so each angle is off by at most 2*pi/2^b modulo 4*pi.
+# This infidelity threshold is for the small circuits below, not a per-angle error bound.
 _INFIDELITY_TOLERANCE = 1e-3
 
 
