@@ -59,27 +59,15 @@ void DIIS_GDM::iterate(SCFImpl& scf_impl) {
     // Damping blends P_ without changing C_. Before handing off to GDM,
     // reconstruct P(C_) so the next SCF iteration evaluates F_, J/K, and total
     // energy consistently with C_.
-    if (!pending_gdm_switch_ && ctx_.cfg->scf_algorithm.enable_damping) {
-      const auto& C = scf_impl.get_orbitals_matrix();
-      const auto& P = scf_impl.get_density_matrix();
-      if (!C.isZero()) {
-        const auto nelec = scf_impl.get_num_electrons();
-        RowMajorMatrix P_undamped(P.rows(), P.cols());
-        update_density_matrix(
-            P_undamped, C,
-            ctx_.cfg->scf_orbital_type == SCFOrbitalType::Unrestricted,
-            nelec[0], nelec[1]);
-        if ((P_undamped - P).lpNorm<Eigen::Infinity>() > 1e-14) {
-          QDK_LOGGER().info(
-              "Reconstructing undamped density before switching from DIIS to "
-              "GDM at step {}",
-              step_count_);
-          scf_impl.density_matrix() = std::move(P_undamped);
-          pending_gdm_switch_ = true;
-          pending_gdm_delta_energy_ = delta_energy_;
-          return;
-        }
-      }
+    if (!pending_gdm_switch_ && ctx_.cfg->scf_algorithm.enable_damping &&
+        restore_undamped_density_if_needed(scf_impl)) {
+      QDK_LOGGER().info(
+          "Reconstructing undamped density before switching from DIIS to "
+          "GDM at step {}",
+          step_count_);
+      pending_gdm_switch_ = true;
+      pending_gdm_delta_energy_ = delta_energy_;
+      return;
     }
 
     const double switch_delta_energy =

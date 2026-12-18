@@ -2048,6 +2048,45 @@ TEST_F(ScfTest, PureGdmZeroVirtualPopulatesOrbitalsAndMatchesEnergy) {
   EXPECT_NEAR(ctx.result.scf_total_energy, orbital_energy, 1e-9);
 }
 
+namespace {
+
+void expect_orbitals_match_density_energy_and_fock(
+    const qdk::chemistry::scf::SCFImpl& solver,
+    qdk::chemistry::scf::SCFOrbitalType orbital_type) {
+  namespace qcs = qdk::chemistry::scf;
+  const auto& C = solver.get_orbitals_matrix();
+  const auto& P = solver.get_density_matrix();
+  const auto& eps = solver.get_eigenvalues();
+  EXPECT_FALSE(C.isZero());
+  EXPECT_TRUE(eps.allFinite());
+
+  const int nao = solver.get_num_atomic_orbitals();
+  const auto nelec = solver.get_num_electrons();
+  qcs::RowMajorMatrix P_from_C(P.rows(), P.cols());
+  if (orbital_type == qcs::SCFOrbitalType::Restricted) {
+    const auto C_occ = C.leftCols(nelec[0]);
+    P_from_C = 2.0 * C_occ * C_occ.transpose();
+  } else if (orbital_type == qcs::SCFOrbitalType::RestrictedOpenShell) {
+    const auto C_a = C.leftCols(nelec[0]);
+    const auto C_b = C.leftCols(nelec[1]);
+    P_from_C.topRows(nao) = C_a * C_a.transpose();
+    P_from_C.bottomRows(nao) = C_b * C_b.transpose();
+  } else {
+    const auto C_a = C.topRows(nao).leftCols(nelec[0]);
+    const auto C_b = C.bottomRows(nao).leftCols(nelec[1]);
+    P_from_C.topRows(nao) = C_a * C_a.transpose();
+    P_from_C.bottomRows(nao) = C_b * C_b.transpose();
+  }
+  EXPECT_TRUE(P_from_C.isApprox(P, 1e-12));
+
+  const auto [orbital_energy, fock_from_C] =
+      solver.evaluate_trial_density_energy_and_fock(P_from_C);
+  EXPECT_NEAR(solver.context().result.scf_total_energy, orbital_energy, 1e-9);
+  EXPECT_TRUE(fock_from_C.isApprox(solver.get_fock_matrix(), 1e-9));
+}
+
+}  // namespace
+
 TEST_F(ScfTest, PureGdmWithVirtualOrbitalsConvergesAndMatchesEnergy) {
   namespace qcs = qdk::chemistry::scf;
   auto water = testing::create_water_structure();
@@ -2108,37 +2147,8 @@ TEST_F(ScfTest, PureGdmWithVirtualOrbitalsConvergesAndMatchesEnergy) {
     ASSERT_TRUE(ctx.result.converged);
     EXPECT_NEAR(ctx.result.scf_total_energy, test_case.reference_energy,
                 testing::scf_energy_tolerance);
-
-    const auto& C = solver.get_orbitals_matrix();
-    const auto& P = solver.get_density_matrix();
-    const auto& eps = solver.get_eigenvalues();
-    EXPECT_FALSE(C.isZero());
-    EXPECT_TRUE(eps.allFinite());
-
-    const int nao = solver.get_num_atomic_orbitals();
-    const auto nelec = solver.get_num_electrons();
-    qcs::RowMajorMatrix P_from_C(P.rows(), P.cols());
-    if (test_case.orbital_type == qcs::SCFOrbitalType::Restricted) {
-      const auto C_occ = C.leftCols(nelec[0]);
-      P_from_C = 2.0 * C_occ * C_occ.transpose();
-    } else if (test_case.orbital_type ==
-               qcs::SCFOrbitalType::RestrictedOpenShell) {
-      const auto C_a = C.leftCols(nelec[0]);
-      const auto C_b = C.leftCols(nelec[1]);
-      P_from_C.topRows(nao) = C_a * C_a.transpose();
-      P_from_C.bottomRows(nao) = C_b * C_b.transpose();
-    } else {
-      const auto C_a = C.topRows(nao).leftCols(nelec[0]);
-      const auto C_b = C.bottomRows(nao).leftCols(nelec[1]);
-      P_from_C.topRows(nao) = C_a * C_a.transpose();
-      P_from_C.bottomRows(nao) = C_b * C_b.transpose();
-    }
-    EXPECT_TRUE(P_from_C.isApprox(P, 1e-12));
-
-    const auto [orbital_energy, fock_from_C] =
-        solver.evaluate_trial_density_energy_and_fock(P_from_C);
-    EXPECT_NEAR(ctx.result.scf_total_energy, orbital_energy, 1e-9);
-    EXPECT_TRUE(fock_from_C.isApprox(solver.get_fock_matrix(), 1e-9));
+    expect_orbitals_match_density_energy_and_fock(solver,
+                                                  test_case.orbital_type);
   }
 }
 
@@ -2168,27 +2178,13 @@ TEST_F(ScfTest, PureGdmOpenShellZeroVirtualCoreGuessMatchesEnergy) {
   EXPECT_NEAR(ctx.result.scf_total_energy, -0.46658185,
               testing::scf_energy_tolerance);
 
-  const auto& C = solver.get_orbitals_matrix();
-  const auto& P = solver.get_density_matrix();
-  const auto& eps = solver.get_eigenvalues();
   const int nao = solver.get_num_atomic_orbitals();
   const auto nelec = solver.get_num_electrons();
   ASSERT_EQ(nelec[0], 1);
   ASSERT_EQ(nelec[1], 0);
-  EXPECT_FALSE(C.isZero());
-  EXPECT_TRUE(eps.allFinite());
-
-  qcs::RowMajorMatrix P_from_C(P.rows(), P.cols());
-  const auto C_a = C.topRows(nao).leftCols(nelec[0]);
-  P_from_C.topRows(nao) = C_a * C_a.transpose();
-  P_from_C.bottomRows(nao).setZero();
-  EXPECT_TRUE(P_from_C.isApprox(P, 1e-12));
-  EXPECT_TRUE(P.bottomRows(nao).isZero(1e-12));
-
-  const auto [orbital_energy, fock_from_C] =
-      solver.evaluate_trial_density_energy_and_fock(P_from_C);
-  EXPECT_NEAR(ctx.result.scf_total_energy, orbital_energy, 1e-9);
-  EXPECT_TRUE(fock_from_C.isApprox(solver.get_fock_matrix(), 1e-9));
+  EXPECT_TRUE(solver.get_density_matrix().bottomRows(nao).isZero(1e-12));
+  expect_orbitals_match_density_energy_and_fock(
+      solver, qcs::SCFOrbitalType::Unrestricted);
 }
 
 TEST_F(ScfTest, DampedDiisGdmReconstructsUndampedDensityAtHandoff) {
@@ -2267,32 +2263,8 @@ TEST_F(ScfTest, DampedDiisGdmReconstructsUndampedDensityAtHandoff) {
       EXPECT_LT(undamp_pos, switch_pos);
     }
 
-    const auto& C = solver.get_orbitals_matrix();
-    const auto& P = solver.get_density_matrix();
-    const int nao = solver.get_num_atomic_orbitals();
-    const auto nelec = solver.get_num_electrons();
-    qcs::RowMajorMatrix P_from_C(P.rows(), P.cols());
-    if (test_case.orbital_type == qcs::SCFOrbitalType::Restricted) {
-      const auto C_occ = C.leftCols(nelec[0]);
-      P_from_C = 2.0 * C_occ * C_occ.transpose();
-    } else if (test_case.orbital_type ==
-               qcs::SCFOrbitalType::RestrictedOpenShell) {
-      const auto C_a = C.leftCols(nelec[0]);
-      const auto C_b = C.leftCols(nelec[1]);
-      P_from_C.topRows(nao) = C_a * C_a.transpose();
-      P_from_C.bottomRows(nao) = C_b * C_b.transpose();
-    } else {
-      const auto C_a = C.topRows(nao).leftCols(nelec[0]);
-      const auto C_b = C.bottomRows(nao).leftCols(nelec[1]);
-      P_from_C.topRows(nao) = C_a * C_a.transpose();
-      P_from_C.bottomRows(nao) = C_b * C_b.transpose();
-    }
-    EXPECT_TRUE(P_from_C.isApprox(P, 1e-12));
-
-    const auto [orbital_energy, fock_from_C] =
-        solver.evaluate_trial_density_energy_and_fock(P_from_C);
-    EXPECT_NEAR(ctx.result.scf_total_energy, orbital_energy, 1e-9);
-    EXPECT_TRUE(fock_from_C.isApprox(solver.get_fock_matrix(), 1e-9));
+    expect_orbitals_match_density_energy_and_fock(solver,
+                                                  test_case.orbital_type);
   }
 }
 
