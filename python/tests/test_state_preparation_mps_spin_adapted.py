@@ -15,17 +15,16 @@ import pytest
 from scipy import sparse
 
 from qdk_chemistry.algorithms import create
-from qdk_chemistry.data import Configuration, MPSContainer, MPSSite, QubitOperator, Wavefunction
+from qdk_chemistry.data import Configuration, ModelOrbitals, MPSContainer, MPSSite, QubitOperator, Wavefunction
 from qdk_chemistry.data import symmetry as sym
-from qdk_chemistry.utils.qsharp import use_qsharp_context
+from qdk_chemistry.utils.qsharp import QSHARP_UTILS, get_qsharp_context, use_qsharp_context
 
 from .helpers import apply_operation, create_test_orbitals
 from .test_state_preparation_mps import _FIXTURES, _fixture_site_tensors, _target_state, make_mps, synthesis_ref
 
 _PRECISION = 10
 _TOLERANCE = 1e-3
-# Householder reflections (main text of arXiv:2611.19728) and block-sparse reduced isometries (its App. C).
-_MAPPERS = pytest.mark.parametrize("mapper", ["householder", "block_sparse"])
+_MAPPERS = pytest.mark.parametrize("mapper", ["dense", "block_sparse"])
 # (n_P, 2m_P) -> physical index in the ('0', 'u', 'd', '2') basis.
 _LOCAL = {(0, 0): 0, (1, 1): 1, (1, -1): 2, (2, 0): 3}
 # Left sector offset (Δn, Δ2S) and physical sector of each fusion channel.
@@ -76,7 +75,7 @@ def _h2_sites() -> tuple[list, np.ndarray]:
     """Fold the ``mps_h2`` singlet into two spin-adapted sites; also return its chain-order state."""
     first, second = (np.asarray(tensor) for tensor in _fixture_site_tensors("mps_h2", (0, 1)))
     chain = np.einsum("apb,bqc->pq", first, second)
-    # <1/2 +1/2; 1/2 -1/2 | 0 0> = 1/sqrt(2) and <1/2 -1/2; 1/2 +1/2 | 0 0> = -1/sqrt(2) (Eq. 10).
+    # <1/2 +1/2; 1/2 -1/2 | 0 0> = 1/sqrt(2) and <1/2 -1/2; 1/2 +1/2 | 0 0> = -1/sqrt(2) (Eq. 13).
     np.testing.assert_allclose(chain[2, 1], -chain[1, 2], atol=1e-12)
     unit = np.ones((1, 1))
     sites = [
@@ -90,18 +89,22 @@ def _h2_sites() -> tuple[list, np.ndarray]:
     return sites, chain.reshape(-1)
 
 
-def _container(sites: list, orthogonality_center: int | None = None, counts=None, singly_occupied="u") -> MPSContainer:
-    """Build the spin-adapted MPS container of reduced blocks, optionally with (alpha, beta) particle counts."""
+def _container(sites: list, orthogonality_center: int | None = None, counts=None, order=()) -> MPSContainer:
+    """Build a reduced MPS with optional scalar or spin-resolved particle counts."""
+    physical = [(0, 0), (1, 1), (2, 0)]
     labels = [label for blocks in sites for block_labels, _ in blocks for label in block_labels]
+    labels.extend(physical)
     product = sym.SymmetryProduct(
         [
             sym.axes.particle_number(max(n for n, _ in labels)),
             sym.SymmetryAxis(
-                sym.AxisName.TotalSpin, [sym.TotalSpinValue(s) for s in range(max(s for _, s in labels) + 1)], False
+                sym.AxisName.TotalSpin,
+                [sym.TotalSpinValue(s) for s in range(max(s for _, s in labels) + 1)],
+                False,
             ),
         ]
     )
-    physical_order = [_label(0, 0), _label(1, 1), _label(2, 0)]
+    physical_order = [_label(*key) for key in physical]
     # Each bond holds the sectors that either neighbouring site uses, in sorted (N, 2S) order.
     bonds: list[dict[tuple[int, ...], int]] = [{} for _ in range(len(sites) + 1)]
     for index, blocks in enumerate(sites):
@@ -116,10 +119,12 @@ def _container(sites: list, orthogonality_center: int | None = None, counts=None
             [extents[index], dict.fromkeys(physical_order, 1), extents[index + 1]],
             [(tuple(_label(*label) for label in block_labels), np.asarray(values)) for block_labels, values in blocks],
         )
-        basis = [Configuration.from_spin_half_string(state) for state in ("0", singly_occupied, "2")]
+        basis = [Configuration.from_spin_half_string(state) for state in ("0", "u", "2")]
         mps_sites.append(MPSSite(tensor, orders[index], physical_order, orders[index + 1], basis))
     particle_count = None
-    if counts is not None:
+    if isinstance(counts, int):
+        particle_count = sym.SymmetryBlockedScalarCount([sym.SymmetryProduct([])], [((sym.SymmetryLabel([]),), counts)])
+    elif counts is not None:
         particle_count = sym.SymmetryBlockedScalarCount(
             [sym.SymmetryProduct([sym.axes.spin(1, False)])],
             [
@@ -130,14 +135,15 @@ def _container(sites: list, orthogonality_center: int | None = None, counts=None
     num_sites = len(sites)
     return MPSContainer(
         mps_sites,
-        create_test_orbitals(num_sites),
+        ModelOrbitals(num_sites) if isinstance(counts, int) else create_test_orbitals(num_sites),
         particle_count,
         num_sites - 1 if orthogonality_center is None else orthogonality_center,
+        list(order),
     )
 
 
 def _clebsch_gordan(two_sl: int, two_ml: int, two_sp: int, two_mp: int, two_sr: int, two_mr: int) -> float:
-    """Return <S_L m_L; S_P m_P | S_R m_R> for S_P = 0 or 1/2 (arXiv:2611.19728, Eqs. 9-10) from doubled arguments."""
+    """Return <S_L m_L; S_P m_P | S_R m_R> for S_P = 0 or 1/2 (arXiv:2611.19728, Eqs. 12-13) from doubled arguments."""
     if two_ml + two_mp != two_mr or abs(two_ml) > two_sl or abs(two_mr) > two_sr:
         return 0.0
     if two_sp == 0:
@@ -243,8 +249,11 @@ def test_prepares_unfolded_state(name, counts, mapper):
     num_sites, _, two_spin, _, _ = _RANDOM[name]
     sites = _random_sites(*_RANDOM[name])
     two_projection = two_spin if counts is None else counts[0] - counts[1]
-    target = _target_state(make_mps(_right_canonical_tensors(_unfold(sites, two_projection), num_sites)))
-    state = _prepare(_container(sites, counts=counts), mapper)
+    order = (*range(1, num_sites), 0)
+    target = _target_state(
+        make_mps(_right_canonical_tensors(_unfold(sites, two_projection), num_sites), site_to_orbital_order=order)
+    )
+    state = _prepare(_container(sites, counts=counts, order=order), mapper)
     assert np.linalg.norm(state) == pytest.approx(1.0, abs=_TOLERANCE)
     assert np.abs(np.vdot(target, state)) ** 2 > 1 - _TOLERANCE
 
@@ -304,25 +313,63 @@ def test_shared_phase_gradient_prepares_target(qsharp_test_context, qsharp_test_
     assert np.abs(np.vdot(target, output[:, 0])) ** 2 > 1 - 1e-2
 
 
+@_MAPPERS
+def test_amplification_preserves_spin_coherence(mapper):
+    """A Grover round must reflect about the actual quantized singlet, including its relative phases."""
+    sites, _ = _h2_sites()
+    for (_, block), coefficient in zip(sites[-1], (0.5, np.sqrt(0.5), 0.5), strict=True):
+        block[0, 0] = coefficient
+    circuit = create(
+        "state_prep", "matrix_product_state", unitary_synthesis=synthesis_ref(mapper), rotation_bit_precision=8
+    ).run(Wavefunction(_container(sites)))
+    # Mark |1001>, one of four equally likely determinants before angle rounding.
+    mark = get_qsharp_context().eval("QDKChemistry.Utils.AmplitudeAmplification.MarkPhaseRange(9, 10, _, _)")
+    amplified = QSHARP_UTILS.AmplitudeAmplification.MakeAmplifiedStateOp(circuit._qsharp_op, mark, 1)
+    initial = np.eye(1, 16).ravel()
+    p = abs(apply_operation(circuit._qsharp_op, initial)[9]) ** 2
+    assert p == pytest.approx(0.25, abs=0.01)
+    assert abs(apply_operation(amplified, initial)[9]) ** 2 == pytest.approx(p * (3 - 4 * p) ** 2, abs=1e-10)
+
+
+@_MAPPERS
+def test_scalar_count_and_scaled_center(mapper):
+    """A scalar count leaves M_S at S and the overall scale of the center does not affect preparation."""
+    sites = [[([(0, 0), (1, 1), (1, 1)], np.array([[1e200]]))]]
+    state = _prepare(_container(sites, counts=1), mapper)
+    assert abs(state[2]) ** 2 == pytest.approx(1.0)
+
+
 @pytest.mark.parametrize(
-    ("settings", "container_options", "error", "match"),
+    ("options", "match"),
     [
-        ({"unitary_synthesis": synthesis_ref("dense")}, {}, TypeError, "householder or unitary_synthesis_block_sparse"),
-        ({}, {"orthogonality_center": 0}, ValueError, "left-canonical"),
-        ({}, {"counts": (3, 0)}, ValueError, "cannot prepare 2M_S = 3"),
-        ({}, {"singly_occupied": "d"}, ValueError, "reduced physical basis"),
+        ({"orthogonality_center": 0}, "left-canonical"),
+        ({"counts": (4, 1)}, "Cannot prepare 2M_S = 3"),
+        ({"counts": (1, 0)}, "particle count"),
+        ({"counts": 3}, "particle count"),
     ],
 )
-def test_input_validation(settings, container_options, error, match):
-    """The mapper, canonical form, spin projection and reduced basis of a spin-adapted MPS are validated."""
-    container = _container(_random_sites(*_RANDOM["doublet"]), **container_options)
-    settings = {"unitary_synthesis": synthesis_ref("householder"), **settings}
-    preparer = create("state_prep", "matrix_product_state", **settings)
-    with pytest.raises(error, match=match):
-        preparer.run(Wavefunction(container))
+def test_input_validation(options, match):
+    """Reject an incompatible canonical center, particle number or spin projection."""
+    with pytest.raises(ValueError, match=match):
+        create("state_prep", "matrix_product_state").run(
+            Wavefunction(_container(_random_sites(*_RANDOM["doublet"]), **options))
+        )
 
 
-@pytest.mark.parametrize(("mapper", "expected"), [("householder", (47, 9768, 0)), ("block_sparse", (69, 1830, 0))])
+@_MAPPERS
+def test_invalid_reduced_blocks(mapper):
+    """Reject a small noncenter Gram error and nonzero blocks outside the fusion channels."""
+    sites, _ = _h2_sites()
+    sites[0][0] = (sites[0][0][0], np.array([[np.sqrt(1 + 9e-6)]]))
+    with pytest.raises(ValueError, match="isometric sites; site 0"):
+        _prepare(_container(sites), mapper)
+    sites, _ = _h2_sites()
+    sites[-1].append(([(0, 0), (0, 0), (2, 0)], np.ones((1, 1))))
+    with pytest.raises(ValueError, match="fusion"):
+        _prepare(_container(sites), mapper)
+
+
+@pytest.mark.parametrize(("mapper", "expected"), [("dense", (38, 4026, 0)), ("block_sparse", (57, 1525, 0))])
 def test_resource_estimate_regression(mapper, expected):
     """Pin the logical resource counts of the random doublet circuits against a silent regression."""
     circuit = create(

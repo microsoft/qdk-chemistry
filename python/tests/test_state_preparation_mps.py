@@ -163,7 +163,7 @@ def test_physical_basis_with_trailing_empty_modes_is_accepted():
             lambda: Wavefunction(make_mps([_INITIAL_SITE, _IDENTITY_SITE])),
             {"unitary_synthesis": AlgorithmRef("circuit_mapper", "pauli_sequence")},
             TypeError,
-            "requires the unitary_synthesis_dense, unitary_synthesis_block_sparse or unitary_synthesis_householder",
+            "requires the unitary_synthesis_dense or unitary_synthesis_block_sparse circuit mapper",
             id="other-circuit-mapper",
         ),
         pytest.param(
@@ -380,7 +380,7 @@ def test_six_site_identity_order_signs_match_contraction(method):
     assert np.abs(np.vdot(target, state)) ** 2 > 1 - _AGREEMENT_TOLERANCE
 
 
-@pytest.mark.parametrize("method", ["dense", "block_sparse", "householder"])
+@_METHODS
 def test_shared_phase_gradient_prepares_target(qsharp_test_context, qsharp_test_utils, method):
     """Without its own gradient the circuit acts on [state | gradient], prepares the MPS and restores the gradient."""
     mps = make_mps(_random_right_canonical_tensors([1, 4, 3, 2, 1], 4, seed=11), site_to_orbital_order=(2, 0, 3, 1))
