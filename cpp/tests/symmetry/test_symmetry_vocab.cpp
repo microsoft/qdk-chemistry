@@ -81,6 +81,9 @@ TEST(SymmetryVocabTest, TotalSpinValueRoundTripsAndDiffersFromProjection) {
   EXPECT_EQ(*SymmetryProduct::from_json(product.to_json()), product);
   const SymmetryLabel label({axes::particle_number_value(1), doublet});
   EXPECT_EQ(SymmetryLabel::from_json(label.to_json()), label);
+  EXPECT_THROW(symmetry_axis_value_from_json(
+                   nlohmann::json::parse(R"({"kind": "total_spin"})")),
+               std::runtime_error);
   EXPECT_THROW(symmetry_axis_value_from_json(nlohmann::json::parse(
                    R"({"kind": "total_spin", "two_s": -1})")),
                std::runtime_error);

@@ -109,6 +109,10 @@ nlohmann::json TotalSpinValue::to_json() const {
 
 std::shared_ptr<const SymmetryAxisValue> TotalSpinValue::from_json(
     const nlohmann::json& j) {
+  if (!j.contains("two_s")) {
+    throw std::runtime_error(
+        "TotalSpinValue JSON missing required 'two_s' field.");
+  }
   const auto& two_s = j.at("two_s");
   if (!two_s.is_number_integer() ||
       (!two_s.is_number_unsigned() && two_s.get<std::int64_t>() < 0) ||
