@@ -28,6 +28,14 @@ from qdk_chemistry.data import (
     Wavefunction,
 )
 from qdk_chemistry.data.circuit import Circuit, CircuitMetadata, QsharpFactoryData
+from qdk_chemistry.data.symmetry import (
+    AxisName,
+    ParticleNumberValue,
+    SymmetryBlockedTensorRank3,
+    SymmetryLabel,
+    TotalSpinValue,
+    axes,
+)
 from qdk_chemistry.utils.qsharp import QSHARP_UTILS
 
 from .state_preparation import StatePreparation
@@ -45,6 +53,18 @@ _PHYSICAL_BASES = {
     2: [(1, Configuration.from_bitstring(state).get_mode_state(0)) for state in _PHYSICAL_BASIS_LABELS[2]],
     4: [(2, Configuration.from_spin_half_string(state).get_mode_state(0)) for state in _PHYSICAL_BASIS_LABELS[4]],
 }
+
+# (N_P, 2S_P, 2S_R - 2S_L) -> channel code with alpha in bit zero (Hennefarth et al., Def. C.1).
+_CHANNEL_CODES = {(0, 0, 0): 0b00, (2, 0, 0): 0b11, (1, 1, 1): 0b01, (1, 1, -1): 0b10}
+
+
+def _multiplet(label: SymmetryLabel) -> tuple[int, int]:
+    """Read the particle number and twice the total spin of a reduced sector."""
+    if label.has(AxisName.ParticleNumber) and label.has(AxisName.TotalSpin) and not label.has(AxisName.Spin):
+        number, spin = label.get(AxisName.ParticleNumber), label.get(AxisName.TotalSpin)
+        if isinstance(number, ParticleNumberValue) and isinstance(spin, TotalSpinValue):
+            return number.value(), spin.value()
+    raise ValueError("Spin-adapted MPS preparation requires (particle number, total spin) sector labels.")
 
 
 class MatrixProductStatePreparationSettings(Settings):
@@ -67,7 +87,8 @@ class MatrixProductStatePreparationSettings(Settings):
             AlgorithmRef("circuit_mapper", "unitary_synthesis_dense"),
             "unitary_synthesis_dense or unitary_synthesis_block_sparse circuit mapper that synthesizes "
             "every site isometry. Its num_input_qubits is set to the bond register width, its "
-            "rotation_bit_precision to this algorithm's, and the dense mapper's omit_right_factor to True. "
+            "rotation_bit_precision to this algorithm's, and the dense mapper omits the right factor only "
+            "for determinant inputs. "
             "Its allocate_phase_gradient is unused, as all sites share this algorithm's phase gradient.",
         )
         self._set_default(
@@ -87,11 +108,16 @@ class MatrixProductStatePreparation(StatePreparation):
     left bond, held in the bond register, to its physical state and right bond. The nested
     ``unitary_synthesis`` circuit mapper synthesizes each isometry.
 
-    The input must be a real, right-canonical MPS with orthogonality center zero.
+    A determinant input must be a real, right-canonical MPS with orthogonality center zero.
     Its amplitudes multiply creation operators in chain order, with alpha before beta
     within each doubly occupied site. The circuit supplies the sign of the permutation
     into Jordan-Wigner order. For spatial orbitals (``'0', 'u', 'd', '2'``), all alpha
     modes precede all beta modes. Spinless sites (``'0', '1'``) use one qubit per mode.
+
+    For real U(1) x SU(2) reduced tensors :cite:`Hennefarth2026`, the center is on the last site.
+    Both mappers load the fusion channels from right to left, then Clebsch-Gordan rotations restore the
+    spin projections in the same orbital layout. The target is :math:`M_S = (N_\alpha-N_\beta)/2` when
+    spin-resolved counts are supplied, otherwise :math:`M_S = S`.
     """
 
     def __init__(self):
@@ -129,13 +155,53 @@ class MatrixProductStatePreparation(StatePreparation):
         if mps.is_complex():
             raise ValueError(f"{_DESCRIPTION} currently supports only real-valued MPS tensors.")
         mps_sites = mps.sites()
+        spin_adapted = mps_sites[0].physical_sector_order()[0].has(AxisName.TotalSpin)
+        spin_bits = two_projection = 0
+        if spin_adapted:
+            if mps.orthogonality_center() != len(mps_sites) - 1:
+                raise ValueError(
+                    "Spin-adapted MPS preparation requires a left-canonical MPS with center on the last site."
+                )
+            if _multiplet(mps_sites[0].left_sector_order()[0]) != (0, 0):
+                raise ValueError("Spin-adapted MPS preparation requires a vacuum left boundary.")
+            num_particles, two_spin = _multiplet(mps_sites[-1].right_sector_order()[0])
+            two_projection = two_spin
+            if mps.has_active_num_particles():
+                counts = mps.active_num_particles()
+                if counts.symmetries()[0].has_axis(AxisName.Spin):
+                    alpha = counts.value(SymmetryLabel([axes.alpha()]))
+                    beta = counts.value(SymmetryLabel([axes.beta()]))
+                    total = alpha + beta
+                    two_projection = alpha - beta
+                else:
+                    total = counts.value(SymmetryLabel([]))
+                if total != num_particles:
+                    raise ValueError(
+                        f"Active particle count {total} does not match the MPS boundary N = {num_particles}."
+                    )
+                if abs(two_projection) > two_spin or (two_spin - two_projection) % 2:
+                    raise ValueError(f"Cannot prepare 2M_S = {two_projection} for 2S = {two_spin}.")
+            max_spin = max(_multiplet(label)[1] for site in mps_sites for label in site.right_sector_order())
+            spin_bits = max(1, max_spin.bit_length())
+            mps_sites = list(reversed(mps_sites))
+        elif mps.orthogonality_center() != 0:
+            raise ValueError(f"{_DESCRIPTION} requires a right-canonical MPS with center zero.")
+
         dimensions = {site.physical_dimension() for site in mps_sites}
         if len(dimensions) > 1:
             raise ValueError("MPS state preparation requires the same physical dimension on every site.")
         (dimension,) = dimensions
-        if dimension not in _PHYSICAL_BASES:
+        if spin_adapted:
+            if any(
+                [_multiplet(label) for label in site.physical_sector_order()] != [(0, 0), (1, 1), (2, 0)]
+                for site in mps_sites
+            ):
+                raise ValueError(
+                    "Spin-adapted MPS preparation requires the empty, singly and doubly occupied multiplets."
+                )
+        elif dimension not in _PHYSICAL_BASES:
             raise ValueError("MPS state preparation requires two or four physical states per site.")
-        if any(
+        elif any(
             [(state.bits_per_mode(), state.get_mode_state(0)) for state in site.physical_basis()]
             != _PHYSICAL_BASES[dimension]
             for site in mps_sites
@@ -145,6 +211,8 @@ class MatrixProductStatePreparation(StatePreparation):
         qubits_per_site = (dimension - 1).bit_length()
         bond_bits = (mps.max_bond_dimension() - 1).bit_length()
         mapper, method = self._create_site_mapper()
+        if method == "dense":
+            mapper.settings().update("omit_right_factor", not spin_adapted)
 
         # Sites are synthesized from the last one so that each dense right factor V, which the
         # circuit of its site leaves out, can be absorbed into the right bond of the site before.
@@ -156,8 +224,10 @@ class MatrixProductStatePreparation(StatePreparation):
         for index in range(len(mps_sites) - 1, 0, -1):
             left_bits = min(bond_bits, right_bits + qubits_per_site)
             mapper.settings().update("num_input_qubits", left_bits)
-            if method == "block_sparse":
-                matrix: np.ndarray | sparse.csc_array = self._sparse_site_isometry(mps_sites[index], 1 << right_bits)
+            if spin_adapted or method == "block_sparse":
+                matrix: np.ndarray | sparse.csc_array = self._sparse_site_isometry(
+                    mps_sites[index], 1 << right_bits, spin_adapted=spin_adapted
+                )
             else:
                 isometry = self._site_isometry(mps_sites[index], 1 << right_bits)
                 if right_factor is not None:
@@ -167,11 +237,14 @@ class MatrixProductStatePreparation(StatePreparation):
             try:
                 container = UnitaryMatrixContainer(matrix)
             except ValueError as error:
-                raise ValueError(f"{_DESCRIPTION} requires isometric sites; site {index} is not: {error}") from error
+                site_index = len(mps_sites) - 1 - index if spin_adapted else index
+                raise ValueError(
+                    f"{_DESCRIPTION} requires isometric sites; site {site_index} is not: {error}"
+                ) from error
             synthesis = mapper.synthesize(UnitaryRepresentation(container))
             right_factor = synthesis.pop("rightFactor", None)
-            if left_bits == right_bits + qubits_per_site:
-                # A square synthesis has no omitted factor.
+            if spin_adapted or left_bits == right_bits + qubits_per_site:
+                # Reduced and square syntheses have no omitted factor.
                 right_factor = None
             syntheses.append(synthesis)
             right_bits = left_bits
@@ -179,7 +252,14 @@ class MatrixProductStatePreparation(StatePreparation):
 
         # With a left bond of dimension one the packed matrix is (physical, right). Dividing by the largest
         # amplitude before absorbing V keeps the check, the product and the norm independent of the overall scale.
-        first_site = np.asarray(mps_sites[0].to_dense())
+        if spin_adapted:
+            first_site = (
+                self._sparse_site_isometry(mps_sites[0], mps_sites[0].left_bond_dimension(), spin_adapted=True)
+                .toarray()
+                .reshape(4, -1)
+            )
+        else:
+            first_site = np.asarray(mps_sites[0].to_dense())
         scale = np.max(np.abs(first_site))
         if not np.isfinite(scale) or scale == 0:
             raise ValueError("MPS initial state must contain finite amplitudes with nonzero norm.")
@@ -201,6 +281,9 @@ class MatrixProductStatePreparation(StatePreparation):
             "siteToOrbitalOrder": mps.site_to_orbital_order(),
             "rotationBitPrecision": self._settings.get("rotation_bit_precision"),
             "numBondQubits": bond_bits,
+            "spinBits": spin_bits,
+            "twoProjection": two_projection,
+            "maxSwapBits": mapper.settings().get("max_swap_address_bits"),
             "siteDecompositions": syntheses,
         }
 
@@ -216,17 +299,12 @@ class MatrixProductStatePreparation(StatePreparation):
         Raises:
             TypeError: If wavefunction is not an MPSContainer instance, or the ``unitary_synthesis``
                 setting does not refer to a dense or block-sparse unitary synthesis mapper.
-            ValueError: If the MPS is complex, not right-canonical with orthogonality
-                center zero, or does not use one of the ``('0', '1')`` and ``('0', 'u', 'd', '2')``
-                physical bases on every site.
+            ValueError: If the MPS is complex or has an incompatible center, symmetry or physical basis.
 
         """
         container = wavefunction.get_container()
         if not isinstance(container, MPSContainer):
             raise TypeError(f"MatrixProductStatePreparation requires an MPSContainer, got {type(container)}.")
-        if container.orthogonality_center() != 0:
-            raise ValueError(f"{_DESCRIPTION} requires a right-canonical MPS with center zero.")
-
         method, params = self._generate_preparation_data(container)
         # The MPS circuits are Adaptive-only; the default shared context targets Adaptive_RIF.
         name = "MPSSparse" if method == "block_sparse" else "MPSSequential"
@@ -261,7 +339,6 @@ class MatrixProductStatePreparation(StatePreparation):
         mapper = self._create_nested("unitary_synthesis")
         if isinstance(mapper, DenseUnitarySynthesisMapper):
             method = "dense"
-            mapper.settings().update("omit_right_factor", True)
         elif isinstance(mapper, BlockSparseUnitarySynthesisMapper):
             method = "block_sparse"
         else:
@@ -286,13 +363,15 @@ class MatrixProductStatePreparation(StatePreparation):
         return isometry
 
     @staticmethod
-    def _sparse_site_isometry(site: MPSSite, ancilla_dim: int) -> sparse.csc_array:
-        """Return :meth:`_site_isometry` reshaped to ``(physical * ancilla_dim, left)`` as a sparse matrix.
+    def _sparse_site_isometry(site: MPSSite, ancilla_dim: int, *, spin_adapted: bool = False) -> sparse.csc_array:
+        """Scatter a determinant site or a reverse-direction reduced site into its isometry.
 
-        The symmetry blocks of the site are scattered straight into the matrix, so neither the dense
-        site nor the padded isometry is formed.
+        The reduced map sends a right multiplet to a left multiplet and the two-bit channel code,
+        combining the R and F stages of Def. C.2 without expanding the magnetic projections.
         """
         tensor = site.tensor()
+        if not isinstance(tensor, SymmetryBlockedTensorRank3):
+            raise ValueError(f"{_DESCRIPTION} requires a real rank-three tensor.")
         extents = tensor.extents()
         offsets = []
         for order, slot_extents in zip(site.sector_orders(), extents, strict=True):
@@ -304,10 +383,27 @@ class MatrixProductStatePreparation(StatePreparation):
             values_3d = np.asarray(block).reshape(shape)
             left, physical, right = np.nonzero(values_3d)
             left_label, physical_label, right_label = labels
-            rows.append((offsets[1][physical_label] + physical) * ancilla_dim + offsets[2][right_label] + right)
-            columns.append(offsets[0][left_label] + left)
+            if spin_adapted:
+                n_l, s_l = _multiplet(left_label)
+                n_p, s_p = _multiplet(physical_label)
+                n_r, s_r = _multiplet(right_label)
+                code = _CHANNEL_CODES.get((n_p, s_p, s_r - s_l))
+                if n_l + n_p != n_r or code is None:
+                    if left.size:
+                        raise ValueError("Nonzero MPS block violates particle-number or total-spin fusion.")
+                    continue
+                rows.append(code * ancilla_dim + offsets[0][left_label] + left)
+                columns.append(offsets[2][right_label] + right)
+            else:
+                rows.append((offsets[1][physical_label] + physical) * ancilla_dim + offsets[2][right_label] + right)
+                columns.append(offsets[0][left_label] + left)
             values.append(values_3d[left, physical, right])
+        shape = (
+            (4 * ancilla_dim, site.right_bond_dimension())
+            if spin_adapted
+            else (site.physical_dimension() * ancilla_dim, site.left_bond_dimension())
+        )
         return sparse.csc_array(
             (np.concatenate(values), (np.concatenate(rows), np.concatenate(columns))),
-            shape=(site.physical_dimension() * ancilla_dim, site.left_bond_dimension()),
+            shape=shape,
         )

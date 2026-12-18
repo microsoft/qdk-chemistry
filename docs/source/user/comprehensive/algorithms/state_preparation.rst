@@ -285,14 +285,22 @@ Matrix product state
 
 .. rubric:: Factory name: ``"matrix_product_state"``
 
-:class:`~qdk_chemistry.algorithms.state_preparation.matrix_product_state.MatrixProductStatePreparation` prepares a real, right-canonical :class:`~qdk_chemistry.data.MPSContainer` with its orthogonality center at site zero.
+:class:`~qdk_chemistry.algorithms.state_preparation.matrix_product_state.MatrixProductStatePreparation` prepares a real :class:`~qdk_chemistry.data.MPSContainer`.
 Pass the container wrapped in a :class:`~qdk_chemistry.data.Wavefunction` to ``run``.
+For determinant-basis tensors, use a right-canonical MPS with its orthogonality center at site zero.
 The circuit loads the first site and applies an isometry for each remaining site :cite:`Berry2025,Rupprecht2026`.
 The last sites hold the virtual bond until those sites are prepared, so a reflection can undo the preparation without discarding the bond.
 
 Use the same physical basis at every site: ``('0', '1')`` for spinless modes or ``('0', 'u', 'd', '2')`` for spatial orbitals.
 The input amplitudes multiply creation operators in chain order, with alpha before beta on a doubly occupied site.
 The circuit applies the fermionic signs needed to put the modes in Jordan-Wigner order, with all alpha modes before all beta modes for spatial orbitals.
+
+For charge- and spin-adapted inputs, use left-canonical reduced tensors with the center on the last site :cite:`Hennefarth2026`.
+Label all three indices by particle number and total spin :math:`(N,2S)` and order the physical multiplets as empty, singly occupied and doubly occupied.
+The left boundary is the vacuum and the right boundary specifies the physical target sector, without an auxiliary spin for singlet embedding.
+Spin-resolved active counts select :math:`M_S=(N_\alpha-N_\beta)/2`; otherwise the circuit prepares :math:`M_S=S`.
+Both synthesis methods load the reduced channels from right to left and use Clebsch-Gordan rotations to recover the same two-qubit orbital encoding.
+The virtual bond occupies sites not yet loaded, and the spin registers are uncomputed coherently for use in amplitude amplification.
 
 The ``unitary_synthesis`` setting defaults to ``unitary_synthesis_dense``.
 For tensors with symmetry blocks, select ``unitary_synthesis_block_sparse``:

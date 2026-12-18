@@ -21,7 +21,8 @@ using qdk::chemistry::python::utils::to_string_path;
 void bind_symmetry(nb::module_& symmetry) {
   nb::enum_<AxisName>(symmetry, "AxisName", "Symmetry axis identifier.")
       .value("Spin", AxisName::Spin)
-      .value("ParticleNumber", AxisName::ParticleNumber);
+      .value("ParticleNumber", AxisName::ParticleNumber)
+      .value("TotalSpin", AxisName::TotalSpin);
 
   symmetry.def(
       "axis_name_to_string", [](AxisName axis) { return to_string(axis); },
@@ -50,6 +51,13 @@ void bind_symmetry(nb::module_& symmetry) {
       .def(nb::init<std::size_t>(), nb::arg("number"))
       .def("value", &ParticleNumberValue::value,
            "The represented particle number.");
+
+  nb::class_<TotalSpinValue, SymmetryAxisValue>(
+      symmetry, "TotalSpinValue",
+      "Concrete SU(2) total-spin axis value. The stored value is 2*S of one "
+      "spin multiplet.")
+      .def(nb::init<unsigned>(), nb::arg("two_s"))
+      .def("value", &TotalSpinValue::value, "The stored 2*S value.");
 
   nb::class_<SymmetryAxis, DataClass>(
       symmetry, "SymmetryAxis",
@@ -233,4 +241,11 @@ void bind_symmetry(nb::module_& symmetry) {
             axes::particle_number_value(number));
       },
       nb::arg("number"), "Construct a particle-number value.");
+  axes.def(
+      "total_spin_value",
+      [](unsigned two_s) {
+        return std::const_pointer_cast<TotalSpinValue>(
+            axes::total_spin_value(two_s));
+      },
+      nb::arg("two_s"), "Construct a total-spin value carrying 2*S = two_s.");
 }

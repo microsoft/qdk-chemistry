@@ -138,6 +138,10 @@ MPS wavefunction container
 :class:`~qdk_chemistry.data.MPSContainer` stores a matrix product state (MPS), for example the result of a density matrix renormalization group (DMRG) calculation.
 It holds one :class:`~qdk_chemistry.data.MPSSite` per active orbital, each an optionally symmetry-blocked rank-3 tensor with left-bond, physical, and right-bond indices, together with the order of the orbitals along the chain and an optional orthogonality center.
 It is pure storage: the sites are not expanded into determinants, so coefficient-, determinant-, norm-, overlap-, and occupation-based accessors raise.
+Spin-adapted sites carry a total-spin axis (:class:`~qdk_chemistry.data.symmetry.TotalSpinValue`, storing :math:`2S`) on all three indices instead of a spin-projection axis.
+Each virtual sector stores one index per copy of its multiplet.
+In the reduced physical basis ``('0', 'u', '2')``, ``'u'`` represents the entire singly occupied doublet, not just its spin-up component.
+Packing a site with ``to_dense()`` preserves this reduced basis.
 Particle counts and RDMs are available only if they are passed to the constructor.
 
 .. tab:: Python API
