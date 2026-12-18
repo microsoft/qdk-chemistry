@@ -623,13 +623,7 @@ void SCFImpl::iterate_() {
         // reconstruct P_ from C_ and re-evaluate it on the next iteration if it
         // differed from the blended density (skipping ASAHF's fractional
         // occupations).
-        RowMajorMatrix P_undamped(P_.rows(), P_.cols());
-        scf_algorithm_->update_density_matrix(
-            P_undamped, C_,
-            ctx_.cfg->scf_orbital_type == SCFOrbitalType::Unrestricted,
-            nelec_[0], nelec_[1]);
-        if ((P_undamped - P_).lpNorm<Eigen::Infinity>() > 1e-14) {
-          P_ = std::move(P_undamped);
+        if (scf_algorithm_->restore_undamped_density_if_needed(*this)) {
           res.converged = false;
           reconstructed_damped_density = true;
         }
@@ -976,15 +970,17 @@ void SCFImpl::init_density_matrix_() {
   }
 
   if (num_density_matrices_ == 2 &&
-      (method != DensityInitializationMethod::UserProvided &&
-       method != DensityInitializationMethod::File)) {
+      (method == DensityInitializationMethod::SOAD ||
+       method == DensityInitializationMethod::Atom)) {
     memcpy(P_.data() + num_atomic_orbitals_ * num_atomic_orbitals_, P_.data(),
            sizeof(double) * num_atomic_orbitals_ * num_atomic_orbitals_);
     P_ *= 0.5;
-    if (nelec_[0] == nelec_[1]) {  // spin(2S) = alpha - beta = 0
-      QDK_LOGGER().warn(
-          "Breaking symmetry not implemented for spin 0 molecule");
-    }
+  }
+  if (num_density_matrices_ == 2 &&
+      method != DensityInitializationMethod::UserProvided &&
+      method != DensityInitializationMethod::File &&
+      nelec_[0] == nelec_[1]) {  // spin(2S) = alpha - beta = 0
+    QDK_LOGGER().warn("Breaking symmetry not implemented for spin 0 molecule");
   }
 }
 

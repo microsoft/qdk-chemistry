@@ -2047,3 +2047,252 @@ TEST_F(ScfTest, PureGdmZeroVirtualPopulatesOrbitalsAndMatchesEnergy) {
       solver.evaluate_trial_density_energy_and_fock(P_from_C).first;
   EXPECT_NEAR(ctx.result.scf_total_energy, orbital_energy, 1e-9);
 }
+
+namespace {
+
+void expect_orbitals_match_density_energy_and_fock(
+    const qdk::chemistry::scf::SCFImpl& solver,
+    qdk::chemistry::scf::SCFOrbitalType orbital_type) {
+  namespace qcs = qdk::chemistry::scf;
+  const auto& C = solver.get_orbitals_matrix();
+  const auto& P = solver.get_density_matrix();
+  const auto& eps = solver.get_eigenvalues();
+  EXPECT_FALSE(C.isZero());
+  EXPECT_TRUE(eps.allFinite());
+
+  const int nao = solver.get_num_atomic_orbitals();
+  const auto nelec = solver.get_num_electrons();
+  qcs::RowMajorMatrix P_from_C(P.rows(), P.cols());
+  if (orbital_type == qcs::SCFOrbitalType::Restricted) {
+    const auto C_occ = C.leftCols(nelec[0]);
+    P_from_C = 2.0 * C_occ * C_occ.transpose();
+  } else if (orbital_type == qcs::SCFOrbitalType::RestrictedOpenShell) {
+    const auto C_a = C.leftCols(nelec[0]);
+    const auto C_b = C.leftCols(nelec[1]);
+    P_from_C.topRows(nao) = C_a * C_a.transpose();
+    P_from_C.bottomRows(nao) = C_b * C_b.transpose();
+  } else {
+    const auto C_a = C.topRows(nao).leftCols(nelec[0]);
+    const auto C_b = C.bottomRows(nao).leftCols(nelec[1]);
+    P_from_C.topRows(nao) = C_a * C_a.transpose();
+    P_from_C.bottomRows(nao) = C_b * C_b.transpose();
+  }
+  EXPECT_TRUE(P_from_C.isApprox(P, 1e-12));
+
+  const auto [orbital_energy, fock_from_C] =
+      solver.evaluate_trial_density_energy_and_fock(P_from_C);
+  EXPECT_NEAR(solver.context().result.scf_total_energy, orbital_energy, 1e-9);
+  EXPECT_TRUE(fock_from_C.isApprox(solver.get_fock_matrix(), 1e-9));
+}
+
+}  // namespace
+
+TEST_F(ScfTest, PureGdmWithVirtualOrbitalsConvergesAndMatchesEnergy) {
+  namespace qcs = qdk::chemistry::scf;
+  auto water = testing::create_water_structure();
+  auto oh = testing::create_oh_structure();
+  auto hydrogen =
+      std::make_shared<Structure>(std::vector<Eigen::Vector3d>{{0.0, 0.0, 0.0}},
+                                  std::vector<std::string>{"H"});
+
+  struct Case {
+    const char* label;
+    std::shared_ptr<Structure> structure;
+    int multiplicity;
+    const char* basis;
+    qcs::SCFOrbitalType orbital_type;
+    qcs::DensityInitializationMethod init_method;
+    double reference_energy;
+  };
+
+  const std::vector<Case> cases = {
+      {"rhf_atom", water, 1, "cc-pvdz", qcs::SCFOrbitalType::Restricted,
+       qcs::DensityInitializationMethod::Atom, -75.98979578716},
+      {"rhf_core", water, 1, "cc-pvdz", qcs::SCFOrbitalType::Restricted,
+       qcs::DensityInitializationMethod::Core, -75.98979578716},
+      {"rohf_atom", oh, 2, "cc-pvdz", qcs::SCFOrbitalType::RestrictedOpenShell,
+       qcs::DensityInitializationMethod::Atom, -75.390010389227},
+      {"rohf_core", oh, 2, "cc-pvdz", qcs::SCFOrbitalType::RestrictedOpenShell,
+       qcs::DensityInitializationMethod::Core, -75.390010389227},
+      {"uhf_atom", oh, 2, "cc-pvdz", qcs::SCFOrbitalType::Unrestricted,
+       qcs::DensityInitializationMethod::Atom, -75.393846033459},
+      {"uhf_core", oh, 2, "cc-pvdz", qcs::SCFOrbitalType::Unrestricted,
+       qcs::DensityInitializationMethod::Core, -75.393846033459},
+      {"h_uhf_core_ccpvdz", hydrogen, 2, "cc-pvdz",
+       qcs::SCFOrbitalType::Unrestricted,
+       qcs::DensityInitializationMethod::Core, -0.49927840},
+  };
+
+  for (const auto& test_case : cases) {
+    SCOPED_TRACE(test_case.label);
+    auto molecule = qdk::chemistry::utils::microsoft::convert_to_molecule(
+        *test_case.structure, 0, test_case.multiplicity);
+
+    qcs::SCFConfig config{};
+    config.mpi = qcs::ParallelConfig{1, 0, 1, 0};
+    config.basis = test_case.basis;
+    config.scf_algorithm.method = qcs::SCFAlgorithmName::GDM;
+    config.scf_algorithm.max_iteration = 100;
+    config.scf_algorithm.og_threshold = 1e-7;
+    config.scf_algorithm.density_threshold = 1e-5;
+    config.density_init_method = test_case.init_method;
+    config.scf_orbital_type = test_case.orbital_type;
+    config.exc.xc_name = "hf";
+    config.eri.method = qcs::ERIMethod::Libint2Direct;
+    config.k_eri = config.eri;
+    config.grad_eri = config.eri;
+
+    qcs::SCFImpl solver(molecule, config);
+    const auto& ctx = solver.run();
+    ASSERT_TRUE(ctx.result.converged);
+    EXPECT_NEAR(ctx.result.scf_total_energy, test_case.reference_energy,
+                testing::scf_energy_tolerance);
+    expect_orbitals_match_density_energy_and_fock(solver,
+                                                  test_case.orbital_type);
+  }
+}
+
+TEST_F(ScfTest, PureGdmOpenShellZeroVirtualCoreGuessMatchesEnergy) {
+  namespace qcs = qdk::chemistry::scf;
+  auto hydrogen =
+      std::make_shared<Structure>(std::vector<Eigen::Vector3d>{{0.0, 0.0, 0.0}},
+                                  std::vector<std::string>{"H"});
+  auto molecule =
+      qdk::chemistry::utils::microsoft::convert_to_molecule(*hydrogen, 0, 2);
+
+  qcs::SCFConfig config{};
+  config.mpi = qcs::ParallelConfig{1, 0, 1, 0};
+  config.basis = "sto-3g";
+  config.scf_algorithm.method = qcs::SCFAlgorithmName::GDM;
+  config.scf_algorithm.max_iteration = 50;
+  config.density_init_method = qcs::DensityInitializationMethod::Core;
+  config.scf_orbital_type = qcs::SCFOrbitalType::Unrestricted;
+  config.exc.xc_name = "hf";
+  config.eri.method = qcs::ERIMethod::Libint2Direct;
+  config.k_eri = config.eri;
+  config.grad_eri = config.eri;
+
+  qcs::SCFImpl solver(molecule, config);
+  const auto& ctx = solver.run();
+  ASSERT_TRUE(ctx.result.converged);
+  EXPECT_NEAR(ctx.result.scf_total_energy, -0.46658185,
+              testing::scf_energy_tolerance);
+
+  const int nao = solver.get_num_atomic_orbitals();
+  const auto nelec = solver.get_num_electrons();
+  ASSERT_EQ(nelec[0], 1);
+  ASSERT_EQ(nelec[1], 0);
+  EXPECT_TRUE(solver.get_density_matrix().bottomRows(nao).isZero(1e-12));
+  expect_orbitals_match_density_energy_and_fock(
+      solver, qcs::SCFOrbitalType::Unrestricted);
+}
+
+TEST_F(ScfTest, DampedDiisGdmReconstructsUndampedDensityAtHandoff) {
+  namespace qcs = qdk::chemistry::scf;
+  using qdk::chemistry::utils::Logger;
+  using qdk::chemistry::utils::LogLevel;
+
+  auto water = testing::create_water_structure();
+  auto oh = testing::create_oh_structure();
+  auto h2_cation = std::make_shared<Structure>(
+      std::vector<Eigen::Vector3d>{{0.0, 0.0, 0.0}, {0.0, 0.0, 2.0}},
+      std::vector<std::string>{"H", "H"});
+
+  struct Case {
+    const char* label;
+    std::shared_ptr<Structure> structure;
+    int charge;
+    int multiplicity;
+    qcs::SCFOrbitalType orbital_type;
+    double reference_energy;
+  };
+
+  const std::vector<Case> cases = {
+      {"rhf", water, 0, 1, qcs::SCFOrbitalType::Restricted, -75.98979578716},
+      {"rohf", oh, 0, 2, qcs::SCFOrbitalType::RestrictedOpenShell,
+       -75.390010389227},
+      {"uhf", oh, 0, 2, qcs::SCFOrbitalType::Unrestricted, -75.393846033459},
+      {"h2_cation_uhf", h2_cation, 1, 2, qcs::SCFOrbitalType::Unrestricted,
+       -0.600264666688},
+  };
+
+  for (const auto& test_case : cases) {
+    SCOPED_TRACE(test_case.label);
+    std::ostringstream messages;
+    auto logger = Logger::get();
+    LoggerGuard guard{logger, logger->sinks(), Logger::get_global_level()};
+    logger->sinks().push_back(
+        std::make_shared<spdlog::sinks::ostream_sink_mt>(messages));
+    Logger::set_global_level(LogLevel::info);
+
+    auto molecule = qdk::chemistry::utils::microsoft::convert_to_molecule(
+        *test_case.structure, test_case.charge, test_case.multiplicity);
+
+    qcs::SCFConfig config{};
+    config.mpi = qcs::ParallelConfig{1, 0, 1, 0};
+    config.basis = "cc-pvdz";
+    config.scf_algorithm.method = qcs::SCFAlgorithmName::DIIS_GDM;
+    config.scf_algorithm.max_iteration = 100;
+    config.scf_algorithm.og_threshold = 1e-7;
+    config.scf_algorithm.density_threshold = 1e-5;
+    config.scf_algorithm.enable_damping = true;
+    config.scf_algorithm.damping_factor = 0.75;
+    config.scf_algorithm.damping_threshold = 0.0;
+    config.scf_algorithm.gdm_config.gdm_max_diis_iteration = 2;
+    config.scf_algorithm.gdm_config.energy_thresh_diis_switch = 1.0;
+    config.density_init_method = qcs::DensityInitializationMethod::Atom;
+    config.scf_orbital_type = test_case.orbital_type;
+    config.exc.xc_name = "hf";
+    config.eri.method = qcs::ERIMethod::Libint2Direct;
+    config.k_eri = config.eri;
+    config.grad_eri = config.eri;
+
+    qcs::SCFImpl solver(molecule, config);
+    const auto& ctx = solver.run();
+    ASSERT_TRUE(ctx.result.converged);
+    EXPECT_NEAR(ctx.result.scf_total_energy, test_case.reference_energy,
+                testing::scf_energy_tolerance);
+
+    const std::string log_text = messages.str();
+    const auto undamp_pos =
+        log_text.find("Reconstructing undamped density before switching");
+    const auto switch_pos = log_text.find("Switching from DIIS to GDM");
+    EXPECT_NE(undamp_pos, std::string::npos);
+    EXPECT_NE(switch_pos, std::string::npos);
+    if (undamp_pos != std::string::npos && switch_pos != std::string::npos) {
+      EXPECT_LT(undamp_pos, switch_pos);
+    }
+
+    expect_orbitals_match_density_energy_and_fock(solver,
+                                                  test_case.orbital_type);
+  }
+}
+
+TEST_F(ScfTest, UserProvidedWithoutDensityThrows) {
+  namespace qcs = qdk::chemistry::scf;
+  auto he =
+      std::make_shared<Structure>(std::vector<Eigen::Vector3d>{{0.0, 0.0, 0.0}},
+                                  std::vector<std::string>{"He"});
+  auto molecule =
+      qdk::chemistry::utils::microsoft::convert_to_molecule(*he, 0, 1);
+
+  qcs::SCFConfig config{};
+  config.mpi = qcs::ParallelConfig{1, 0, 1, 0};
+  config.basis = "sto-3g";
+  config.density_init_method = qcs::DensityInitializationMethod::UserProvided;
+  config.scf_orbital_type = qcs::SCFOrbitalType::Restricted;
+  config.exc.xc_name = "hf";
+  config.eri.method = qcs::ERIMethod::Incore;
+  config.k_eri = config.eri;
+  config.grad_eri = config.eri;
+
+  qcs::SCFImpl solver(molecule, config);
+  try {
+    solver.run();
+    FAIL() << "Expected std::runtime_error when UserProvided density is unset";
+  } catch (const std::runtime_error& e) {
+    EXPECT_NE(std::string(e.what()).find("requires an input density matrix"),
+              std::string::npos)
+        << "Unexpected error message: " << e.what();
+  }
+}

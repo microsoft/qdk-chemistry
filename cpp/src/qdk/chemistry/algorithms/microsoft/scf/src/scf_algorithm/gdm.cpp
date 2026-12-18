@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <blas.hh>
+#include <cmath>
 #include <iostream>
 #include <limits>
 #include <qdk/chemistry/utils/logger.hpp>
@@ -1170,6 +1171,17 @@ void GDM::iterate(SCFImpl& scf_impl) {
         "GDM: No virtual orbitals available for orbital rotation. "
         "Skipping GDM iteration.");
     return;
+  }
+
+  // Standalone GDM skips initialize_from_diis(), leaving last_accepted_energy_
+  // and delta_energy_ infinite on the first optimization step.
+  if (gdm_step_count_ == 0) {
+    if (!std::isfinite(last_accepted_energy_)) {
+      last_accepted_energy_ = scf_impl.context().result.scf_total_energy;
+    }
+    if (!std::isfinite(delta_energy_)) {
+      delta_energy_ = 0.0;
+    }
   }
 
   // J and K matrices for each spin block are needed for ROHF gradient

@@ -379,6 +379,27 @@ void SCFAlgorithm::set_last_density_matrix(const RowMajorMatrix& density) {
   P_last_ = density;
 }
 
+bool SCFAlgorithm::restore_undamped_density_if_needed(SCFImpl& scf_impl,
+                                                      const double tolerance) {
+  QDK_LOG_TRACE_ENTERING();
+  const auto& C = scf_impl.get_orbitals_matrix();
+  const auto& P = scf_impl.get_density_matrix();
+  if (C.isZero()) {
+    return false;
+  }
+
+  const auto nelec = scf_impl.get_num_electrons();
+  RowMajorMatrix P_undamped(P.rows(), P.cols());
+  update_density_matrix(
+      P_undamped, C, ctx_.cfg->scf_orbital_type == SCFOrbitalType::Unrestricted,
+      nelec[0], nelec[1]);
+  if ((P_undamped - P).lpNorm<Eigen::Infinity>() > tolerance) {
+    scf_impl.density_matrix() = std::move(P_undamped);
+    return true;
+  }
+  return false;
+}
+
 double SCFAlgorithm::calculate_og_error_(const RowMajorMatrix& F,
                                          const RowMajorMatrix& P,
                                          const RowMajorMatrix& S,
