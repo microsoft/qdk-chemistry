@@ -15,8 +15,6 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
     import Std.Diagnostics.Fact;
     import Std.Math.BitSizeI;
     import Std.Math.PI;
-    import Std.ResourceEstimation.IsResourceEstimating;
-    import Std.ResourceEstimation.RepeatEstimates;
 
     /// # Summary
     /// Parameters of a repeated plaquette evolution.
@@ -205,8 +203,8 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
         }
 
         // Every adjacent swap removes one inversion, so the swap count is the inversion count.
-        // A Fenwick tree finds it in O(count log count), keeping the O(count^2) sort out of
-        // resource estimation. Walking right to left, each element meets the already-inserted
+        // A Fenwick tree finds it in O(count log count), so a caller that only needs the count
+        // skips the sort. Walking right to left, each element meets the already-inserted
         // elements to its right; those smaller than it are the inversions it takes part in.
         mutable tree = [0, size = count + 1];
         mutable inversions = 0;
@@ -223,10 +221,12 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
             }
         }
 
-        // Odd-even transposition sort: disjoint adjacent swaps in each round.
+        // Odd-even transposition sort: disjoint adjacent swaps in each round, stopping once every
+        // inversion is removed.
         mutable swaps = [];
         if listSwaps {
-            for round in 0..count - 1 {
+            mutable round = 0;
+            while round < count and Length(swaps) < inversions {
                 for position in round % 2..2..count - 2 {
                     if order[position] > order[position + 1] {
                         let held = order[position];
@@ -235,6 +235,7 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
                         set swaps += [position];
                     }
                 }
+                set round += 1;
             }
             Fact(Length(swaps) == inversions, "The routing swap count must match the swaps.");
         }
@@ -243,24 +244,10 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
 
     /// Applies the fermionic swaps that rearrange the modes from the `current` order to the `target` order.
     internal operation RouteModes(current : Int[], target : Int[], systems : Qubit[]) : Unit is Adj {
-        let (swapCount, swaps) = RoutingSwaps(current, target, not IsResourceEstimating());
-        if IsResourceEstimating() {
-            // Every routing swap is the same Clifford pair on a different pair of modes, so the
-            // estimator only needs how many there are. Emitting one and repeating its cost keeps
-            // the O(sites^1.5) gates out of the trace.
-            if swapCount > 0 {
-                within {
-                    RepeatEstimates(swapCount);
-                } apply {
-                    SWAP(systems[0], systems[1]);
-                    CZ(systems[0], systems[1]);
-                }
-            }
-        } else {
-            for position in swaps {
-                SWAP(systems[position], systems[position + 1]);
-                CZ(systems[position], systems[position + 1]);
-            }
+        let (_, swaps) = RoutingSwaps(current, target, true);
+        for position in swaps {
+            SWAP(systems[position], systems[position + 1]);
+            CZ(systems[position], systems[position + 1]);
         }
     }
 
@@ -443,18 +430,8 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
                     hopping
                 );
 
-                if params.repetitions > 1 {
-                    if IsResourceEstimating() {
-                        within {
-                            RepeatEstimates(params.repetitions - 1);
-                        } apply {
-                            PlaquetteStep(params, order, systems, interaction, doubled);
-                        }
-                    } else {
-                        for _ in 1..params.repetitions - 1 {
-                            PlaquetteStep(params, order, systems, interaction, doubled);
-                        }
-                    }
+                for _ in 1..params.repetitions - 1 {
+                    PlaquetteStep(params, order, systems, interaction, doubled);
                 }
 
                 PlaquetteStepWithPinkAngle(

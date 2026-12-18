@@ -5,6 +5,7 @@
 # Licensed under the MIT License. See LICENSE.txt in the project root for license information.
 # --------------------------------------------------------------------------------------------
 
+import json
 import math
 from collections.abc import Mapping
 
@@ -337,6 +338,51 @@ class TestPlaquetteCircuit:
                 routed[position], routed[position + 1] = routed[position + 1], routed[position]
             assert routed == target
 
+    def test_resource_trace_keeps_every_routing_swap_in_order(self):
+        """The resource-estimation trace spells out every step and routing swap on its own modes.
+
+        Memory placement reads which qubits each gate touches and in what order, so at 4x4 with three
+        steps the trace must route into pink order, run each gold route and its reverse, and route back,
+        with no repeat block standing in for a step or a swap.
+        """
+        applications = pytest.importorskip("qdk.qre.application")
+        instructions = pytest.importorskip("qdk.qre.instruction_ids")
+        evolution = HubbardPlaquetteTrotter(order=2, time=0.3, num_divisions=3, target_accuracy=0.0).run(
+            _model(4, u=8.0)
+        )
+        reps = evolution.get_container().step_reps
+        assert reps == 3
+        factory = create("controlled_circuit_mapper", "hubbard_plaquette", control_indices=[0]).run(evolution)
+        factory = factory._qsharp_factory
+        trace = applications.QSharpApplication(
+            factory.program, tuple(factory.parameter.values()), use_trace_backend=True
+        ).get_trace()
+
+        def gates(block):
+            for operation in block["operations"]:
+                if "BlockOperation" in operation:
+                    assert operation["BlockOperation"]["repetitions"] == 1
+                    yield from gates(operation["BlockOperation"])
+                else:
+                    yield operation["GateOperation"]
+
+        swaps = [
+            tuple(g["qubits"]) for g in gates(json.loads(trace.to_json())["block"]) if g["id"] == instructions.SWAP
+        ]
+
+        modes = 2 * 16
+        pink, gold = (
+            QSHARP_UTILS.HubbardPlaquette.TilingOrder(QSHARP_UTILS.HubbardPlaquette.PlaquetteSection(4, 4, flag), modes)
+            for flag in (True, False)
+        )
+        _, entry = QSHARP_UTILS.HubbardPlaquette.RoutingSwaps(list(range(modes)), pink, True)
+        _, route = QSHARP_UTILS.HubbardPlaquette.RoutingSwaps(pink, gold, True)
+        positions = entry + (route + route[::-1]) * reps + entry[::-1]
+        systems = factory.parameter["systems"]
+        assert entry
+        assert route
+        assert swaps == [(systems[p], systems[p + 1]) for p in positions]
+
     def test_gold_layer_evolution_is_exact(self):
         """At 4x2 the routed gold layer is nonempty, and the evolution is the exact PIG product of its pieces.
 
@@ -480,8 +526,8 @@ class TestPauliProductFormulaOutput:
 # every tower into one rotation and Toffolis.
 _COUNT_KEYS = ("numQubits", "rotationCount", "rotationDepth", "tCount", "cczCount", "ccixCount", "measurementCount")
 _BENCHMARK_COUNTS = {
-    2: (34, 131632, 131433, 697995, 1177641, 0, 1177651),
-    4: (78, 24549, 24274, 758427, 592250, 0, 592260),
+    2: (34, 131632, 131533, 697995, 1177641, 0, 1177651),
+    4: (78, 24549, 24382, 758427, 592250, 0, 592260),
 }
 
 #: Logical counts treat a rotation by a multiple of pi/4 as a Clifford or T gate, and floating-point
