@@ -235,6 +235,32 @@ TEST_F(MPSContainerTest, SpinAdaptedSiteLabelsMultiplets) {
   const auto restored = MPSContainer::from_json(container.to_json());
   EXPECT_EQ(restored->sites()[0]->sector_orders(),
             container.sites()[0]->sector_orders());
+
+  extents[1][doublet] = 2;
+  auto duplicate = std::make_shared<const MPSSite::TensorVariant>(
+      SBT({symmetry, symmetry, symmetry}, extents, SBT::BlockMap{}));
+  EXPECT_THROW(
+      MPSSite(duplicate, {{{empty}, {empty, doublet, pair}, {doublet}}}),
+      std::invalid_argument);
+
+  auto unblocked =
+      std::make_shared<const SymmetryProduct>(SymmetryProduct::trivial());
+  extents[1] = {{SymmetryLabel{}, 4}};
+  auto partial = std::make_shared<const MPSSite::TensorVariant>(
+      SBT({symmetry, unblocked, symmetry}, extents, SBT::BlockMap{}));
+  EXPECT_THROW(MPSSite(partial, {{{empty}, {SymmetryLabel{}}, {doublet}}}),
+               std::invalid_argument);
+
+  auto mixed = std::make_shared<const SymmetryProduct>(SymmetryProduct(
+      {axes::particle_number(2), total_spin, axes::spin(1, false)}));
+  const SymmetryLabel up({axes::particle_number_value(1),
+                          axes::total_spin_value(1), axes::alpha()});
+  extents[1] = {{up, 1}};
+  auto projected = std::make_shared<const MPSSite::TensorVariant>(
+      SBT({symmetry, mixed, symmetry}, extents, SBT::BlockMap{}));
+  EXPECT_THROW(MPSSite(projected, {{{empty}, {up}, {doublet}}},
+                       {Configuration::from_spin_half_string("u")}),
+               std::invalid_argument);
 }
 
 TEST_F(MPSContainerTest, SerializationAndClone) {
