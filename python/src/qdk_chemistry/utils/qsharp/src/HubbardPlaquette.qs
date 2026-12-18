@@ -204,7 +204,7 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
 
         // Every adjacent swap removes one inversion, so the swap count is the inversion count.
         // A Fenwick tree finds it in O(count log count), so a caller that only needs the count
-        // skips the O(count^2) sort. Walking right to left, each element meets the already-inserted
+        // skips the sort. Walking right to left, each element meets the already-inserted
         // elements to its right; those smaller than it are the inversions it takes part in.
         mutable tree = [0, size = count + 1];
         mutable inversions = 0;
@@ -221,8 +221,8 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
             }
         }
 
-        // Odd-even transposition sort: disjoint adjacent swaps in each round. It sorts within
-        // `count` rounds; once every inversion is removed, the remaining rounds would swap nothing.
+        // Odd-even transposition sort: disjoint adjacent swaps in each round, stopping once every
+        // inversion is removed.
         mutable swaps = [];
         if listSwaps {
             mutable round = 0;
@@ -242,12 +242,9 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
         return (inversions, swaps);
     }
 
-    /// Applies the fermionic swaps `swaps` lists, as `RoutingSwaps` returns them, in order.
-    ///
-    /// # Description
-    /// Each swap acts on its own pair of positions, under resource estimation too, so a trace keeps
-    /// which modes every swap touches and in what order; the adjoint runs them in reverse.
-    internal operation RouteModes(swaps : Int[], systems : Qubit[]) : Unit is Adj {
+    /// Applies the fermionic swaps that rearrange the modes from the `current` order to the `target` order.
+    internal operation RouteModes(current : Int[], target : Int[], systems : Qubit[]) : Unit is Adj {
+        let (_, swaps) = RoutingSwaps(current, target, true);
         for position in swaps {
             SWAP(systems[position], systems[position + 1]);
             CZ(systems[position], systems[position + 1]);
@@ -258,13 +255,12 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
     /// One hopping tiling: every plaquette's fswap, ffft, then its momentum-basis phase.
     ///
     /// # Description
-    /// `route` lists the swaps, as `RoutingSwaps` returns them, from the order the modes arrive in
-    /// to the tiling's order; the modes leave in the order they arrived in. A nonempty catalyst must
-    /// be prepared at `-kappa / 2`, the angle of the momentum-basis tower.
+    /// The modes arrive in `order`, listing the mode at each position, and leave in it. A nonempty
+    /// catalyst must be prepared at `-kappa / 2`, the angle of the momentum-basis tower.
     internal operation HoppingLayer(
         kappa : Double,
         blocks : Int[][],
-        route : Int[],
+        order : Int[],
         systems : Qubit[],
         useHammingWeightPhasing : Bool,
         maxBatchSize : Int,
@@ -274,7 +270,7 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
         // be paid for nothing.
         if kappa != 0.0 and Length(blocks) > 0 {
             within {
-                RouteModes(route, systems);
+                RouteModes(order, TilingOrder(blocks, Length(systems)), systems);
                 for index in 0..Length(blocks) - 1 {
                     let base = 4 * index;
                     TwoModeFFFT(base + 1, base + 0, systems);
@@ -337,15 +333,13 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
         }
     }
 
-    /// One PIG body, I^(1/2) G I^(1/2), followed by the given pink layer. `goldRoute` and `pinkRoute`
-    /// list the swaps from the order the modes arrive in onto each tiling, as `RoutingSwaps` returns
-    /// them. The gold layer phases through the `hopping` catalyst and the pink layer through
+    /// One PIG body, I^(1/2) G I^(1/2), followed by the given pink layer, on modes in `order`.
+    /// The gold layer phases through the `hopping` catalyst and the pink layer through
     /// `pinkCatalyst`, each prepared for its angle by the caller.
     internal operation PlaquetteStepWithPinkAngle(
         params : HubbardPlaquetteParams,
         pinkAngle : Double,
-        goldRoute : Int[],
-        pinkRoute : Int[],
+        order : Int[],
         systems : Qubit[],
         interaction : Qubit[],
         hopping : Qubit[],
@@ -357,21 +351,20 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
         let useHwp = params.useHammingWeightPhasing;
         let cap = params.maxBatchSize;
         InteractionLayer(params.interactionAngle / 2.0, sites, systems, useHwp, cap, interaction);
-        HoppingLayer(params.hoppingAngle, gold, goldRoute, systems, useHwp, cap, hopping);
+        HoppingLayer(params.hoppingAngle, gold, order, systems, useHwp, cap, hopping);
         InteractionLayer(params.interactionAngle / 2.0, sites, systems, useHwp, cap, interaction);
-        HoppingLayer(pinkAngle, pink, pinkRoute, systems, useHwp, cap, pinkCatalyst);
+        HoppingLayer(pinkAngle, pink, order, systems, useHwp, cap, pinkCatalyst);
     }
 
-    /// One interior second-order Trotter body, I^(1/2) G I^(1/2) P, routed as in `PlaquetteStepWithPinkAngle`.
+    /// One interior second-order Trotter body, I^(1/2) G I^(1/2) P, on modes in `order`.
     internal operation PlaquetteStep(
         params : HubbardPlaquetteParams,
-        goldRoute : Int[],
-        pinkRoute : Int[],
+        order : Int[],
         systems : Qubit[],
         interaction : Qubit[],
         hopping : Qubit[]
     ) : Unit is Adj + Ctl {
-        PlaquetteStepWithPinkAngle(params, params.hoppingAngle, goldRoute, pinkRoute, systems, interaction, hopping, hopping);
+        PlaquetteStepWithPinkAngle(params, params.hoppingAngle, order, systems, interaction, hopping, hopping);
     }
 
     /// # Summary
@@ -385,10 +378,7 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
     ///
     /// The modes are routed into pink order at the start and back at the end, so only the gold
     /// layers route. Both orders keep the spin-up modes ahead of their spin-down partners, so the
-    /// on-site pairs stay one register half apart. Every step and every routing swap is applied on
-    /// its actual qubits, also under resource estimation, so a trace keeps the order of qubit
-    /// accesses that memory placement depends on. The orders are fixed, so each route is listed
-    /// once rather than per step.
+    /// on-site pairs stay one register half apart.
     ///
     /// With a catalyst, one is prepared for the interaction layers and one for the hopping layers.
     /// Dropping the hopping catalyst's first qubit doubles its angle for the full-angle layers. The
@@ -424,22 +414,16 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
             let doubled = hoppingPlaces > 0 ? hopping[1...] | [];
             let identity = IdentityOrder(Length(systems));
             // A hopping-free model has no plaquette to keep local, so it skips the routing.
-            let hops = params.hoppingAngle != 0.0;
-            let order = hops ? TilingOrder(pink, Length(systems)) | identity;
-            let (_, entryRoute) = RoutingSwaps(identity, order, true);
-            let (_, pinkRoute) = hops ? RoutingSwaps(order, TilingOrder(pink, Length(systems)), true) | (0, []);
-            let (_, goldRoute) = hops and Length(gold) > 0
-                ? RoutingSwaps(order, TilingOrder(gold, Length(systems)), true)
-                | (0, []);
+            let order = params.hoppingAngle != 0.0 ? TilingOrder(pink, Length(systems)) | identity;
             within {
                 PrepareCatalyst(params.interactionAngle / 2.0, interaction);
                 PrepareCatalyst(-params.hoppingAngle / 4.0, hopping);
-                RouteModes(entryRoute, systems);
+                RouteModes(identity, order, systems);
             } apply {
                 HoppingLayer(
                     params.hoppingAngle / 2.0,
                     pink,
-                    pinkRoute,
+                    order,
                     systems,
                     params.useHammingWeightPhasing,
                     cap,
@@ -447,14 +431,13 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
                 );
 
                 for _ in 1..params.repetitions - 1 {
-                    PlaquetteStep(params, goldRoute, pinkRoute, systems, interaction, doubled);
+                    PlaquetteStep(params, order, systems, interaction, doubled);
                 }
 
                 PlaquetteStepWithPinkAngle(
                     params,
                     params.hoppingAngle / 2.0,
-                    goldRoute,
-                    pinkRoute,
+                    order,
                     systems,
                     interaction,
                     doubled,

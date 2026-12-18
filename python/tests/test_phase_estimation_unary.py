@@ -133,6 +133,16 @@ class TestUnaryIterationQsharp:
 class TestBlockEncodingAgnosticSchedule:
     """The signed-power schedule must work for any self-inverse block encoding."""
 
+    @pytest.mark.parametrize("num_queries", [1, 2, 3, 5, 7])
+    def test_resource_optimization_preserves_logical_counts(self, qsharp_test_context, qsharp_test_utils, num_queries):
+        """Repeating one representative slot must match the literal schedule's costs."""
+        operation = qsharp_test_utils.UnaryPhaseEstimationTests.TestSignedPowerScheduleResources
+
+        optimized = qsharp_test_context.logical_counts(operation, num_queries, True)
+        direct = qsharp_test_context.logical_counts(operation, num_queries, False)
+
+        assert optimized == direct
+
     @pytest.mark.parametrize("compute_capacity", [4, 6])
     def test_placement_preserves_unary_tree_memory_traffic(
         self, qsharp_test_context, qsharp_test_utils, compute_capacity

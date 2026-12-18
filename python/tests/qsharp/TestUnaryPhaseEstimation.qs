@@ -19,8 +19,8 @@ namespace QDKChemistry.TestUtils.UnaryPhaseEstimationTests {
     import Std.ResourceEstimation.LeastRecentlyUsed;
     import Std.StatePreparation.PreparePureStateD;
     import QDKChemistry.Utils.UnaryIteration.AddressQubits;
-    import QDKChemistry.Utils.UnaryIteration.UnaryIterationWithControl;
     import QDKChemistry.Utils.UnaryPhaseEstimation.ApplySignedPowerSchedule;
+    import QDKChemistry.Utils.UnaryPhaseEstimation.ApplySignedPowerScheduleDirect;
     import QDKChemistry.Utils.UnaryPhaseEstimation.MakeUnaryQPECircuit;
 
     /// Checks the generic schedule against the explicit walk power.
@@ -58,8 +58,24 @@ namespace QDKChemistry.TestUtils.UnaryPhaseEstimationTests {
         };
     }
 
-    /// Runs the factory, or an explicit traversal with one slot at each leaf, on a one-qubit walk.
-    /// A positive `computeCapacity` enables placement; -1 keeps every qubit in compute.
+    operation TestSignedPowerScheduleResources(numQueries : Int, useOptimizedSchedule : Bool) : Unit {
+        let numAddressQubits = AddressQubits(numQueries + 1);
+        use qs = Qubit[numAddressQubits + 1];
+        let address = qs[0..numAddressQubits - 1];
+        let targets = qs[numAddressQubits...];
+        let applyBlockEncoding = (register) => T(register[0]);
+        let applyReflection = (register) => Z(register[0]);
+
+        if useOptimizedSchedule {
+            ApplySignedPowerSchedule(applyBlockEncoding, applyReflection, numQueries, address, targets);
+        } else {
+            ApplySignedPowerScheduleDirect(applyBlockEncoding, applyReflection, numQueries, address, targets);
+        }
+
+        ResetAll(qs);
+    }
+
+    /// Compare the placement-enabled factory against a traversal with one action at each leaf.
     operation TestSignedPowerScheduleMemoryTraffic(
         numQueries : Int,
         computeCapacity : Int,
@@ -73,21 +89,10 @@ namespace QDKChemistry.TestUtils.UnaryPhaseEstimationTests {
                 noop, applyBlockEncoding, applyReflection, noop, noop, numQueries, 1, 0, 0, false, false, computeCapacity
             );
         } else {
-            if computeCapacity > 0 {
-                EnableMemoryComputeArchitecture(computeCapacity, LeastRecentlyUsed());
-            }
+            EnableMemoryComputeArchitecture(computeCapacity, LeastRecentlyUsed());
             use phase = Qubit[AddressQubits(numQueries + 1)];
             use targets = Qubit[1];
-            UnaryIterationWithControl(Reversed(phase), numQueries + 1, (slot, selected) => {
-                within {
-                    X(selected);
-                } apply {
-                    Controlled applyReflection([selected], targets);
-                }
-                if slot < numQueries {
-                    applyBlockEncoding(targets);
-                }
-            });
+            ApplySignedPowerScheduleDirect(applyBlockEncoding, applyReflection, numQueries, Reversed(phase), targets);
             Adjoint ApplyQFT(phase);
             for q in phase {
                 let _ = MResetZ(q);
