@@ -5,7 +5,9 @@
 # Licensed under the MIT License. See LICENSE.txt in the project root for license information.
 # --------------------------------------------------------------------------------------------
 
+import json
 from collections import Counter
+from itertools import pairwise
 
 import numpy as np
 import pytest
@@ -133,16 +135,6 @@ class TestUnaryIterationQsharp:
 class TestBlockEncodingAgnosticSchedule:
     """The signed-power schedule must work for any self-inverse block encoding."""
 
-    @pytest.mark.parametrize("num_queries", [1, 2, 3, 5, 7])
-    def test_resource_optimization_preserves_logical_counts(self, qsharp_test_context, qsharp_test_utils, num_queries):
-        """Repeating one representative slot must match the literal schedule's costs."""
-        operation = qsharp_test_utils.UnaryPhaseEstimationTests.TestSignedPowerScheduleResources
-
-        optimized = qsharp_test_context.logical_counts(operation, num_queries, True)
-        direct = qsharp_test_context.logical_counts(operation, num_queries, False)
-
-        assert optimized == direct
-
     @pytest.mark.parametrize("compute_capacity", [4, 6])
     def test_placement_preserves_unary_tree_memory_traffic(
         self, qsharp_test_context, qsharp_test_utils, compute_capacity
@@ -155,6 +147,50 @@ class TestBlockEncodingAgnosticSchedule:
         assert direct["readFromMemoryCount"] > 0
         assert direct["writeToMemoryCount"] > 0
         assert actual == direct
+
+    def test_resource_trace_runs_each_slot_at_its_own_leaf(self, qsharp_test_utils):
+        """The native resource trace runs every query at its own leaf, between the unary tree's steps.
+
+        With every qubit in compute, memory placement must see the tree's accesses between queries. The
+        trace backend samples measurement outcomes, so the gates on the walk qubit, which no measurement
+        touches, are compared with an explicit traversal that runs one slot at each leaf.
+        """
+        applications = pytest.importorskip("qdk.qre.application")
+        instructions = pytest.importorskip("qdk.qre.instruction_ids")
+        operation = qsharp_test_utils.UnaryPhaseEstimationTests.TestSignedPowerScheduleMemoryTraffic
+        num_queries = 100
+
+        def gates(block):
+            for entry in block["operations"]:
+                if "BlockOperation" in entry:
+                    assert entry["BlockOperation"]["repetitions"] == 1
+                    yield from gates(entry["BlockOperation"])
+                else:
+                    yield entry["GateOperation"]
+
+        def walk_qubit_gates(gate_list):
+            (walk,) = {gate["qubits"][0] for gate in gate_list if gate["id"] == instructions.T}
+            return [(gate["id"], gate["qubits"]) for gate in gate_list if walk in gate["qubits"]]
+
+        actual, expected = (
+            list(
+                gates(
+                    json.loads(
+                        applications.QSharpApplication(
+                            operation, (num_queries, -1, use_factory), use_trace_backend=True
+                        )
+                        .get_trace()
+                        .to_json()
+                    )["block"]
+                )
+            )
+            for use_factory in (True, False)
+        )
+        queries = [index for index, gate in enumerate(actual) if gate["id"] == instructions.T]
+        assert len(queries) == num_queries
+        for start, end in pairwise(queries):
+            assert any(gate["id"] in (instructions.CNOT, instructions.CCX) for gate in actual[start + 1 : end])
+        assert walk_qubit_gates(actual) == walk_qubit_gates(expected)
 
     @pytest.mark.parametrize(
         ("num_queries", "address_value"),
