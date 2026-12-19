@@ -42,6 +42,7 @@ namespace QDKChemistry.Utils.UnitarySynthesis {
     import QDKChemistry.Utils.SelectSwap.ComputeOptimalLambda2D;
     import QDKChemistry.Utils.SelectSwap.ComputeOptimalSwapBits;
     import QDKChemistry.Utils.SelectSwap.CreatePaddedData;
+    import QDKChemistry.Utils.SelectSwap.MaxSelectableSwapBits;
     import QDKChemistry.Utils.SelectSwap.MeasurementUnlookupCost;
     import QDKChemistry.Utils.SelectSwap.SelectSwap2D;
     import QDKChemistry.Utils.SelectSwap.SelectSwapAliased;
@@ -103,6 +104,24 @@ namespace QDKChemistry.Utils.UnitarySynthesis {
         }
     }
 
+    /// Minimum Toffoli count and narrowest swap width attaining it for `LoadWordDeferred`.
+    /// Scratch is measured out, so we pay for one swap network and no separate unlookup.
+    internal function DeferredLoadCostAndWidth(numWords : Int, numBits : Int, controlledLoad : Bool, maxSwapBits : Int) : (Int, Int) {
+        let addressBits = AddressQubits(numWords);
+        let control = controlledLoad ? 1 | 0;
+        mutable best = MaxI(0, numWords + control - 2);
+        mutable width = 0;
+        for k in 1..MaxSelectableSwapBits(addressBits, maxSwapBits) {
+            // With scratch only the copy out is controlled, at one Toffoli per bit.
+            let cost = MaxI(0, (1 <<< (addressBits - k)) - 2) + ((1 <<< k) - 1 + control) * numBits;
+            if cost < best {
+                set best = cost;
+                set width = k;
+            }
+        }
+        (best, width)
+    }
+
     /// Whether `numData` words under `numControls` controls take fewer Toffolis to load behind an `address < numData`
     /// flag than zero-padded to all `2^addressBits` addresses, with each branch costed as the multiplexed Ry runs it,
     /// erasure included unless `deferred`.
@@ -120,9 +139,8 @@ namespace QDKChemistry.Utils.UnitarySynthesis {
             // zeros with the controls on its action, or the AND of several controls.
             let flagCost = 2 * (guarded ? addressBits - TrailingZeroCountI(numData) - 1 + gateCost(numControls + 1) | gateCost(numControls));
             if deferred {
-                let swapBits = not guarded and numControls == 0 ? ComputeOptimalLambda2D(1, numWords, numBits, true, maxSwapBits) | ComputeOptimalSwapBits(numWords, numBits, maxSwapBits);
-                // The swap network runs once and only the copy out is controlled.
-                flagCost + (swapBits == 0 ? MaxI(0, numWords + loadControls - 2) | MaxI(0, 2^(AddressQubits(numWords) - swapBits) - 2) + (2^swapBits - 1 + loadControls) * numBits)
+                let (loadCost, _) = DeferredLoadCostAndWidth(numWords, numBits, loadControls == 1, maxSwapBits);
+                flagCost + loadCost
             } elif loadControls == 0 {
                 SelectSwapCost2D(ComputeOptimalLambda2D(1, full, numBits, true, maxSwapBits), 1, full, numBits, true)
             } else {
@@ -366,7 +384,7 @@ namespace QDKChemistry.Utils.UnitarySynthesis {
             let numBits = Length(angleReg);
             let guarded = UseAddressGuard(Length(data), addressBits, numBits, maxSwapBits, Length(controls), true);
             let table = guarded ? data | Padded(-(1 <<< addressBits), [false, size = numBits], data);
-            let swapBits = not guarded and IsEmpty(controls) ? ComputeOptimalLambda2D(1, Length(table), numBits, true, maxSwapBits) | ComputeOptimalSwapBits(Length(table), numBits, maxSwapBits);
+            let (_, swapBits) = DeferredLoadCostAndWidth(Length(table), numBits, guarded or not IsEmpty(controls), maxSwapBits);
             // A flag holds the load condition unless that is a single control or always true.
             let needsFlag = guarded or Length(controls) > 1;
             use flag = Qubit[needsFlag ? 1 | 0];

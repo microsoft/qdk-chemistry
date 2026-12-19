@@ -11,6 +11,7 @@ namespace QDKChemistry.TestUtils.UnitarySynthesisTests {
     import QDKChemistry.Utils.UnitarySynthesis.ApplyPhasePolynomial;
     import QDKChemistry.Utils.UnitarySynthesis.ApplyRealUnitaryViaGivens;
     import QDKChemistry.Utils.UnitarySynthesis.GivensDecomposition;
+    import QDKChemistry.Utils.UnitarySynthesis.LoadWordDeferred;
     import QDKChemistry.Utils.UnitarySynthesis.QuantizeGivensDecomposition;
 
     /// Returns an operation on [controls | target] that sets the controls, prepares Ry(prepAngles) and applies `givens` or its adjoint.
@@ -84,6 +85,13 @@ namespace QDKChemistry.TestUtils.UnitarySynthesisTests {
                 }
             }
         }
+    }
+
+    /// Trace a deferred load at a fixed swap width, without the phase-gradient addition.
+    operation TestDeferredLoadResourceProbe(words : Bool[][], width : Int, numControls : Int, numAddress : Int) : Unit {
+        use (address, controls, target) = (Qubit[numAddress], Qubit[numControls], Qubit[Length(words[0])]);
+        let _ = LoadWordDeferred(words, width, address, controls, target);
+        ResetAll(target);
     }
 
     /// Applies `ApplyControlledMultiplexedRy` of `words`, or its deferred-erasure variant, on fresh qubits for resource

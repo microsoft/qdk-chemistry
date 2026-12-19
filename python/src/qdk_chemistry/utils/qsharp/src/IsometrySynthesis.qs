@@ -9,7 +9,7 @@
 /// state a of the n-qubit input register followed by the added qubits.
 ///
 /// Each `unitary_synthesis_*` circuit mapper uses these entry points with its prefix X
-/// (`DenseIsometry` or `SparseIsometry`):
+/// (`DenseIsometry` or `BlockSparseIsometry`):
 /// - `XSynthesis` holds the circuit data from the C++ synthesis and the register widths;
 /// - `ApplyX(synthesis, input, added, phaseGradient, angleReg)` applies the isometry;
 /// - `MakeXOp(synthesis)` returns the operation on the target, with its own phase gradient;
@@ -34,12 +34,12 @@ namespace QDKChemistry.Utils.IsometrySynthesis {
     import Std.Math.PI;
     import Std.Measurement.MResetX;
     import QDKChemistry.Utils.PhaseGradient.PreparePhaseGradientState;
-    import QDKChemistry.Utils.SelectSwap.ComputeOptimalLambda2D;
     import QDKChemistry.Utils.UnitarySynthesis.ApplyControlledMultiplexedRy;
     import QDKChemistry.Utils.UnitarySynthesis.ApplyGivensLayersDeferred;
     import QDKChemistry.Utils.UnitarySynthesis.ApplyMultiplexedRyDeferred;
     import QDKChemistry.Utils.UnitarySynthesis.ApplyRealUnitaryViaGivens;
     import QDKChemistry.Utils.UnitarySynthesis.ApplySignTable;
+    import QDKChemistry.Utils.UnitarySynthesis.DeferredLoadCostAndWidth;
     import QDKChemistry.Utils.UnitarySynthesis.GivensDecomposition;
     import QDKChemistry.Utils.UnitarySynthesis.LoadWordDeferred;
     import QDKChemistry.Utils.UnitarySynthesis.MeasuredParity;
@@ -72,7 +72,7 @@ namespace QDKChemistry.Utils.IsometrySynthesis {
 
     /// Circuit data of a sparse real isometry U = P_r · B · P_c from the C++
     /// `qdk::chemistry::utils::block_sparse_isometry_synthesis`.
-    struct SparseIsometrySynthesis {
+    struct BlockSparseIsometrySynthesis {
         /// P_c|c⟩ = |columnPermutation[c]⟩.
         columnPermutation : Int[],
         /// P_r|v⟩ = |rowPermutation[v]⟩.
@@ -128,7 +128,7 @@ namespace QDKChemistry.Utils.IsometrySynthesis {
             return signs;
         }
         use loaded = Qubit[Length(target)];
-        let swapBits = ComputeOptimalLambda2D(1, Length(permTargets), Length(target), true, maxSwapBits);
+        let (_, swapBits) = DeferredLoadCostAndWidth(Length(permTargets), Length(target), false, maxSwapBits);
         let loadSigns = LoadWordDeferred(permTargets, swapBits, target, [], loaded);
         ApplyToEachA(SWAP, Zipped(target, loaded));
         // `loaded` now holds P⁻¹ of the permuted state.
@@ -253,25 +253,25 @@ namespace QDKChemistry.Utils.IsometrySynthesis {
 
     /// Applies a sparse isometry U = P_r · B · P_c to the little-endian register `input + added`,
     /// with the signature of `ApplyDenseIsometry`.
-    operation ApplySparseIsometry(
-        synthesis : SparseIsometrySynthesis,
+    operation ApplyBlockSparseIsometry(
+        synthesis : BlockSparseIsometrySynthesis,
         input : Qubit[],
         added : Qubit[],
         phaseGradient : Qubit[],
         angleReg : Qubit[]
     ) : Unit is Adj {
         body (...) {
-            ApplySparseIsometryInDirection(synthesis, false, input + added, phaseGradient, angleReg);
+            ApplyBlockSparseIsometryInDirection(synthesis, false, input + added, phaseGradient, angleReg);
         }
         adjoint (...) {
-            ApplySparseIsometryInDirection(synthesis, true, input + added, phaseGradient, angleReg);
+            ApplyBlockSparseIsometryInDirection(synthesis, true, input + added, phaseGradient, angleReg);
         }
     }
 
-    /// Applies `ApplySparseIsometry`, or its adjoint when `reverse`, fixing all measured-out loads and the signs
+    /// Applies `ApplyBlockSparseIsometry`, or its adjoint when `reverse`, fixing all measured-out loads and the signs
     /// of B in one final lookup.
-    internal operation ApplySparseIsometryInDirection(
-        synthesis : SparseIsometrySynthesis,
+    internal operation ApplyBlockSparseIsometryInDirection(
+        synthesis : BlockSparseIsometrySynthesis,
         reverse : Bool,
         target : Qubit[],
         phaseGradient : Qubit[],
@@ -345,19 +345,19 @@ namespace QDKChemistry.Utils.IsometrySynthesis {
         MakeDenseIsometryOp(synthesis)(target);
     }
 
-    /// Returns `ApplySparseIsometry` on the target, with its own phase gradient.
-    function MakeSparseIsometryOp(synthesis : SparseIsometrySynthesis) : Qubit[] => Unit is Adj {
-        ApplyIsometryOnTarget(synthesis.numInputQubits, synthesis.numAddedQubits, synthesis.rotationBitPrecision, ApplySparseIsometry(synthesis, _, _, _, _), _)
+    /// Returns `ApplyBlockSparseIsometry` on the target, with its own phase gradient.
+    function MakeBlockSparseIsometryOp(synthesis : BlockSparseIsometrySynthesis) : Qubit[] => Unit is Adj {
+        ApplyIsometryOnTarget(synthesis.numInputQubits, synthesis.numAddedQubits, synthesis.rotationBitPrecision, ApplyBlockSparseIsometry(synthesis, _, _, _, _), _)
     }
 
-    /// Returns `ApplySparseIsometry` on `[target | phaseGradient]`, as for dense isometries.
-    function MakeSparseIsometryOpWithPhaseGradient(synthesis : SparseIsometrySynthesis) : Qubit[] => Unit is Adj {
-        ApplyIsometryOnRegister(synthesis.numInputQubits, synthesis.numAddedQubits, synthesis.rotationBitPrecision, ApplySparseIsometry(synthesis, _, _, _, _), _)
+    /// Returns `ApplyBlockSparseIsometry` on `[target | phaseGradient]`, as for dense isometries.
+    function MakeBlockSparseIsometryOpWithPhaseGradient(synthesis : BlockSparseIsometrySynthesis) : Qubit[] => Unit is Adj {
+        ApplyIsometryOnRegister(synthesis.numInputQubits, synthesis.numAddedQubits, synthesis.rotationBitPrecision, ApplyBlockSparseIsometry(synthesis, _, _, _, _), _)
     }
 
     /// Circuit entry point for a sparse isometry, leaving the output on the allocated target.
-    operation MakeSparseIsometryCircuit(synthesis : SparseIsometrySynthesis) : Unit {
+    operation MakeBlockSparseIsometryCircuit(synthesis : BlockSparseIsometrySynthesis) : Unit {
         use target = Qubit[synthesis.numInputQubits + synthesis.numAddedQubits];
-        MakeSparseIsometryOp(synthesis)(target);
+        MakeBlockSparseIsometryOp(synthesis)(target);
     }
 }

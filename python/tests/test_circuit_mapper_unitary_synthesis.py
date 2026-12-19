@@ -98,7 +98,10 @@ def _assert_realizes(circuit, matrix, seed: int, preimage=None) -> None:
         ],
         (_BLOCK_SPARSE, _block_sparse([4, 4, 3, 2, 1, 1, 1], seed=16).toarray()),
         (_BLOCK_SPARSE, ortho_group.rvs(4, random_state=8)),
-        (_BLOCK_SPARSE, sparse.csc_array(sparse.block_diag([ortho_group.rvs(4, random_state=s) for s in (1, 2)]))),
+        (
+            _BLOCK_SPARSE,
+            sparse.block_diag([sparse.coo_array(ortho_group.rvs(4, random_state=s)) for s in (1, 2)], format="csc"),
+        ),
     ],
 )
 def test_realizes_matrix(name, matrix):
@@ -125,7 +128,8 @@ def test_exports_qir(name, matrix):
 def test_explicit_input_register(name, num_input_qubits):
     """Any valid input width realizes the matrix, and the block-sparse mapper may add more than two qubits."""
     matrix = _block_sparse([4, 4, 3, 2, 1, 1, 1], seed=6)[:, :2]
-    circuit = create("circuit_mapper", name, num_input_qubits=num_input_qubits).run(_representation(matrix))
+    with pytest.warns(UserWarning, match="4-qubit synthesis to QIR"):
+        circuit = create("circuit_mapper", name, num_input_qubits=num_input_qubits).run(_representation(matrix))
     assert circuit._qsharp_factory.parameter["synthesis"]["numAddedQubits"] == 4 - num_input_qubits
     _assert_realizes(circuit, matrix, seed=num_input_qubits)
 
@@ -153,12 +157,14 @@ def test_shared_phase_gradient(name):
 def test_omit_right_factor(matrix):
     """The dense circuit realizes ``M``, and without ``V`` it maps ``V a`` to ``M a``."""
     representation = _representation(matrix)
-    right_factor = create("circuit_mapper", _DENSE).synthesize(representation)["rightFactor"]
-    np.testing.assert_allclose(right_factor.T @ right_factor, np.eye(matrix.shape[1]), atol=1e-12)
     _assert_realizes(create("circuit_mapper", _DENSE).run(representation), matrix, seed=0)
     mapper = create("circuit_mapper", _DENSE, omit_right_factor=True)
-    assert mapper.synthesize(representation)["rightFactorGivens"] == []
-    _assert_realizes(mapper.run(representation), matrix, seed=1, preimage=right_factor)
+    synthesis = mapper.synthesize(representation)
+    circuit = mapper.circuit_from_synthesis(synthesis)
+    right_factor = synthesis["rightFactor"]
+    np.testing.assert_allclose(right_factor.T @ right_factor, np.eye(matrix.shape[1]), atol=1e-12)
+    assert synthesis["rightFactorGivens"] == []
+    _assert_realizes(circuit, matrix, seed=1, preimage=right_factor)
 
 
 @pytest.mark.parametrize(
@@ -170,12 +176,14 @@ def test_adjoint_inverts(qsharp_test_context, qsharp_test_utils, name, settings)
     representation = _representation(matrix)
     coefficients = np.random.default_rng(21).normal(size=2)
     coefficients /= np.linalg.norm(coefficients)
-    preimage = create("circuit_mapper", _DENSE).synthesize(representation)["rightFactor"] if settings else np.eye(2)
+    mapper = create("circuit_mapper", name, **settings)
+    synthesis = mapper.synthesize(representation)
+    preimage = synthesis["rightFactor"] if settings else np.eye(2)
     expected = np.zeros(8)
     expected[: len(preimage)] = preimage @ coefficients
     reverse = _bit_reversal(3)
     with use_qsharp_context(qsharp_test_context):
-        circuit = create("circuit_mapper", name, **settings).run(representation)
+        circuit = mapper.circuit_from_synthesis(synthesis)
         op = qsharp_test_utils.IsometrySynthesisTests.TestMakeAdjointOp(circuit._qsharp_op)
         output = apply_operation(op, (matrix @ coefficients)[reverse])
     assert abs(np.vdot(expected, output[reverse])) ** 2 > 1 - _INFIDELITY_TOLERANCE
@@ -387,6 +395,21 @@ class TestMultiplexedRy:
 
     _BITS = 6
     _ADDRESS = 7
+
+    @pytest.mark.parametrize(("address_bits", "bits", "controls"), [(4, 4, 0), (6, 10, 1), (6, 4, 1)])
+    def test_deferred_swap_width(self, qsharp_test_context, qsharp_test_utils, address_bits, bits, controls):
+        """The deferred rotation uses the cheapest permitted load, including the controlled copy."""
+        probe = qsharp_test_utils.UnitarySynthesisTests.TestMultiplexedRyResourceProbe
+        words = np.random.default_rng(792).integers(2, size=(1 << address_bits, bits)).astype(bool).tolist()
+        load = qsharp_test_utils.UnitarySynthesisTests.TestDeferredLoadResourceProbe
+        costs = []
+        for width in range(address_bits + 1):
+            counts = qsharp_test_context.logical_counts(load, words, width, controls, address_bits)
+            costs.append(counts["cczCount"] + counts["ccixCount"])
+        for cap in (-1, 0, 1):
+            counts = qsharp_test_context.logical_counts(probe, words, cap, controls, address_bits, True)
+            # The phase-gradient adder costs bits - 1 Toffolis independently of the lookup width.
+            assert counts["cczCount"] + counts["ccixCount"] == min(costs if cap < 0 else costs[: cap + 1]) + bits - 1
 
     @pytest.mark.parametrize(
         ("num_words", "num_controls", "num_outer", "max_swap_bits", "inverse"),
