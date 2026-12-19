@@ -91,8 +91,7 @@ class QdkUnaryQpeCircuitBuilderSettings(QpeCircuitBuilderSettings):
             "This keeps estimation fast and resource traces small, but a trace then no longer records "
             "the unary iteration's qubit accesses in execution order. Set to False for traces whose "
             "memory placement must see every access in order; estimation time and trace size then grow "
-            "with num_queries. Logical counts are the same either way. Ignored when compute_capacity "
-            "is positive.",
+            "with num_queries. Batching can change rotation depth. Ignored when compute_capacity is positive.",
         )
         self.set("unitary_builder", AlgorithmRef("hamiltonian_unitary_builder", "lcu", quantum_walk=True))
 

@@ -1063,27 +1063,31 @@ class TestSOSSAResourceEstimation:
     """Logical-resource estimation of the SOSSA unary-iteration QPE circuit."""
 
     @staticmethod
-    def _fe2s2_logical_counts(**select_settings):
-        """Estimate Fe2S2-20 while varying only SELECT rotation settings.
-
-        Random data exercises the ``(N, R, B, C) = (20, 14, 15, 5)`` register widths.
-        """
-        num_orbitals = 20
-        factorized = create_random_factorized_hamiltonian(
-            num_orbitals=num_orbitals, num_ranks=14, num_bases=15, num_copies=5
-        )
+    def _resource_circuit(molecule, num_queries, estimate_caching=True, **select_settings):
+        """Build unary QPE for the shipped H2 data or the random Fe2S2-20 fixture."""
+        if molecule == "H2":
+            hamiltonian = Hamiltonian.from_json_file(H2_DFTHC_EXAMPLE)
+            num_pairs = 1
+        else:
+            hamiltonian = Hamiltonian(
+                create_random_factorized_hamiltonian(num_orbitals=20, num_ranks=14, num_bases=15, num_copies=5)
+            )
+            num_pairs = 15
+        orbitals = hamiltonian.get_orbitals()
+        num_orbitals = orbitals.get_num_molecular_orbitals()
         operator = create("qubit_mapper", "sum_of_squares").run(
-            Hamiltonian(factorized), MajoranaMapping.jordan_wigner(2 * num_orbitals)
+            hamiltonian, MajoranaMapping.jordan_wigner(2 * num_orbitals)
         )
 
-        hf_config = Configuration.canonical_hf_configuration(15, 15, num_orbitals)
-        reference = Wavefunction(StateVectorContainer(hf_config, create_test_orbitals(num_orbitals)))
+        hf_config = Configuration.canonical_hf_configuration(num_pairs, num_pairs, num_orbitals)
+        reference = Wavefunction(StateVectorContainer(hf_config, orbitals))
         state_prep = create("state_prep", "sparse_isometry").run(reference)
 
         builder = create(
             "qpe_circuit_builder",
             "qdk_unary",
-            num_queries=10_162,
+            num_queries=num_queries,
+            estimate_caching=estimate_caching,
             circuit_mapper=_sossa_circuit_mapper_ref(
                 outer_prepare_algorithm="alias_sampling",
                 inner_prepare_algorithm="controlled_alias_sampling",
@@ -1094,10 +1098,37 @@ class TestSOSSAResourceEstimation:
             ),
             unitary_builder=AlgorithmRef("hamiltonian_unitary_builder", "sossa"),
         )
-        circuit = builder.run(state_preparation=state_prep, qubit_hamiltonian=operator)[0]
+        return builder.run(state_preparation=state_prep, qubit_hamiltonian=operator)[0]
 
+    @classmethod
+    def _fe2s2_logical_counts(cls, **select_settings):
+        """Estimate Fe2S2-20 while varying only SELECT rotation settings."""
+        circuit = cls._resource_circuit("Fe2S2", 10_162, **select_settings)
         counts = circuit.estimate().logical_counts
         return counts["numQubits"], counts["cczCount"] + counts["ccixCount"]
+
+    @pytest.mark.parametrize("molecule", ["H2", "Fe2S2"])
+    def test_diff_caching_or_no(self, molecule):
+        """Compare logical and native trace counts across both unary schedules."""
+        applications = pytest.importorskip("qdk.qre.application")
+        ids = pytest.importorskip("qdk.qre.instruction_ids")
+        context = get_qsharp_context()
+        counts = []
+        for cached in (True, False):
+            factory = self._resource_circuit(molecule, num_queries=8, estimate_caching=cached)._qsharp_factory
+            args = tuple(factory.parameter.values())
+            logical = context.logical_counts(factory.program, *args)
+            trace = applications.QSharpApplication(factory.program, args, use_trace_backend=True).get_trace()
+            gates = trace.gate_counts
+
+            # The trace records T rotations as RZ and samples measurement-dependent Clifford corrections.
+            assert trace.total_qubits == logical["numQubits"]
+            assert gates[ids.CCX] == logical["cczCount"] + logical["ccixCount"]
+            assert gates[ids.RZ] == logical["rotationCount"] + logical["tCount"]
+            assert gates[ids.MEAS_RESET_Z] == logical["measurementCount"]
+            counts.append({key: value for key, value in logical.items() if key != "rotationDepth"})
+
+        assert counts[0] == counts[1]
 
     def test_fe2s2_logical_resource_estimate(self):
         """Pin the Fe2S2-20 logical cost of the circuit that actually runs.

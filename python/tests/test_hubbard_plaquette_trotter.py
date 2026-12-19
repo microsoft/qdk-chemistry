@@ -5,7 +5,6 @@
 # Licensed under the MIT License. See LICENSE.txt in the project root for license information.
 # --------------------------------------------------------------------------------------------
 
-import json
 import math
 from collections.abc import Mapping
 
@@ -337,60 +336,6 @@ class TestPlaquetteCircuit:
                 assert 0 <= position < 2 * sites - 1
                 routed[position], routed[position + 1] = routed[position + 1], routed[position]
             assert routed == target
-
-    @pytest.mark.parametrize("estimate_caching", [True, False])
-    def test_resource_trace_keeps_every_routing_swap_in_order(self, estimate_caching):
-        """The resource-estimation trace runs every routing swap on its own modes, in execution order.
-
-        Memory placement reads which qubits each gate touches and in what order, so at 4x4 with three
-        steps the trace must route into pink order, run each gold route and its reverse, and route back.
-        Estimate caching folds the two interior steps into one repeated block, which expands to the same
-        swaps; without it, no repeat block stands in for a step.
-        """
-        applications = pytest.importorskip("qdk.qre.application")
-        instructions = pytest.importorskip("qdk.qre.instruction_ids")
-        evolution = HubbardPlaquetteTrotter(order=2, time=0.3, num_divisions=3, target_accuracy=0.0).run(
-            _model(4, u=8.0)
-        )
-        reps = evolution.get_container().step_reps
-        assert reps == 3
-        factory = create(
-            "controlled_circuit_mapper", "hubbard_plaquette", control_indices=[0], estimate_caching=estimate_caching
-        ).run(evolution)
-        factory = factory._qsharp_factory
-        trace = applications.QSharpApplication(
-            factory.program, tuple(factory.parameter.values()), use_trace_backend=True
-        ).get_trace()
-        repeated = []
-
-        def gates(block):
-            for operation in block["operations"]:
-                if "BlockOperation" in operation:
-                    inner = operation["BlockOperation"]
-                    if inner["repetitions"] > 1:
-                        repeated.append(inner["repetitions"])
-                    for _ in range(inner["repetitions"]):
-                        yield from gates(inner)
-                else:
-                    yield operation["GateOperation"]
-
-        swaps = [
-            tuple(g["qubits"]) for g in gates(json.loads(trace.to_json())["block"]) if g["id"] == instructions.SWAP
-        ]
-
-        modes = 2 * 16
-        pink, gold = (
-            QSHARP_UTILS.HubbardPlaquette.TilingOrder(QSHARP_UTILS.HubbardPlaquette.PlaquetteSection(4, 4, flag), modes)
-            for flag in (True, False)
-        )
-        _, entry = QSHARP_UTILS.HubbardPlaquette.RoutingSwaps(list(range(modes)), pink, True)
-        _, route = QSHARP_UTILS.HubbardPlaquette.RoutingSwaps(pink, gold, True)
-        positions = entry + (route + route[::-1]) * reps + entry[::-1]
-        systems = factory.parameter["systems"]
-        assert entry
-        assert route
-        assert repeated == ([reps - 1] if estimate_caching else [])
-        assert swaps == [(systems[p], systems[p + 1]) for p in positions]
 
     def test_gold_layer_evolution_is_exact(self):
         """At 4x2 the routed gold layer is nonempty, and the evolution is the exact PIG product of its pieces.

@@ -139,7 +139,7 @@ namespace QDKChemistry.Utils.UnaryPhaseEstimation {
     /// together at the first leaf of the unary iteration and repeats one query's cost. Otherwise it
     /// runs each query at its own leaf, so a resource trace keeps every qubit access in execution
     /// order, as memory placement needs, at an estimation time and trace size that grow with
-    /// `numQueries`. Logical counts are the same either way.
+    /// `numQueries`. Batching can change rotation depth.
     operation MakeUnaryQPECircuitWithEstimateCaching(
         statePrep : Qubit[] => Unit,
         applyBlockEncoding : (Qubit[] => Unit is Adj),
