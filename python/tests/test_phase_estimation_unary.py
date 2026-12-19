@@ -135,7 +135,7 @@ class TestBlockEncodingAgnosticSchedule:
 
     @pytest.mark.parametrize("num_queries", [1, 2, 3, 5, 7])
     def test_resource_optimization_preserves_logical_counts(self, qsharp_test_context, qsharp_test_utils, num_queries):
-        """Repeating one representative slot must match the literal schedule's costs."""
+        """Caching the block encoding must preserve the literal schedule's gate counts."""
         operation = qsharp_test_utils.UnaryPhaseEstimationTests.TestSignedPowerScheduleResources
 
         optimized = qsharp_test_context.logical_counts(operation, num_queries, True)

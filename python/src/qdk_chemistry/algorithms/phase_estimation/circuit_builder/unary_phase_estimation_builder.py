@@ -87,11 +87,9 @@ class QdkUnaryQpeCircuitBuilderSettings(QpeCircuitBuilderSettings):
             "estimate_caching",
             "bool",
             True,
-            "Whether resource estimation runs the queries together and repeats one query's cost. "
-            "This keeps estimation fast and resource traces small, but a trace then no longer records "
-            "the unary iteration's qubit accesses in execution order. Set to False for traces whose "
-            "memory placement must see every access in order; estimation time and trace size then grow "
-            "with num_queries. Batching can change rotation depth. Ignored when compute_capacity is positive.",
+            "Reuse the first block encoding's logical cost for subsequent queries. This can change "
+            "rotation depth. Native traces always record every query in order and grow with num_queries. "
+            "Ignored when compute_capacity is positive.",
         )
         self.set("unitary_builder", AlgorithmRef("hamiltonian_unitary_builder", "lcu", quantum_walk=True))
 
@@ -132,8 +130,7 @@ class QdkUnaryQpeCircuitBuilder(QpeCircuitBuilder):
             unitary_builder: Optional algorithm reference for the unitary builder.
             circuit_mapper: Optional algorithm reference for the block-encoding circuit mapper.
             compute_capacity: Number of compute qubits in memory compute layout; -1 disables placement.
-            estimate_caching: Whether resource estimation repeats one query's cost instead of running
-                each query in order; set False for resource traces that memory placement reads.
+            estimate_caching: Whether to reuse the first block encoding's logical cost for subsequent queries.
 
         """
         Logger.trace_entering()
@@ -229,7 +226,8 @@ class QdkUnaryQpeCircuitBuilder(QpeCircuitBuilder):
             )
 
         mapper = self._create_nested("circuit_mapper")
-        block_encoding = mapper.run(UnitaryRepresentation(container=block_encoding_container))
+        block_unitary = UnitaryRepresentation(container=block_encoding_container)
+        block_encoding = mapper.run(block_unitary)
         block_encoding_op = block_encoding._qsharp_op  # noqa: SLF001
         num_qubits = block_encoding.num_qubits
         if num_qubits is None:
@@ -246,6 +244,10 @@ class QdkUnaryQpeCircuitBuilder(QpeCircuitBuilder):
         apply_reflection = QSHARP_UTILS.PrepSelPrep.MakeAncillaReflectionOp(num_system_qubits, num_ancilla_qubits)
         if block_encoding_op is None:
             raise RuntimeError("Block encoding has no Q# operation.")
+        if compute_capacity == -1 and num_queries > 1 and self._settings.get("estimate_caching"):
+            block_encoding_op = QSHARP_UTILS.UnaryPhaseEstimation.MakeCachedBlockEncodingOp(
+                f"UnaryQPEBlock_{mapper.hash(block_unitary)}", block_encoding_op
+            )
         state_prep_op = state_preparation._qsharp_op  # noqa: SLF001
         if state_prep_op is None:
             raise RuntimeError("State preparation has no Q# operation.")
@@ -271,11 +273,10 @@ class QdkUnaryQpeCircuitBuilder(QpeCircuitBuilder):
             "statePrepUsesShared": state_prep_uses_shared,
             "blockEncodingUsesShared": block_encoding_uses_shared,
             "computeCapacity": compute_capacity,
-            "estimateCaching": bool(self._settings.get("estimate_caching")),
         }
         circuit = Circuit(
             qsharp_factory=QsharpFactoryData(
-                program=QSHARP_UTILS.UnaryPhaseEstimation.MakeUnaryQPECircuitWithEstimateCaching,
+                program=QSHARP_UTILS.UnaryPhaseEstimation.MakeUnaryQPECircuit,
                 parameter=parameters,
             ),
             num_qubits=num_phase_qubits + num_system_qubits + num_ancilla_qubits + num_phase_gradient_ancillas,

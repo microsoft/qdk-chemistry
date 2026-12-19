@@ -1109,7 +1109,7 @@ class TestSOSSAResourceEstimation:
 
     @pytest.mark.parametrize("molecule", ["H2", "Fe2S2"])
     def test_diff_caching_or_no(self, molecule):
-        """Compare logical and native trace counts across both unary schedules."""
+        """Compare logical and native trace counts with and without block caching."""
         applications = pytest.importorskip("qdk.qre.application")
         ids = pytest.importorskip("qdk.qre.instruction_ids")
         context = get_qsharp_context()

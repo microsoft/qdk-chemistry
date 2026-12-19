@@ -20,7 +20,7 @@ namespace QDKChemistry.TestUtils.UnaryPhaseEstimationTests {
     import Std.StatePreparation.PreparePureStateD;
     import QDKChemistry.Utils.UnaryIteration.AddressQubits;
     import QDKChemistry.Utils.UnaryPhaseEstimation.ApplySignedPowerSchedule;
-    import QDKChemistry.Utils.UnaryPhaseEstimation.ApplySignedPowerScheduleDirect;
+    import QDKChemistry.Utils.UnaryPhaseEstimation.MakeCachedBlockEncodingOp;
     import QDKChemistry.Utils.UnaryPhaseEstimation.MakeUnaryQPECircuit;
 
     /// Checks the generic schedule against the explicit walk power.
@@ -66,11 +66,10 @@ namespace QDKChemistry.TestUtils.UnaryPhaseEstimationTests {
         let applyBlockEncoding = (register) => T(register[0]);
         let applyReflection = (register) => Z(register[0]);
 
-        if useOptimizedSchedule {
-            ApplySignedPowerSchedule(applyBlockEncoding, applyReflection, numQueries, address, targets);
-        } else {
-            ApplySignedPowerScheduleDirect(applyBlockEncoding, applyReflection, numQueries, address, targets);
-        }
+        let block = useOptimizedSchedule
+            ? MakeCachedBlockEncodingOp("TestUnaryBlockT", applyBlockEncoding)
+            | applyBlockEncoding;
+        ApplySignedPowerSchedule(block, applyReflection, numQueries, address, targets);
 
         ResetAll(qs);
     }
@@ -92,7 +91,7 @@ namespace QDKChemistry.TestUtils.UnaryPhaseEstimationTests {
             EnableMemoryComputeArchitecture(computeCapacity, LeastRecentlyUsed());
             use phase = Qubit[AddressQubits(numQueries + 1)];
             use targets = Qubit[1];
-            ApplySignedPowerScheduleDirect(applyBlockEncoding, applyReflection, numQueries, Reversed(phase), targets);
+            ApplySignedPowerSchedule(applyBlockEncoding, applyReflection, numQueries, Reversed(phase), targets);
             Adjoint ApplyQFT(phase);
             for q in phase {
                 let _ = MResetZ(q);
