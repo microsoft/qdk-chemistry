@@ -307,9 +307,6 @@ Each layer of the plaquette step is a tower of same-angle :math:`R_z` rotations,
    * - ``hamming_weight_phasing_method``
      - str
      - How each Hamming weight is phased: ``"catalyst"`` (default) adds it into a catalyst, a generalized phase gradient prepared once for the interaction layers and once for the hopping layers, and ``"rz_ladder"`` synthesizes each place value as its own :math:`R_z`. Ignored when ``use_hamming_weight_phasing`` is False.
-   * - ``estimate_caching``
-     - bool
-     - Whether resource estimation repeats one interior Trotter step's cost instead of running every step. Default is True, which keeps estimation fast and resource traces small; the trace then holds the interior steps as one repeated block. Set False when trace-level memory placement that does not expand repeated blocks must see every step's qubit accesses in order; estimation time and trace size then grow with the step count.
 
 .. _controlled-sossa-mapper:
 
