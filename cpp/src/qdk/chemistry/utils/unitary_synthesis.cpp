@@ -174,7 +174,33 @@ dense_isometry_synthesis(const Eigen::MatrixXd& isometry,
     // orthogonal columns apart (orcsd2by1 needs LAPACK 3.5).
     Eigen::MatrixXd& m = inputs[j];
     const Eigen::Index width = m.cols();
-    Eigen::MatrixXd v = Eigen::MatrixXd::Identity(width, width);
+    Eigen::MatrixXd v(width, width);
+    // For wide inputs the SVD saves Jacobi sweeps. Skip it if the columns
+    // are already orthogonal: sorting singular values can add permutations.
+    bool use_svd = width >= 32;
+    if (use_svd) {
+      v.setZero();
+      blas::syrk(blas::Layout::ColMajor, blas::Uplo::Upper, blas::Op::Trans,
+                 width, chi, 1.0, m.data(), 2 * chi, 0.0, v.data(), width);
+      use_svd = !v.isDiagonal();
+    }
+    if (use_svd) {
+      // Start Jacobi near convergence: the right singular vectors of the
+      // top half orthogonalize both halves in exact arithmetic.
+      Eigen::MatrixXd work = m;
+      Eigen::VectorXd s(width);
+      if (lapack::gesdd(lapack::Job::SomeVec, chi, width, work.data(), 2 * chi,
+                        s.data(), u1[j].data(), chi, v.data(), width) != 0) {
+        throw std::runtime_error("Unitary synthesis SVD did not converge.");
+      }
+      v.transposeInPlace();
+      blas::gemm(blas::Layout::ColMajor, blas::Op::NoTrans, blas::Op::NoTrans,
+                 2 * chi, width, width, 1.0, m.data(), 2 * chi, v.data(), width,
+                 0.0, work.data(), 2 * chi);
+      m.swap(work);
+    } else {
+      v.setIdentity();
+    }
     std::vector<Eigen::Index> active(width);
     std::iota(active.begin(), active.end(), 0);
     for (const Eigen::Index offset : {Eigen::Index{0}, chi}) {

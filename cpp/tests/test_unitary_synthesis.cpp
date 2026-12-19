@@ -223,6 +223,20 @@ TEST_F(UnitarySynthesisTest, ReconstructsDenseIsometries) {
   expect_dense_synthesis(
       pad_isometry(random_orthogonal(2 * 3, 20).leftCols(3), 2, 4), 4);
 
+  // Already separated columns only need the ancillary rotations. Sorting
+  // their unequal lengths would introduce a permutation and its inverse.
+  Eigen::MatrixXd separated = Eigen::MatrixXd::Zero(64, 32);
+  for (Eigen::Index k = 0; k < 32; ++k) {
+    separated(k, k) = k % 2 == 0 ? 0.6 : 0.8;
+    separated(k + 32, k) = k % 2 == 0 ? 0.8 : 0.6;
+  }
+  expect_dense_synthesis(separated, 32);
+  const auto synthesis = dense_isometry_synthesis(separated, 32);
+  for (const auto& layer : std::get<1>(synthesis)) {
+    EXPECT_EQ(layer.rows(), 0);
+  }
+  expect_dense_synthesis(random_orthogonal(96, 87).leftCols(32), 48);
+
   seed = 90;
   for (const Eigen::Index added : {1, 2, 4}) {
     SCOPED_TRACE(::testing::Message() << "within tolerance, added " << added);
