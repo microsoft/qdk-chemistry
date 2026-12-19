@@ -35,6 +35,12 @@ class ControlledHubbardPlaquetteMapperSettings(ControlledCircuitMapperSettings):
             values as its own ``Rz``.
             Ignored when ``use_hamming_weight_phasing`` is ``False``.
             Defaults to ``"catalyst"``.
+        estimate_caching: Whether resource estimation repeats one interior Trotter step's cost
+            instead of running every step.
+            This keeps estimation fast and resource traces small; set ``False`` for traces whose memory
+            placement must see every step's qubit accesses in order, at an estimation time and trace
+            size that grow with the step count.
+            Defaults to ``True``.
 
     """
 
@@ -67,6 +73,15 @@ class ControlledHubbardPlaquetteMapperSettings(ControlledCircuitMapperSettings):
             "'rz_ladder' synthesizes each place value as its own Rz, which needs no catalyst. "
             "Ignored when use_hamming_weight_phasing is False.",
             ["catalyst", "rz_ladder"],
+        )
+        self._set_default(
+            "estimate_caching",
+            "bool",
+            True,
+            "Whether resource estimation repeats one interior Trotter step's cost instead of running "
+            "every step. This keeps estimation fast and resource traces small. Set to False for traces "
+            "whose memory placement must see every step's qubit accesses in order; estimation time and "
+            "trace size then grow with the step count.",
         )
 
 
@@ -128,11 +143,19 @@ class ControlledHubbardPlaquetteMapper(ControlledCircuitMapper):
             useCatalyst=self._settings.get("hamming_weight_phasing_method") == "catalyst",
         )
         targets = self._get_target_indices(evolution)
+        estimate_caching = bool(self._settings.get("estimate_caching"))
         return Circuit(
             qsharp_factory=QsharpFactoryData(
-                program=QSHARP_UTILS.HubbardPlaquette.MakeRepControlledPlaquetteExpCircuit,
-                parameter={"params": params, "control": control_indices[0], "systems": targets},
+                program=QSHARP_UTILS.HubbardPlaquette.MakeRepControlledPlaquetteExpCircuitWithEstimateCaching,
+                parameter={
+                    "params": params,
+                    "estimateCaching": estimate_caching,
+                    "control": control_indices[0],
+                    "systems": targets,
+                },
             ),
-            qsharp_op=QSHARP_UTILS.HubbardPlaquette.MakeRepControlledPlaquetteExpOp(params),
+            qsharp_op=QSHARP_UTILS.HubbardPlaquette.MakeRepControlledPlaquetteExpOpWithEstimateCaching(
+                params, estimate_caching
+            ),
             num_qubits=1 + container.num_qubits,
         )

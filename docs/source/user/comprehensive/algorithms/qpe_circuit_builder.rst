@@ -433,6 +433,12 @@ not required.
      - int
      - Positive logical-qubit capacity for memory/compute placement, or ``-1`` to leave the placement model disabled. Default: ``-1``.
        With placement enabled, the estimator visits each query in order to account for memory accesses between unary-tree leaves.
+   * - ``estimate_caching``
+     - bool
+     - Whether resource estimation runs the queries together at the first unary-tree leaf and repeats one query's cost. Default: True.
+       This keeps estimation fast and resource traces small, but a trace from ``QSharpApplication(..., use_trace_backend=True)`` then no longer lists the unary tree's qubit accesses between the queries.
+       Set False when trace-level memory placement, such as ``qdk.qre.DynamicMemoryCompute``, must see every access in execution order; estimation time and trace size then grow with ``num_queries``.
+       Logical counts are the same either way. Ignored when ``compute_capacity`` is positive.
 
 The mapper's declared width includes its caller-supplied work register,
 not just the index dimensions stored in the unitary description.

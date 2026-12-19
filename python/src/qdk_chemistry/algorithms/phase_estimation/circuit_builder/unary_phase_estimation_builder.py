@@ -83,6 +83,17 @@ class QdkUnaryQpeCircuitBuilderSettings(QpeCircuitBuilderSettings):
             "For memory compute layout, maximum number of compute qubits. "
             "Set to -1 to keep all logical qubits in compute.",
         )
+        self._set_default(
+            "estimate_caching",
+            "bool",
+            True,
+            "Whether resource estimation runs the queries together and repeats one query's cost. "
+            "This keeps estimation fast and resource traces small, but a trace then no longer records "
+            "the unary iteration's qubit accesses in execution order. Set to False for traces whose "
+            "memory placement must see every access in order; estimation time and trace size then grow "
+            "with num_queries. Logical counts are the same either way. Ignored when compute_capacity "
+            "is positive.",
+        )
         self.set("unitary_builder", AlgorithmRef("hamiltonian_unitary_builder", "lcu", quantum_walk=True))
 
 
@@ -113,6 +124,7 @@ class QdkUnaryQpeCircuitBuilder(QpeCircuitBuilder):
         unitary_builder: AlgorithmRef | None = None,
         circuit_mapper: AlgorithmRef | None = None,
         compute_capacity: int = -1,
+        estimate_caching: bool = True,
     ) -> None:
         """Initialize the unary-iteration QPE circuit builder.
 
@@ -121,6 +133,8 @@ class QdkUnaryQpeCircuitBuilder(QpeCircuitBuilder):
             unitary_builder: Optional algorithm reference for the unitary builder.
             circuit_mapper: Optional algorithm reference for the block-encoding circuit mapper.
             compute_capacity: Number of compute qubits in memory compute layout; -1 disables placement.
+            estimate_caching: Whether resource estimation repeats one query's cost instead of running
+                each query in order; set False for resource traces that memory placement reads.
 
         """
         Logger.trace_entering()
@@ -128,6 +142,7 @@ class QdkUnaryQpeCircuitBuilder(QpeCircuitBuilder):
         self._settings = QdkUnaryQpeCircuitBuilderSettings()
         self._settings.set("num_queries", num_queries)
         self._settings.set("compute_capacity", compute_capacity)
+        self._settings.set("estimate_caching", estimate_caching)
         if unitary_builder is not None:
             self._settings.set("unitary_builder", unitary_builder)
         if circuit_mapper is not None:
@@ -257,10 +272,11 @@ class QdkUnaryQpeCircuitBuilder(QpeCircuitBuilder):
             "statePrepUsesShared": state_prep_uses_shared,
             "blockEncodingUsesShared": block_encoding_uses_shared,
             "computeCapacity": compute_capacity,
+            "estimateCaching": bool(self._settings.get("estimate_caching")),
         }
         circuit = Circuit(
             qsharp_factory=QsharpFactoryData(
-                program=QSHARP_UTILS.UnaryPhaseEstimation.MakeUnaryQPECircuit,
+                program=QSHARP_UTILS.UnaryPhaseEstimation.MakeUnaryQPECircuitWithEstimateCaching,
                 parameter=parameters,
             ),
             num_qubits=num_phase_qubits + num_system_qubits + num_ancilla_qubits + num_phase_gradient_ancillas,

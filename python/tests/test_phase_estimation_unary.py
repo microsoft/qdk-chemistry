@@ -135,25 +135,35 @@ class TestUnaryIterationQsharp:
 class TestBlockEncodingAgnosticSchedule:
     """The signed-power schedule must work for any self-inverse block encoding."""
 
+    @pytest.mark.parametrize("num_queries", [1, 2, 3, 5, 7])
+    def test_resource_optimization_preserves_logical_counts(self, qsharp_test_context, qsharp_test_utils, num_queries):
+        """Repeating one representative slot must match the literal schedule's costs."""
+        operation = qsharp_test_utils.UnaryPhaseEstimationTests.TestSignedPowerScheduleResources
+
+        optimized = qsharp_test_context.logical_counts(operation, num_queries, True)
+        direct = qsharp_test_context.logical_counts(operation, num_queries, False)
+
+        assert optimized == direct
+
     @pytest.mark.parametrize("compute_capacity", [4, 6])
     def test_placement_preserves_unary_tree_memory_traffic(
         self, qsharp_test_context, qsharp_test_utils, compute_capacity
     ):
         """Placement must interleave the signed-power slots with the unary tree traversal."""
         operation = qsharp_test_utils.UnaryPhaseEstimationTests.TestSignedPowerScheduleMemoryTraffic
-        actual = qsharp_test_context.logical_counts(operation, 100, compute_capacity, True)
-        direct = qsharp_test_context.logical_counts(operation, 100, compute_capacity, False)
+        actual = qsharp_test_context.logical_counts(operation, 100, compute_capacity, True, True)
+        direct = qsharp_test_context.logical_counts(operation, 100, compute_capacity, True, False)
 
         assert direct["readFromMemoryCount"] > 0
         assert direct["writeToMemoryCount"] > 0
         assert actual == direct
 
-    def test_resource_trace_runs_each_slot_at_its_own_leaf(self, qsharp_test_utils):
-        """The native resource trace runs every query at its own leaf, between the unary tree's steps.
+    def test_resource_trace_without_estimate_caching_runs_each_slot_at_its_own_leaf(self, qsharp_test_utils):
+        """Without estimate caching, the native trace runs every query at its own leaf, between the tree's steps.
 
         With every qubit in compute, memory placement must see the tree's accesses between queries. The
         trace backend samples measurement outcomes, so the gates on the walk qubit, which no measurement
-        touches, are compared with an explicit traversal that runs one slot at each leaf.
+        touches, are compared with the direct schedule, which runs one slot at each leaf.
         """
         applications = pytest.importorskip("qdk.qre.application")
         instructions = pytest.importorskip("qdk.qre.instruction_ids")
@@ -177,7 +187,7 @@ class TestBlockEncodingAgnosticSchedule:
                 gates(
                     json.loads(
                         applications.QSharpApplication(
-                            operation, (num_queries, -1, use_factory), use_trace_backend=True
+                            operation, (num_queries, -1, False, use_factory), use_trace_backend=True
                         )
                         .get_trace()
                         .to_json()
@@ -708,6 +718,30 @@ def test_the_builder_passes_compute_capacity_to_qsharp(compute_capacity):
     circuit = _run_builder(QdkUnaryQpeCircuitBuilder(num_queries=3, compute_capacity=compute_capacity))[0]
 
     assert circuit._qsharp_factory.parameter["computeCapacity"] == compute_capacity
+
+
+@pytest.mark.parametrize("estimate_caching", [True, False])
+def test_estimate_caching_decides_whether_the_trace_repeats_a_query(estimate_caching):
+    """The builder's estimate caching repeats one query in the resource trace; without it every query runs."""
+    applications = pytest.importorskip("qdk.qre.application")
+    num_queries = 5
+    factory = _run_builder(QdkUnaryQpeCircuitBuilder(num_queries=num_queries, estimate_caching=estimate_caching))[
+        0
+    ]._qsharp_factory
+    trace = applications.QSharpApplication(
+        factory.program, tuple(factory.parameter.values()), use_trace_backend=True
+    ).get_trace()
+
+    def repetitions(block):
+        for entry in block["operations"]:
+            if "BlockOperation" in entry:
+                inner = entry["BlockOperation"]
+                if inner["repetitions"] > 1:
+                    yield inner["repetitions"]
+                yield from repetitions(inner)
+
+    # Two warm-up queries run before the repeated one.
+    assert list(repetitions(json.loads(trace.to_json())["block"])) == ([num_queries - 2] if estimate_caching else [])
 
 
 @pytest.mark.skipif(not _HAS_QRE, reason="qdk.qre not available")
