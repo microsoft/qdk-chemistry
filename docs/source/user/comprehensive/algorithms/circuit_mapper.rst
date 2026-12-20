@@ -338,46 +338,22 @@ Use ``mapper.run(unitary)`` to return a :class:`~qdk_chemistry.data.Circuit`.
 
 .. rubric:: Omitting the right factor
 
-The dense mapper can omit the input-side factor :math:`V` so that an earlier circuit can apply it instead.
-Before angle rounding, the remaining circuit implements :math:`M V^{\mathsf{T}}` on the specified inputs.
-Build it from the same decomposition that supplies :math:`V`, because a separate call to ``run`` can choose a different basis:
+With ``omit_right_factor=True``, the dense mapper implements :math:`M V^{\mathsf{T}}` before angle rounding.
+Read the matching, unpadded :math:`V` from ``circuit.metadata.omitted_right_factor`` on the circuit returned by ``run()``.
+The value is ``None`` when no factor was omitted, including when there are no ancillary qubits.
 
-.. code-block:: python
+.. rubric:: Precision and workspace
 
-   import numpy as np
-
-   from qdk_chemistry.algorithms import create
-   from qdk_chemistry.data import UnitaryMatrixContainer, UnitaryRepresentation
-
-   matrix = np.array([[0.6, -0.6], [0.8, 0.8], [0.8, -0.8], [0.6, 0.6]]) / np.sqrt(2)
-   unitary = UnitaryRepresentation(UnitaryMatrixContainer(matrix))
-   mapper = create("circuit_mapper", "unitary_synthesis_dense", omit_right_factor=True)
-   result = mapper.synthesize(unitary)
-   circuit = mapper.circuit_from_synthesis(result)
-   right_factor = result["rightFactor"]
-
-.. rubric:: Rotation precision
-
-Both mappers use ``rotation_bit_precision`` bits per rotation angle (default 10).
-With :math:`b` bits, each :math:`R_y` angle is rounded to the nearest multiple of :math:`4\pi/2^b` radians.
-The maximum rounding error of :math:`2\pi/2^b` radians applies to one rotation, not the whole circuit.
-
-Larger matrices can require more rotation layers, and rounding errors can accumulate across layers and across successive circuits.
-For example, when preparing a matrix product state, check the fidelity of the full state as you increase the precision, not just the fidelity at one site.
-Rupprecht and Wölk used 15 bits for the resource estimates in Table I :cite:`Rupprecht2026`.
-
-.. rubric:: Lookup workspace
-
-For lookups with deferred sign corrections, the mapper minimizes the Toffoli count and breaks ties in favor of fewer scratch qubits.
-To limit scratch space, set ``max_swap_address_bits`` to a positive cap or to ``0`` for plain selection.
-The default (``-1``) imposes no cap.
+- ``rotation_bit_precision`` defaults to 10 bits per angle.
+  Rounding errors can accumulate across layers and sites, so check the final state fidelity.
+  Rupprecht and Wölk used 15 bits in Table I :cite:`Rupprecht2026`.
+- ``max_swap_address_bits`` limits lookup workspace (``-1`` for no cap, ``0`` for plain selection).
+  Deferred lookups minimize Toffolis within the cap, breaking ties in favor of fewer scratch qubits.
 
 .. warning::
-   The synthesized circuit corrects signs based on measurement results.
-   Compiling those decisions to Quantum Intermediate Representation (QIR) can require substantial time and memory even for a few target qubits.
-   Both mappers warn when building a circuit with four or more target qubits.
-   ``Circuit.get_qir()``, ``content_hash()``, JSON and HDF5 serialization, and the QDK full-state executor can all trigger compilation.
-   For resource estimates, use ``Circuit.estimate()`` directly on the mapper output to avoid compiling QIR.
+   Compiling measurement-dependent signs to Quantum Intermediate Representation (QIR) can be expensive.
+   Both mappers warn at four or more target qubits.
+   Hashing, saving and QDK full-state execution can trigger compilation; ``Circuit.estimate()`` avoids it.
 
 Related classes
 ---------------

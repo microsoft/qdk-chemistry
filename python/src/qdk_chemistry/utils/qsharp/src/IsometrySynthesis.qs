@@ -97,25 +97,8 @@ namespace QDKChemistry.Utils.IsometrySynthesis {
         (Mapped(IntAsBoolArray(_, numBits), permTargets), Mapped(IntAsBoolArray(_, numBits), inverse))
     }
 
-    /// Applies |i⟩ → |P(i)⟩, with P and P⁻¹ given as little-endian bit strings, by a QROAM
-    /// load of at most `maxSwapBits` swap bits (-1 to let the loader's cost model choose) and a measurement-based
-    /// unlookup.
-    operation PermutationViaQROAM(
-        permTargets : Bool[][],
-        invPermTargets : Bool[][],
-        maxSwapBits : Int,
-        target : Qubit[]
-    ) : Unit is Adj {
-        body (...) {
-            ApplySignTable(ApplyPermutationDeferred(permTargets, invPermTargets, maxSwapBits, target, [false, size = Length(permTargets)]), target);
-        }
-        adjoint (...) {
-            PermutationViaQROAM(invPermTargets, permTargets, maxSwapBits, target);
-        }
-    }
-
-    /// `PermutationViaQROAM` without its sign fixups, applied to a register carrying the pending `signs`,
-    /// which it returns permuted and with the measured-out loads added.
+    /// Applies |i⟩ → |P(i)⟩ by QROAM and returns the permuted `signs` combined with the
+    /// signs from measuring out the loads. Both permutation tables are little-endian.
     internal operation ApplyPermutationDeferred(
         permTargets : Bool[][],
         invPermTargets : Bool[][],

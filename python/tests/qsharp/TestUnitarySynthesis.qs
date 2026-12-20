@@ -107,17 +107,8 @@ namespace QDKChemistry.TestUtils.UnitarySynthesisTests {
         }
     }
 
-    /// Returns an operation on [register | controls] that flips the signs of `phases` on the register when every
-    /// control is set, via `Controlled ApplyPhasePolynomial` or, when `padded`, one zero-padded polynomial.
-    function TestMakeControlledPhasePolynomialOp(phases : Bool[], numRegister : Int, padded : Bool) : Qubit[] => Unit {
-        (qs) => {
-            let (register, controls) = (qs[...numRegister - 1], qs[numRegister...]);
-            if padded {
-                let inactive = Repeated(false, ((1 <<< Length(controls)) - 1) * Length(phases));
-                ApplyPhasePolynomial(inactive + phases, register + controls);
-            } else {
-                Controlled ApplyPhasePolynomial(controls, (phases, register));
-            }
-        }
+    /// Applies the phase table on [register | controls] when all controls are set.
+    function TestMakeControlledPhasePolynomialOp(phases : Bool[], numRegister : Int) : Qubit[] => Unit {
+        qs => Controlled ApplyPhasePolynomial(qs[numRegister...], (phases, qs[...numRegister - 1]))
     }
 }

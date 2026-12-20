@@ -14,10 +14,11 @@ Supported formats and conversions:
 # Licensed under the MIT License. See LICENSE.txt in the project root for license information.
 # --------------------------------------------------------------------------------------------
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import h5py
+import numpy as np
 from qdk import TargetProfile, qsharp
 from qdk.estimator import EstimatorParams, EstimatorResult
 from qdk.openqasm import OutputSemantics
@@ -25,7 +26,7 @@ from qdk.openqasm import circuit as openqasm_circuit
 from qdk.openqasm import compile as openqasm_compile
 from qdk.openqasm import estimate as openqasm_estimate
 
-from qdk_chemistry.data._hashing import _hash_optional, _hash_str, _hash_uint
+from qdk_chemistry.data._hashing import _hash_array, _hash_optional, _hash_str, _hash_uint
 from qdk_chemistry.data.base import DataClass
 from qdk_chemistry.utils import Logger
 from qdk_chemistry.utils.qsharp import get_qsharp_context
@@ -52,23 +53,44 @@ class QsharpFactoryData:
 
 
 @dataclass(frozen=True)
-class CircuitMetadata:
+class CircuitMetadata:  # noqa: PLW1641 - frozen dataclasses generate __hash__.
     """Metadata specific to the subroutines a circuit is built from."""
 
     num_phase_gradient_ancillas: int = 0
     """The phase gradient ancillas that should be initialized once and reused in multiple subroutines."""
 
+    omitted_right_factor: np.ndarray | None = field(default=None, repr=False, hash=False)
+    """Unpadded input-side factor V omitted by dense isometry synthesis, or None if no factor was omitted."""
+
     def __post_init__(self) -> None:
         """Reject invalid metadata.
 
         Raises:
-            ValueError: If ``num_phase_gradient_ancillas`` is negative.
+            ValueError: If the gradient width is negative or the omitted factor is not a finite real square matrix.
 
         """
         if self.num_phase_gradient_ancillas < 0:
             raise ValueError(
                 f"num_phase_gradient_ancillas must be non-negative. Got {self.num_phase_gradient_ancillas}."
             )
+        if self.omitted_right_factor is not None:
+            factor = np.asarray(self.omitted_right_factor)
+            if factor.ndim != 2 or not factor.size or factor.shape[0] != factor.shape[1] or np.iscomplexobj(factor):
+                raise ValueError("omitted_right_factor must be a nonempty real square matrix.")
+            factor = np.asarray(factor, dtype=np.float64)
+            if not np.isfinite(factor).all():
+                raise ValueError("omitted_right_factor must be finite.")
+            # Back the array with immutable bytes so callers cannot re-enable writes.
+            frozen = np.frombuffer(factor.tobytes(), dtype=np.float64).reshape(factor.shape)
+            object.__setattr__(self, "omitted_right_factor", frozen)
+
+    def __eq__(self, other: object) -> bool:
+        """Compare the factor by value rather than elementwise."""
+        if not isinstance(other, CircuitMetadata):
+            return NotImplemented
+        return self.num_phase_gradient_ancillas == other.num_phase_gradient_ancillas and np.array_equal(
+            self.omitted_right_factor, other.omitted_right_factor
+        )
 
 
 class Circuit(DataClass):
@@ -85,7 +107,7 @@ class Circuit(DataClass):
         return "circuit"
 
     # Serialization version for this class.
-    _serialization_version = "0.1.2"
+    _serialization_version = "0.1.3"
 
     # Use keyword arguments to be future-proof
     def __init__(
@@ -425,6 +447,8 @@ class Circuit(DataClass):
         # Only fed when non-zero, so circuits without a phase gradient keep their digest.
         if self.metadata.num_phase_gradient_ancillas:
             _hash_uint(h, self.metadata.num_phase_gradient_ancillas)
+        if self.metadata.omitted_right_factor is not None:
+            _hash_array(h, self.metadata.omitted_right_factor)
 
     def to_json(self) -> dict[str, Any]:
         """Convert the Circuit to a dictionary for JSON serialization.
@@ -444,6 +468,8 @@ class Circuit(DataClass):
             data["num_qubits"] = self.num_qubits
         if self.metadata.num_phase_gradient_ancillas:
             data["metadata"] = {"num_phase_gradient_ancillas": self.metadata.num_phase_gradient_ancillas}
+        if self.metadata.omitted_right_factor is not None:
+            data.setdefault("metadata", {})["omitted_right_factor"] = self.metadata.omitted_right_factor.tolist()
         return self._add_json_version(data)
 
     def to_hdf5(self, group: h5py.Group) -> None:
@@ -465,6 +491,10 @@ class Circuit(DataClass):
         if self.metadata.num_phase_gradient_ancillas:
             metadata_group = group.create_group("metadata")
             metadata_group.attrs["num_phase_gradient_ancillas"] = self.metadata.num_phase_gradient_ancillas
+        if self.metadata.omitted_right_factor is not None:
+            group.require_group("metadata").create_dataset(
+                "omitted_right_factor", data=self.metadata.omitted_right_factor
+            )
 
     @classmethod
     def from_json(cls, json_data: dict[str, Any]) -> "Circuit":
@@ -509,11 +539,17 @@ class Circuit(DataClass):
         if encoding is not None and isinstance(encoding, bytes):
             encoding = encoding.decode("utf-8")
         num_qubits = group.attrs.get("num_qubits")
-        num_gradient = group["metadata"].attrs.get("num_phase_gradient_ancillas", 0) if "metadata" in group else 0
+        metadata = group.get("metadata")
+        num_gradient = metadata.attrs.get("num_phase_gradient_ancillas", 0) if metadata is not None else 0
+        factor = (
+            metadata["omitted_right_factor"][()]
+            if metadata is not None and "omitted_right_factor" in metadata
+            else None
+        )
         return cls(
             qasm=group.attrs.get("qasm"),
             qir=group.attrs.get("qir"),
             encoding=encoding,
             num_qubits=None if num_qubits is None else int(num_qubits),
-            metadata=CircuitMetadata(num_phase_gradient_ancillas=int(num_gradient)),
+            metadata=CircuitMetadata(num_phase_gradient_ancillas=int(num_gradient), omitted_right_factor=factor),
         )

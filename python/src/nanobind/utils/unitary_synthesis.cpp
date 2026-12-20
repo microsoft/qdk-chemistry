@@ -17,40 +17,28 @@ void bind_unitary_synthesis(nb::module_& module) {
   unitary_synthesis.def("dense_isometry_synthesis",
                         &qdk::chemistry::utils::dense_isometry_synthesis,
                         R"(
-Synthesize a dense real isometry with cosine-sine decompositions.
+Decompose a dense real isometry into Ry rotations and signed Givens layers.
 
-The circuit acts on an input register with ``N = num_input_states`` basis states
-and on 0, 1, or 2 ancillary qubits that start in ``|0>``. Column ``a`` of ``M``
-is the output for input ``|a>``. In row ``q * N + b``, the ancillary qubits encode
-``q`` and the input register encodes ``b``. With no ancillary qubits and a square ``M``,
-this synthesizes a general orthogonal matrix.
-
-Read products right to left (Rupprecht and Wölk, arXiv:2605.28489, Fig. 5).
-With no ancillary qubits the circuit is ``B``. With one it is ``B R_0 V``, where
-``V`` acts on the input register and ``R_0`` rotates the ancillary qubit ``q0``.
-With two it is ``B R_2 W_1 CNOT R_1 W_0 CNOT R_0 V``. Here ``q0`` is the low bit
-of ``q`` and ``q1`` the high bit. Both CNOTs target ``q0`` controlled by ``q1``.
-``R_1`` targets ``q1`` controlled by ``q0``; ``R_2`` targets ``q0`` controlled by ``q1``.
-``W_0`` and ``W_1`` act on the input register controlled by ``q0`` and ``q1``, respectively.
-
-Each ``R_j`` applies ``Ry(t) = exp(-i t Y / 2)`` with ``t`` selected by the input
-register. ``B`` acts on all rows, with one N-by-N block per ancillary state.
-Each orthogonal factor is ``D L[m-1] ... L[0]``. Entry ``(j, k)`` gives the full
-Givens angle ``t`` for the pair ``(k, k + 1)`` in ``L[j]``:
-``[[cos(t), -sin(t)], [sin(t), cos(t)]]``. Zero means no rotation.
-``D`` is the diagonal of the sign vector.
+Row ``q * N + b`` encodes ancillary state ``q`` and input state ``b``.
+For 0, 1 or 2 ancillas starting in ``|0>``, the circuit is respectively ``B``,
+``B R_0 V`` or ``B R_2 W_1 CNOT R_1 W_0 CNOT R_0 V`` (rightmost first).
+``R_0`` rotates the low ancilla ``q0``. ``R_1`` targets ``q1`` controlled by ``q0``.
+``R_2`` and both CNOTs target ``q0`` controlled by ``q1``.
+``V`` acts on the input register, as do ``W_0`` and ``W_1`` controlled by ``q0``
+and ``q1``, respectively (arXiv:2605.28489, Fig. 5).
+``Ry(t)`` uses the half-angle ``t/2``; Givens rotations use the full angle ``t``.
 
 Args:
-    isometry (numpy.ndarray): Matrix with ``N``, ``2N``, or ``4N`` rows and between 1 and ``N`` orthonormal columns.
-    num_input_states (int): Number ``N >= 1`` of basis states of the input register.
-    omit_right_factor (bool): Whether to leave ``V`` out, so that the circuit realizes ``isometry @ V.T``.
+    isometry: Matrix with ``N``, ``2N`` or ``4N`` rows and 1 to ``N`` orthonormal columns.
+    num_input_states: Number ``N`` of input basis states.
+    omit_right_factor: Omit ``V`` to implement ``isometry @ V.T``.
 
 Returns:
-    tuple: One zero-padded row of ``N`` angles per ``R_j``; Givens angles and signs for ``B``, ``W_0``, ``W_1`` and the identity-padded ``V`` as present; and the unpadded ``V`` (identity if no ancillary qubits).
+    tuple: Ry angles (one zero-padded row of length ``N`` per ``R_j``), Givens layers and signs for ``B`` (all rows), the W factors and padded ``V`` as present, and the unpadded ``V``.
 
 Raises:
-    ValueError: If the shape is unsupported or the matrix is not a finite isometry.
-    RuntimeError: If the singular value or cosine-sine decomposition fails to converge.
+    ValueError: Unsupported shape or input that is not a finite isometry.
+    RuntimeError: A decomposition failed to converge.
 )",
                         nb::arg("isometry"), nb::arg("num_input_states"),
                         nb::arg("omit_right_factor") = false,

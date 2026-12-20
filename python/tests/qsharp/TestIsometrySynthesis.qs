@@ -4,8 +4,9 @@
 
 namespace QDKChemistry.TestUtils.IsometrySynthesisTests {
     import Std.Arrays.IndexRange;
+    import QDKChemistry.Utils.IsometrySynthesis.ApplyPermutationDeferred;
     import QDKChemistry.Utils.IsometrySynthesis.PermutationData;
-    import QDKChemistry.Utils.IsometrySynthesis.PermutationViaQROAM;
+    import QDKChemistry.Utils.UnitarySynthesis.ApplySignTable;
 
     /// Returns an operation that prepares Ry(prepAngles) and applies |i⟩ → |permutation[i]⟩, or its inverse.
     function TestMakePermutationOp(permutation : Int[], prepAngles : Double[], maxSwapBits : Int, inverse : Bool) : Qubit[] => Unit {
@@ -14,11 +15,9 @@ namespace QDKChemistry.TestUtils.IsometrySynthesisTests {
                 Ry(prepAngles[k], qs[k]);
             }
             let (forwardData, inverseData) = PermutationData(permutation, Length(qs));
-            if inverse {
-                Adjoint PermutationViaQROAM(forwardData, inverseData, maxSwapBits, qs);
-            } else {
-                PermutationViaQROAM(forwardData, inverseData, maxSwapBits, qs);
-            }
+            let (data, undo) = inverse ? (inverseData, forwardData) | (forwardData, inverseData);
+            let signs = ApplyPermutationDeferred(data, undo, maxSwapBits, qs, [false, size = Length(permutation)]);
+            ApplySignTable(signs, qs);
         }
     }
 

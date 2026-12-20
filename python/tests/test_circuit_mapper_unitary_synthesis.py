@@ -157,14 +157,22 @@ def test_shared_phase_gradient(name):
 def test_omit_right_factor(matrix):
     """The dense circuit realizes ``M``, and without ``V`` it maps ``V a`` to ``M a``."""
     representation = _representation(matrix)
-    _assert_realizes(create("circuit_mapper", _DENSE).run(representation), matrix, seed=0)
-    mapper = create("circuit_mapper", _DENSE, omit_right_factor=True)
-    synthesis = mapper.synthesize(representation)
-    circuit = mapper.circuit_from_synthesis(synthesis)
-    right_factor = synthesis["rightFactor"]
+    full = create("circuit_mapper", _DENSE).run(representation)
+    assert full.metadata.omitted_right_factor is None
+    _assert_realizes(full, matrix, seed=0)
+    circuit = create("circuit_mapper", _DENSE, omit_right_factor=True).run(representation)
+    right_factor = circuit.metadata.omitted_right_factor
+    assert right_factor is not None
     np.testing.assert_allclose(right_factor.T @ right_factor, np.eye(matrix.shape[1]), atol=1e-12)
-    assert synthesis["rightFactorGivens"] == []
     _assert_realizes(circuit, matrix, seed=1, preimage=right_factor)
+
+
+def test_no_ancilla_has_no_right_factor():
+    """When no ancilla is added there is no input-side factor to omit."""
+    matrix = ortho_group.rvs(4, random_state=5)[:, :3]
+    circuit = create("circuit_mapper", _DENSE, omit_right_factor=True).run(_representation(matrix))
+    assert circuit.metadata.omitted_right_factor is None
+    _assert_realizes(circuit, matrix, seed=3)
 
 
 @pytest.mark.parametrize(
@@ -176,16 +184,14 @@ def test_adjoint_inverts(qsharp_test_context, qsharp_test_utils, name, settings)
     representation = _representation(matrix)
     coefficients = np.random.default_rng(21).normal(size=2)
     coefficients /= np.linalg.norm(coefficients)
-    mapper = create("circuit_mapper", name, **settings)
-    synthesis = mapper.synthesize(representation)
-    preimage = synthesis["rightFactor"] if settings else np.eye(2)
-    expected = np.zeros(8)
-    expected[: len(preimage)] = preimage @ coefficients
     reverse = _bit_reversal(3)
     with use_qsharp_context(qsharp_test_context):
-        circuit = mapper.circuit_from_synthesis(synthesis)
+        circuit = create("circuit_mapper", name, **settings).run(representation)
         op = qsharp_test_utils.IsometrySynthesisTests.TestMakeAdjointOp(circuit._qsharp_op)
         output = apply_operation(op, (matrix @ coefficients)[reverse])
+    factor = circuit.metadata.omitted_right_factor
+    expected = np.zeros(8)
+    expected[: len(coefficients)] = coefficients if factor is None else factor @ coefficients
     assert abs(np.vdot(expected, output[reverse])) ** 2 > 1 - _INFIDELITY_TOLERANCE
 
 
@@ -228,19 +234,12 @@ def test_duplicate_entries_are_summed(duplicates):
         np.testing.assert_array_equal(actual, expected)
 
 
-@pytest.mark.parametrize(
-    "call",
-    [
-        lambda unitary: create("circuit_mapper", _DENSE).run(unitary),
-        lambda unitary: create("circuit_mapper", _DENSE).synthesize(unitary),
-        lambda unitary: create("circuit_mapper", _BLOCK_SPARSE).run(unitary),
-    ],
-    ids=["dense-run", "dense-synthesize", "block-sparse-run"],
-)
-def test_rejects_unsupported_containers(call):
+@pytest.mark.parametrize("name", [_DENSE, _BLOCK_SPARSE])
+def test_rejects_unsupported_containers(name):
     """Only unitary matrix containers can be synthesized."""
+    unitary = UnitaryRepresentation(PauliProductFormulaContainer([ExponentiatedPauliTerm({0: "X"}, 0.1)], 1, 1))
     with pytest.raises(ValueError, match="unitary_matrix"):
-        call(UnitaryRepresentation(PauliProductFormulaContainer([ExponentiatedPauliTerm({0: "X"}, 0.1)], 1, 1)))
+        create("circuit_mapper", name).run(unitary)
 
 
 @pytest.mark.parametrize(
@@ -371,7 +370,7 @@ class TestGivensNetwork:
 
     @pytest.mark.parametrize(("num_register", "num_controls"), [(0, 1), (2, 3), (5, 0), (5, 1), (4, 3)])
     def test_controlled_phase_polynomial(self, qsharp_test_context, qsharp_test_utils, num_register, num_controls):
-        """Controlled and padded ``ApplyPhasePolynomial`` flip the signs of ``AND(controls) * f(x)`` exactly."""
+        """Controlled ``ApplyPhasePolynomial`` flips the requested signs only when all controls are set."""
         tests = qsharp_test_utils.UnitarySynthesisTests
         rng = np.random.default_rng(10 * num_register + num_controls)
         phases = [True, *rng.integers(0, 2, (1 << num_register) - 1).astype(bool).tolist()]
@@ -384,10 +383,9 @@ class TestGivensNetwork:
         register = sum(((index >> (num_qubits - 1 - q)) & 1) << q for q in range(num_register))
         controls_set = (index & ((1 << num_controls) - 1)) == (1 << num_controls) - 1
         expected = np.where(controls_set & np.asarray(phases)[register], -initial, initial)
-        for padded in (True, False):
-            op = tests.TestMakeControlledPhasePolynomialOp(phases, num_register, padded)
-            state = np.array(dump_operation_on_state(op, num_qubits, list(initial), context=qsharp_test_context))
-            np.testing.assert_allclose(state, expected, atol=1e-10)
+        op = tests.TestMakeControlledPhasePolynomialOp(phases, num_register)
+        state = np.array(dump_operation_on_state(op, num_qubits, list(initial), context=qsharp_test_context))
+        np.testing.assert_allclose(state, expected, atol=1e-10)
 
 
 class TestMultiplexedRy:
@@ -486,13 +484,13 @@ class TestAddConstant:
         assert list(results) == [(value + sign * constant) % (1 << width) for value in range(1 << width)]
 
 
-class TestPermutationViaQROAM:
-    """``PermutationViaQROAM`` permutes basis states coherently."""
+class TestDeferredPermutation:
+    """The deferred permutation and its sign correction preserve coherence."""
 
     @pytest.mark.parametrize(
         ("num_bits", "max_swap_bits"), [(1, -1), (2, -1), (3, -1), (4, -1), (7, -1), (7, 1), (7, 0)]
     )
-    @pytest.mark.parametrize("inverse", [False, True], ids=["forward", "adjoint"])
+    @pytest.mark.parametrize("inverse", [False, True], ids=["forward", "inverse"])
     def test_permutes_superposition(self, qsharp_test_context, qsharp_test_utils, num_bits, max_swap_bits, inverse):
         """The lookup, swap and measurement-based unlookup apply the permutation, or its inverse, exactly."""
         rng = np.random.default_rng(num_bits)
