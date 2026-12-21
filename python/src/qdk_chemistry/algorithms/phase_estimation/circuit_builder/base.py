@@ -137,8 +137,8 @@ class QpeCircuitBuilder(Algorithm):
         if self._settings.has("compute_capacity") and self._settings.get("compute_capacity") > 0:
             if mapper_settings.has("placement_enabled"):
                 mapper_settings.update("placement_enabled", True)
-            if mapper_settings.has("compress_trotter_steps"):
-                mapper_settings.update("compress_trotter_steps", False)
+            if mapper_settings.has("cache_trotter_steps"):
+                mapper_settings.update("cache_trotter_steps", False)
         circuit = circuit_mapper.run(unitary_rep)
         width = circuit.num_qubits
         if width is None:

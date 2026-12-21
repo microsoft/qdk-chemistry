@@ -510,8 +510,8 @@ def _assert_counts_match_the_pins(counts: Mapping[str, float], size: int) -> Non
 class TestBenchmarkResources:
     """Pin the logical cost the 2D Hubbard estimation notebook reports."""
 
-    def test_compressed_and_explicit_step_counts_match(self):
-        """Compressing interior steps preserves stable logical and native gate counts."""
+    def test_cached_and_explicit_step_counts_match(self):
+        """Caching interior steps preserves stable logical and native gate counts."""
         ids = pytest.importorskip("qdk.qre.instruction_ids")
         container = HubbardPlaquetteContainer(
             width=2,
@@ -523,7 +523,7 @@ class TestBenchmarkResources:
         formula = UnitaryRepresentation(container=container)
 
         logical_counts = []
-        for options, repeats in (({}, [2]), ({"compress_trotter_steps": False}, [])):
+        for options, repeats in (({}, [2]), ({"cache_trotter_steps": False}, [])):
             mapper = create("controlled_circuit_mapper", "hubbard_plaquette", control_indices=[0], **options)
             circuit = mapper.run(formula)
             logical = circuit.estimate().logical_counts
@@ -548,7 +548,7 @@ class TestBenchmarkResources:
         steps = 3
         settings = {"order": 2, "time": 0.3, "num_divisions": steps, "target_accuracy": 0.0}
         evolution = HubbardPlaquetteTrotter(**settings).run(model)
-        explicit = {"compress_trotter_steps": False}
+        explicit = {"cache_trotter_steps": False}
         mapper = create("controlled_circuit_mapper", "hubbard_plaquette", control_indices=[0], **explicit)
         hubbard = QSHARP_UTILS.HubbardPlaquette
         pink, gold = (hubbard.TilingOrder(hubbard.PlaquetteSection(4, 4, flag), 32) for flag in (True, False))

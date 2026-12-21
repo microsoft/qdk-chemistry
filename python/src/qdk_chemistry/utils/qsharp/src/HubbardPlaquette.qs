@@ -38,7 +38,7 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
         /// Whether to add each Hamming weight into a catalyst instead of using the `Rz` ladder.
         useCatalyst : Bool,
         /// Whether resource estimation repeats one interior step's cost instead of tracing each step.
-        compressTrotterSteps : Bool,
+        cacheTrotterSteps : Bool,
     }
 
     /// # Summary
@@ -432,7 +432,7 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
 
                 if params.repetitions > 1 {
                     // Repeat the interior step, including its sampled measurement corrections.
-                    if params.compressTrotterSteps and IsResourceEstimating() {
+                    if params.cacheTrotterSteps and IsResourceEstimating() {
                         within {
                             RepeatEstimates(params.repetitions - 1);
                         } apply {

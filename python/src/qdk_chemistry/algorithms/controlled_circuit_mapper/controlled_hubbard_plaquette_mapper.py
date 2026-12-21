@@ -35,8 +35,8 @@ class ControlledHubbardPlaquetteMapperSettings(ControlledCircuitMapperSettings):
             values as its own ``Rz``.
             Ignored when ``use_hamming_weight_phasing`` is ``False``.
             Defaults to ``"catalyst"``.
-        compress_trotter_steps: Repeat one interior Trotter step in resource estimates and native
-            traces. Defaults to ``True``. Standard QPE disables compression for positive
+        cache_trotter_steps: Use ``RepeatEstimates`` to reuse one interior Trotter step in resource
+            estimates and native traces. Defaults to ``True``. Standard QPE disables this for positive
             ``compute_capacity``. Set ``False`` when building an all-compute trace for later
             placement with ``DynamicMemoryCompute``. Trace size and estimation time then grow
             with the step count.
@@ -74,11 +74,11 @@ class ControlledHubbardPlaquetteMapperSettings(ControlledCircuitMapperSettings):
             ["catalyst", "rz_ladder"],
         )
         self._set_default(
-            "compress_trotter_steps",
+            "cache_trotter_steps",
             "bool",
             True,
             "Repeat one interior step in estimates and native traces. Set to False for subsequent "
-            "memory placement. Standard QPE disables compression for positive compute_capacity.",
+            "memory placement. Standard QPE disables this for positive compute_capacity.",
         )
 
 
@@ -137,7 +137,7 @@ class ControlledHubbardPlaquetteMapper(ControlledCircuitMapper):
             useHammingWeightPhasing=use_hamming_weight_phasing,
             maxBatchSize=max_batch_size,
             useCatalyst=self._settings.get("hamming_weight_phasing_method") == "catalyst",
-            compressTrotterSteps=self._settings.get("compress_trotter_steps"),
+            cacheTrotterSteps=self._settings.get("cache_trotter_steps"),
         )
         targets = self._get_target_indices(evolution)
         return Circuit(
