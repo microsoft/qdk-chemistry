@@ -4,11 +4,10 @@
 
 namespace QDKChemistry.Utils.CircuitComposition {
 
-    import QDKChemistry.Utils.Loop.EstimateCachingEnabled;
+    import QDKChemistry.Utils.Loop.BeginEstimateCaching;
+    import QDKChemistry.Utils.Loop.EndEstimateCaching;
     import Std.Arrays.Subarray;
     import Std.Diagnostics.Fact;
-    import Std.ResourceEstimation.BeginEstimateCaching;
-    import Std.ResourceEstimation.EndEstimateCaching;
 
     /// Returns the controlled version of `op`, taking the control register as its first argument.
     function MakeControlledOp(op : Qubit[] => Unit is Adj + Ctl) : ((Qubit[], Qubit[]) => Unit is Adj + Ctl) {
@@ -22,11 +21,8 @@ namespace QDKChemistry.Utils.CircuitComposition {
         if power > 0 {
             op(target);
         }
-        let cached = EstimateCachingEnabled();
         for _ in 2..power {
-            if not cached {
-                op(target);
-            } elif BeginEstimateCaching(cacheName, variant) {
+            if BeginEstimateCaching(cacheName, variant) {
                 op(target);
                 EndEstimateCaching();
             }

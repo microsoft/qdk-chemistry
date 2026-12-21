@@ -101,21 +101,17 @@ def create_qsharp_context(
     :param estimate_caching: Whether resource estimation may reuse the cost of repeated Q#
         operations instead of counting each one. ``False`` disables every estimate cache and
         repeat in the chemistry utilities, including table lookups, for both the logical counter
-        and the trace backend. Stored as the ``qdk_chemistry.estimate_caching`` entry of
-        ``qdk_config``.
+        and the trace backend. Circuits keep the setting of the context they were built in.
+        Overrides any ``qdk_chemistry.estimate_caching`` entry of ``qdk_config``.
 
     ``project_root`` is intentionally not exposed: it is fixed to the vendored Q# utility
     project so the chemistry utilities are always available on the returned context.
     """
-    kwargs: dict = {}
+    kwargs: dict = {"qdk_config": {**(qdk_config or {}), "qdk_chemistry.estimate_caching": estimate_caching}}
     if target_name is not None:
         kwargs["target_name"] = target_name
     if language_features is not None:
         kwargs["language_features"] = language_features
-    if not estimate_caching:
-        qdk_config = {**(qdk_config or {}), "qdk_chemistry.estimate_caching": False}
-    if qdk_config is not None:
-        kwargs["qdk_config"] = qdk_config
     if target_profile == TargetProfile.Base:
         return qdk.Context(project_root=_base_project_root(), target_profile=target_profile, **kwargs)
     return qdk.Context(project_root=_PROJECT_ROOT, target_profile=target_profile, **kwargs)

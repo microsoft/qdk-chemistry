@@ -432,7 +432,8 @@ not required.
    * - ``compute_capacity``
      - int
      - Positive logical-qubit capacity for memory/compute placement, or ``-1`` to leave the placement model disabled. Default: ``-1``.
-       With placement enabled, the estimator visits each query in order to account for memory accesses between unary-tree leaves.
+       For placement that visits each query in order, build the circuit in a context created with
+       ``create_qsharp_context(estimate_caching=False)``; see :doc:`../data/circuit`.
 
 The mapper's declared width includes its caller-supplied work register,
 not just the index dimensions stored in the unitary description.

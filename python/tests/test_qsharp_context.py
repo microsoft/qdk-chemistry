@@ -256,7 +256,7 @@ class TestEstimateCaching:
         assert uncached["cczCount"] == cached["cczCount"] > 0
         assert uncached["measurementCount"] == cached["measurementCount"]
         # Control, address, and target, plus an AND helper per level of the controlled 8-entry lookup.
-        assert uncached["numQubits"] == 9
+        assert cached["numQubits"] < uncached["numQubits"] == 9
 
 
 class TestTestOnlySourcesAreNotShipped:

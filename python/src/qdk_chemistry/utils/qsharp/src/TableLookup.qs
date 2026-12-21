@@ -4,12 +4,13 @@
 
 /// `Std.TableLookup.Select` whose resource-estimation cache follows `EstimateCachingEnabled`.
 ///
-/// The lookup network is adapted from the QDK standard library, which caches every singly
-/// controlled lookup by its entry count alone. With estimate caching enabled this applies the
-/// same gates and the same cache entries; with it disabled, every lookup is counted.
+/// The lookup network is copied from `Std.TableLookup` in the QDK 1.35 standard library, which
+/// caches every singly controlled lookup by its entry count alone. Only the cache calls differ:
+/// they come from `QDKChemistry.Utils.Loop`, so a context without estimate caching counts every lookup.
 namespace QDKChemistry.Utils.TableLookup {
 
-    import QDKChemistry.Utils.Loop.EstimateCachingEnabled;
+    import QDKChemistry.Utils.Loop.BeginEstimateCaching;
+    import QDKChemistry.Utils.Loop.EndEstimateCaching;
     import Std.Arrays.Head;
     import Std.Arrays.IndexRange;
     import Std.Arrays.MostAndTail;
@@ -20,8 +21,6 @@ namespace QDKChemistry.Utils.TableLookup {
     import Std.Intrinsic.AND;
     import Std.Math.Ceiling;
     import Std.Math.Lg;
-    import Std.ResourceEstimation.BeginEstimateCaching;
-    import Std.ResourceEstimation.EndEstimateCaching;
 
     /// XORs `data[x]` into `target` for the little-endian `address` value x, as `Std.TableLookup.Select`.
     operation Select(data : Bool[][], address : Qubit[], target : Qubit[]) : Unit is Adj + Ctl {
@@ -67,8 +66,7 @@ namespace QDKChemistry.Utils.TableLookup {
 
     internal operation SinglyControlledSelect(ctl : Qubit, data : Bool[][], address : Qubit[], target : Qubit[]) : Unit {
         let (N, n) = DimensionsForSelect(data, address);
-        let cached = EstimateCachingEnabled();
-        if not cached or BeginEstimateCaching("Std.TableLookup.SinglyControlledSelect", N) {
+        if BeginEstimateCaching("Std.TableLookup.SinglyControlledSelect", N) {
             if N == 1 {
                 Controlled WriteMemoryContents([ctl], (Head(data), target));
             } else {
@@ -85,9 +83,7 @@ namespace QDKChemistry.Utils.TableLookup {
                 SinglyControlledSelect(helper, parts[1], most, target);
                 Adjoint AND(ctl, tail, helper);
             }
-            if cached {
-                EndEstimateCaching();
-            }
+            EndEstimateCaching();
         }
     }
 

@@ -152,7 +152,8 @@ The four helpers in :mod:`qdk_chemistry.utils.qsharp` that manage this are:
    ``estimate_caching=False`` to stop resource estimation from reusing the cost of repeated operations
    (estimate caches and ``RepeatEstimates``), so the logical counter and the trace backend count every
    operation. Use it for estimates with memory placement, where a reused cost repeats the memory traffic
-   of the first call.
+   of the first call. Circuits keep the setting of the context they were built in, so activate the
+   context before building the circuit.
 
 :func:`~qdk_chemistry.utils.qsharp.set_qsharp_context`
    Installs a caller-supplied context process-wide. Pass ``None`` to reset to the default context.

@@ -8,7 +8,7 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
     import QDKChemistry.Utils.HammingWeightPhasing.HammingWeightBatchSize;
     import QDKChemistry.Utils.HammingWeightPhasing.HammingWeightPhase;
     import QDKChemistry.Utils.HammingWeightPhasing.PrepareCatalyst;
-    import QDKChemistry.Utils.Loop.EstimateCachingEnabled;
+    import QDKChemistry.Utils.Loop.ResourceEstimateLoop;
     import Std.Arrays.Flattened;
     import Std.Arrays.Mapped;
     import Std.Arrays.Subarray;
@@ -16,8 +16,6 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
     import Std.Diagnostics.Fact;
     import Std.Math.BitSizeI;
     import Std.Math.PI;
-    import Std.ResourceEstimation.IsResourceEstimating;
-    import Std.ResourceEstimation.RepeatEstimates;
 
     /// # Summary
     /// Parameters of a repeated plaquette evolution.
@@ -405,20 +403,8 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
                     hopping
                 );
 
-                if params.repetitions > 1 {
-                    // Repeat the interior step, including its sampled measurement corrections.
-                    if IsResourceEstimating() and EstimateCachingEnabled() {
-                        within {
-                            RepeatEstimates(params.repetitions - 1);
-                        } apply {
-                            step(params.hoppingAngle, doubled);
-                        }
-                    } else {
-                        for _ in 1..params.repetitions - 1 {
-                            step(params.hoppingAngle, doubled);
-                        }
-                    }
-                }
+                // Repeat the interior step, including its sampled measurement corrections.
+                ResourceEstimateLoop(params.repetitions - 1, 0, _ => step(params.hoppingAngle, doubled));
 
                 step(params.hoppingAngle / 2.0, hopping);
             }

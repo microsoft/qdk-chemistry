@@ -7,11 +7,9 @@ namespace QDKChemistry.Utils.UnaryPhaseEstimation {
     import Std.Arrays.Reversed;
     import Std.Canon.ApplyQFT;
     import Std.Diagnostics.Fact;
-    import Std.ResourceEstimation.BeginEstimateCaching;
     import Std.ResourceEstimation.EnableMemoryComputeArchitecture;
-    import Std.ResourceEstimation.EndEstimateCaching;
     import Std.ResourceEstimation.LeastRecentlyUsed;
-    import QDKChemistry.Utils.Loop.EstimateCachingEnabled;
+    import QDKChemistry.Utils.Loop.ApplyEstimateCached;
     import QDKChemistry.Utils.UnaryIteration.AddressQubits;
     import QDKChemistry.Utils.UnaryIteration.UnaryIterationWithControl;
 
@@ -19,28 +17,6 @@ namespace QDKChemistry.Utils.UnaryPhaseEstimation {
     function PhaseRegisterSize(numQueries : Int) : Int {
         Fact(numQueries > 0, "numQueries must be positive");
         return AddressQubits(numQueries + 1);
-    }
-
-    /// Applies `op`, reusing its first logical cost under `name` unless estimate caching is disabled.
-    /// Native traces visit every call.
-    internal operation ApplyEstimateCached<'T>(name : String, op : 'T => Unit is Adj, input : 'T) : Unit is Adj {
-        body (...) {
-            if not EstimateCachingEnabled() {
-                op(input);
-            } elif BeginEstimateCaching(name, 0) {
-                op(input);
-                EndEstimateCaching();
-            }
-        }
-        // A generated adjoint would end the cache region before applying the operation.
-        adjoint (...) {
-            if not EstimateCachingEnabled() {
-                Adjoint op(input);
-            } elif BeginEstimateCaching(name, 1) {
-                Adjoint op(input);
-                EndEstimateCaching();
-            }
-        }
     }
 
     /// Applies `numQueries` self-inverse blocks, omitting the one reflection `phaseReg` selects.
