@@ -36,7 +36,7 @@ from qdk_chemistry.data import (
     Wavefunction,
 )
 from qdk_chemistry.data.circuit import QsharpFactoryData
-from qdk_chemistry.utils.qsharp import QSHARP_UTILS, get_qsharp_context
+from qdk_chemistry.utils.qsharp import QSHARP_UTILS, get_qsharp_context, use_qsharp_context
 
 from .helpers import (
     create_random_factorized_hamiltonian,
@@ -1064,7 +1064,7 @@ class TestSOSSAResourceEstimation:
     """Logical-resource estimation of the SOSSA unary-iteration QPE circuit."""
 
     @staticmethod
-    def _resource_circuit(molecule, num_queries, cache_block_encoding=True, compute_capacity=-1, **select_settings):
+    def _resource_circuit(molecule, num_queries, compute_capacity=-1, **select_settings):
         """Build unary QPE for the shipped H2 data or the random Fe2S2-20 fixture."""
         if molecule == "H2":
             hamiltonian = Hamiltonian.from_json_file(H2_DFTHC_EXAMPLE)
@@ -1088,7 +1088,6 @@ class TestSOSSAResourceEstimation:
             "qpe_circuit_builder",
             "qdk_unary",
             num_queries=num_queries,
-            cache_block_encoding=cache_block_encoding,
             compute_capacity=compute_capacity,
             circuit_mapper=_sossa_circuit_mapper_ref(
                 outer_prepare_algorithm="alias_sampling",
@@ -1110,19 +1109,16 @@ class TestSOSSAResourceEstimation:
         return counts["numQubits"], counts["cczCount"] + counts["ccixCount"]
 
     @pytest.mark.parametrize("molecule", ["H2", "Fe2S2"])
-    @pytest.mark.parametrize("compute_capacity", [-1, 40, 100])
-    def test_block_encoding_cache_preserves_logical_and_trace_counts(self, molecule, compute_capacity):
-        """Compare estimates with and without block caching across molecules and compute capacities."""
+    def test_estimate_caching_preserves_logical_and_trace_counts(
+        self, qsharp_test_context, qsharp_uncached_test_context, molecule
+    ):
+        """Compare all-compute estimates with and without estimate caching."""
         ids = pytest.importorskip("qdk.qre.instruction_ids")
         logical_counts = []
         trace_counts = []
-        for cached in (True, False):
-            circuit = self._resource_circuit(
-                molecule,
-                num_queries=2,
-                cache_block_encoding=cached,
-                compute_capacity=compute_capacity,
-            )
+        for context in (qsharp_test_context, qsharp_uncached_test_context):
+            with use_qsharp_context(context):
+                circuit = self._resource_circuit(molecule, num_queries=2)
             logical = circuit.estimate().logical_counts
             trace = native_trace(circuit)
             gates = trace.gate_counts

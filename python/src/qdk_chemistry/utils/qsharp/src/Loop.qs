@@ -5,10 +5,18 @@
 /// Warm-up-aware repetition adapted from the QDK arithmetic library.
 namespace QDKChemistry.Utils.Loop {
 
+    import Std.Core.ConfigValue;
     import Std.Diagnostics.Fact;
     import Std.Math.MinI;
     import Std.ResourceEstimation.IsResourceEstimating;
     import Std.ResourceEstimation.RepeatEstimates;
+
+    /// Whether resource estimation may reuse costs through `BeginEstimateCaching` or `RepeatEstimates`.
+    /// A context created with `create_qsharp_context(estimate_caching=False)` counts and traces every
+    /// operation instead.
+    function EstimateCachingEnabled() : Bool {
+        ConfigValue("qdk_chemistry.estimate_caching", true)
+    }
 
     /// Counts warm-up iterations before extrapolating an iteration's stationary cost.
     /// The caller must choose enough warm-up for its placement pattern; simulation runs every iteration.
@@ -51,7 +59,9 @@ namespace QDKChemistry.Utils.Loop {
     ) : Unit {
         Fact(numIterations >= 0, "numIterations must be non-negative");
         Fact(numWarmupIterations >= 0, "numWarmupIterations must be non-negative");
-        let numExact = IsResourceEstimating() ? MinI(numIterations, numWarmupIterations) | numIterations;
+        let numExact = IsResourceEstimating() and EstimateCachingEnabled()
+            ? MinI(numIterations, numWarmupIterations)
+            | numIterations;
         for i in 0..numExact - 1 {
             iteration(i);
         }

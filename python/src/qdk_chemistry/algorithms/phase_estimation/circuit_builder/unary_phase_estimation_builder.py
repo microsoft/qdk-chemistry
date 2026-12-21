@@ -83,14 +83,6 @@ class QdkUnaryQpeCircuitBuilderSettings(QpeCircuitBuilderSettings):
             "For memory compute layout, maximum number of compute qubits. "
             "Set to -1 to keep all logical qubits in compute.",
         )
-        self._set_default(
-            "cache_block_encoding",
-            "bool",
-            True,
-            "Reuse the first block encoding's logical cost for subsequent queries. This can change "
-            "rotation depth but does not control caches inside the block. Native traces record every "
-            "query in order and grow with num_queries. Ignored when compute_capacity is positive.",
-        )
         self.set("unitary_builder", AlgorithmRef("hamiltonian_unitary_builder", "lcu", quantum_walk=True))
 
 
@@ -121,7 +113,6 @@ class QdkUnaryQpeCircuitBuilder(QpeCircuitBuilder):
         unitary_builder: AlgorithmRef | None = None,
         circuit_mapper: AlgorithmRef | None = None,
         compute_capacity: int = -1,
-        cache_block_encoding: bool = True,
     ) -> None:
         """Initialize the unary-iteration QPE circuit builder.
 
@@ -130,7 +121,6 @@ class QdkUnaryQpeCircuitBuilder(QpeCircuitBuilder):
             unitary_builder: Optional algorithm reference for the unitary builder.
             circuit_mapper: Optional algorithm reference for the block-encoding circuit mapper.
             compute_capacity: Number of compute qubits in memory compute layout; -1 disables placement.
-            cache_block_encoding: Whether to reuse the first block encoding's logical cost for subsequent queries.
 
         """
         Logger.trace_entering()
@@ -138,7 +128,6 @@ class QdkUnaryQpeCircuitBuilder(QpeCircuitBuilder):
         self._settings = QdkUnaryQpeCircuitBuilderSettings()
         self._settings.set("num_queries", num_queries)
         self._settings.set("compute_capacity", compute_capacity)
-        self._settings.set("cache_block_encoding", cache_block_encoding)
         if unitary_builder is not None:
             self._settings.set("unitary_builder", unitary_builder)
         if circuit_mapper is not None:
@@ -226,8 +215,7 @@ class QdkUnaryQpeCircuitBuilder(QpeCircuitBuilder):
             )
 
         mapper = self._create_nested("circuit_mapper")
-        block_unitary = UnitaryRepresentation(container=block_encoding_container)
-        block_encoding = mapper.run(block_unitary)
+        block_encoding = mapper.run(UnitaryRepresentation(container=block_encoding_container))
         block_encoding_op = block_encoding._qsharp_op  # noqa: SLF001
         num_qubits = block_encoding.num_qubits
         if num_qubits is None:
@@ -244,8 +232,6 @@ class QdkUnaryQpeCircuitBuilder(QpeCircuitBuilder):
         apply_reflection = QSHARP_UTILS.PrepSelPrep.MakeAncillaReflectionOp(num_system_qubits, num_ancilla_qubits)
         if block_encoding_op is None:
             raise RuntimeError("Block encoding has no Q# operation.")
-        if compute_capacity == -1 and num_queries > 1 and self._settings.get("cache_block_encoding"):
-            block_encoding_op = QSHARP_UTILS.UnaryPhaseEstimation.MakeCachedBlockEncodingOp(block_encoding_op)
         state_prep_op = state_preparation._qsharp_op  # noqa: SLF001
         if state_prep_op is None:
             raise RuntimeError("State preparation has no Q# operation.")

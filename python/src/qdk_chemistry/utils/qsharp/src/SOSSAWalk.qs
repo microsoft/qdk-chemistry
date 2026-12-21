@@ -45,8 +45,8 @@ namespace QDKChemistry.Utils.SOSSAWalk {
     import Std.ResourceEstimation.EndEstimateCaching;
     import Std.ResourceEstimation.SingleVariant;
     import Std.StatePreparation.PreparePureStateD;
-    import Std.TableLookup.Select;
     import QDKChemistry.Utils.AliasSampling.ConditionalAliasSamplingPrepareOneHot, QDKChemistry.Utils.AliasSampling.ConditionalAliasSamplingPrepareWithFreeRider, QDKChemistry.Utils.AliasSampling.ConditionalAliasSwapBits;
+    import QDKChemistry.Utils.Loop.EstimateCachingEnabled;
     import QDKChemistry.Utils.PhaseGradient.PreparePhaseGradientState;
     import QDKChemistry.Utils.PrepSelPrep.Reflect;
     import QDKChemistry.Utils.SelectSwap.ApplyBranchPhaseFixup, QDKChemistry.Utils.SelectSwap.SelectSwapCost2D, QDKChemistry.Utils.SelectSwap.SelectSwapForwardCost;
@@ -54,6 +54,7 @@ namespace QDKChemistry.Utils.SOSSAWalk {
     import QDKChemistry.Utils.SelectSwapDirty.ComputeOptimalDirtySwapBits, QDKChemistry.Utils.SelectSwapDirty.SelectSwapDirty;
     import QDKChemistry.Utils.SelectSwapDirty.SelectSwapDirtyCost1D, QDKChemistry.Utils.SelectSwapDirty.SelectSwapDirtyCost2D;
     import QDKChemistry.Utils.SkewTree.SkewTreeBoxSize, QDKChemistry.Utils.SkewTree.SkewTreeLookup, QDKChemistry.Utils.SkewTree.SkewTreeOutputTable;
+    import QDKChemistry.Utils.TableLookup.Select;
     import QDKChemistry.Utils.UnaryIteration.AddressQubits, QDKChemistry.Utils.UnaryIteration.ExactAnd;
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -721,16 +722,22 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         allQubits : Qubit[],
     ) : Unit is Adj {
         body ... {
+            let cached = EstimateCachingEnabled();
             for _ in 1..power {
-                if BeginEstimateCaching(cacheName, SingleVariant()) {
+                if not cached {
+                    ControlledSOSSAWalkStep(outerPrepareOp, freeRiderOp, innerPrepareOp, selectOp, layout, control, allQubits);
+                } elif BeginEstimateCaching(cacheName, SingleVariant()) {
                     ControlledSOSSAWalkStep(outerPrepareOp, freeRiderOp, innerPrepareOp, selectOp, layout, control, allQubits);
                     EndEstimateCaching();
                 }
             }
         }
         adjoint ... {
+            let cached = EstimateCachingEnabled();
             for _ in 1..power {
-                if BeginEstimateCaching(cacheName, SingleVariant()) {
+                if not cached {
+                    Adjoint ControlledSOSSAWalkStep(outerPrepareOp, freeRiderOp, innerPrepareOp, selectOp, layout, control, allQubits);
+                } elif BeginEstimateCaching(cacheName, SingleVariant()) {
                     Adjoint ControlledSOSSAWalkStep(outerPrepareOp, freeRiderOp, innerPrepareOp, selectOp, layout, control, allQubits);
                     EndEstimateCaching();
                 }

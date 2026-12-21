@@ -35,11 +35,6 @@ class ControlledHubbardPlaquetteMapperSettings(ControlledCircuitMapperSettings):
             values as its own ``Rz``.
             Ignored when ``use_hamming_weight_phasing`` is ``False``.
             Defaults to ``"catalyst"``.
-        cache_trotter_steps: Use ``RepeatEstimates`` to reuse one interior Trotter step in resource
-            estimates and native traces. Defaults to ``True``. Standard QPE disables this for positive
-            ``compute_capacity``. Set ``False`` when building an all-compute trace for later
-            placement with ``DynamicMemoryCompute``. Trace size and estimation time then grow
-            with the step count.
 
     """
 
@@ -72,13 +67,6 @@ class ControlledHubbardPlaquetteMapperSettings(ControlledCircuitMapperSettings):
             "'rz_ladder' synthesizes each place value as its own Rz, which needs no catalyst. "
             "Ignored when use_hamming_weight_phasing is False.",
             ["catalyst", "rz_ladder"],
-        )
-        self._set_default(
-            "cache_trotter_steps",
-            "bool",
-            True,
-            "Repeat one interior step in estimates and native traces. Set to False for subsequent "
-            "memory placement. Standard QPE disables this for positive compute_capacity.",
         )
 
 
@@ -127,7 +115,8 @@ class ControlledHubbardPlaquetteMapper(ControlledCircuitMapper):
                 f"max_hamming_weight_phasing_batch_size must be -1 or a positive integer. Got {max_batch_size}."
             )
 
-        # The tilings and spin pairings are derived in Q# from the lattice shape.
+        # Only the lattice shape, the layer angles and the phasing settings cross the boundary;
+        # the tilings and spin pairings are derived in Q# from the shape.
         params = QSHARP_UTILS.HubbardPlaquette.HubbardPlaquetteParams(
             width=container.width,
             height=container.height,
@@ -137,7 +126,6 @@ class ControlledHubbardPlaquetteMapper(ControlledCircuitMapper):
             useHammingWeightPhasing=use_hamming_weight_phasing,
             maxBatchSize=max_batch_size,
             useCatalyst=self._settings.get("hamming_weight_phasing_method") == "catalyst",
-            cacheTrotterSteps=self._settings.get("cache_trotter_steps"),
         )
         targets = self._get_target_indices(evolution)
         return Circuit(

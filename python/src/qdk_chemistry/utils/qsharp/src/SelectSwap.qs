@@ -24,7 +24,7 @@ namespace QDKChemistry.Utils.SelectSwap {
     import Std.Math.Lg;
     import Std.Math.MaxI;
     import Std.Math.MinI;
-    import Std.TableLookup.Select;
+    import QDKChemistry.Utils.TableLookup.Select;
     import QDKChemistry.Utils.UnaryIteration.AddressQubits;
     import QDKChemistry.Utils.UnaryIteration.UnaryIterationActionIndex;
 

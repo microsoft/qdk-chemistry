@@ -26,7 +26,7 @@ namespace QDKChemistry.Utils.QROMStatePrep {
     import QDKChemistry.Utils.PhaseGradient.PreparePhaseGradientState;
     import QDKChemistry.Utils.PhaseGradient.RyViaPhaseGradient;
     import QDKChemistry.Utils.SelectSwap.SelectSwap;
-    import Std.TableLookup.Select;
+    import QDKChemistry.Utils.TableLookup.Select;
 
     /// Parameters for QROM-based state preparation.
     struct QROMStatePrepParams {

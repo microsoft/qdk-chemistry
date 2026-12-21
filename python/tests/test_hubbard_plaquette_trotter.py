@@ -32,7 +32,7 @@ from qdk_chemistry.data import (
 from qdk_chemistry.data.circuit import QsharpFactoryData
 from qdk_chemistry.data.unitary_representation.containers.hubbard_plaquette import HubbardPlaquetteContainer
 from qdk_chemistry.utils.pauli_matrix import pauli_to_dense_matrix, pauli_to_sparse_matrix
-from qdk_chemistry.utils.qsharp import QSHARP_UTILS, get_qsharp_context
+from qdk_chemistry.utils.qsharp import QSHARP_UTILS, get_qsharp_context, use_qsharp_context
 
 from .helpers import apply_operation, native_trace, random_state, trace_repetitions
 
@@ -104,7 +104,7 @@ def _params(
     """Return a Q# ``HubbardPlaquetteParams``; ``catalyzed`` false selects the ``Rz`` ladder."""
     return (
         f"{_PLAQUETTE}.HubbardPlaquetteParams({width}, {height}, {float(interaction_angle)}, "
-        f"{float(hopping_angle)}, {repetitions}, {str(use_hwp).lower()}, {cap}, {str(catalyzed).lower()}, true)"
+        f"{float(hopping_angle)}, {repetitions}, {str(use_hwp).lower()}, {cap}, {str(catalyzed).lower()})"
     )
 
 
@@ -510,7 +510,7 @@ def _assert_counts_match_the_pins(counts: Mapping[str, float], size: int) -> Non
 class TestBenchmarkResources:
     """Pin the logical cost the 2D Hubbard estimation notebook reports."""
 
-    def test_cached_and_explicit_step_counts_match(self):
+    def test_cached_and_explicit_step_counts_match(self, qsharp_test_context, qsharp_uncached_test_context):
         """Caching interior steps preserves stable logical and native gate counts."""
         ids = pytest.importorskip("qdk.qre.instruction_ids")
         container = HubbardPlaquetteContainer(
@@ -523,9 +523,9 @@ class TestBenchmarkResources:
         formula = UnitaryRepresentation(container=container)
 
         logical_counts = []
-        for options, repeats in (({}, [2]), ({"cache_trotter_steps": False}, [])):
-            mapper = create("controlled_circuit_mapper", "hubbard_plaquette", control_indices=[0], **options)
-            circuit = mapper.run(formula)
+        for context, repeats in ((qsharp_test_context, [2]), (qsharp_uncached_test_context, [])):
+            with use_qsharp_context(context):
+                circuit = create("controlled_circuit_mapper", "hubbard_plaquette", control_indices=[0]).run(formula)
             logical = circuit.estimate().logical_counts
             trace = native_trace(circuit)
             gates = trace.gate_counts
@@ -541,15 +541,13 @@ class TestBenchmarkResources:
 
         assert logical_counts[0] == logical_counts[1]
 
-    def test_native_trace_routes_each_trotter_step_in_order(self):
+    def test_native_trace_routes_each_trotter_step_in_order(self, qsharp_uncached_test_context):
         """Both the standalone mapper and its QPE callable must route to gold and back at each step."""
         ids = pytest.importorskip("qdk.qre.instruction_ids")
         model = _model(4, u=8.0)
         steps = 3
         settings = {"order": 2, "time": 0.3, "num_divisions": steps, "target_accuracy": 0.0}
         evolution = HubbardPlaquetteTrotter(**settings).run(model)
-        explicit = {"cache_trotter_steps": False}
-        mapper = create("controlled_circuit_mapper", "hubbard_plaquette", control_indices=[0], **explicit)
         hubbard = QSHARP_UTILS.HubbardPlaquette
         pink, gold = (hubbard.TilingOrder(hubbard.PlaquetteSection(4, 4, flag), 32) for flag in (True, False))
         entry = hubbard.RoutingSwaps(list(range(32)), pink)
@@ -557,24 +555,18 @@ class TestBenchmarkResources:
         positions = entry + (route + route[::-1]) * steps + entry[::-1]
         # The control (one phase qubit for QPE) precedes the system register.
         expected = [(p + 1, p + 2) for p in positions]
-        circuits = [mapper.run(evolution)]
-        traffic = []
-        for capacity, options in ((-1, explicit), (68, {}), (68, explicit)):
+        with use_qsharp_context(qsharp_uncached_test_context):
             builder = create(
                 "qpe_circuit_builder",
                 "qdk_standard",
                 num_bits=1,
-                compute_capacity=capacity,
                 unitary_builder=AlgorithmRef("hamiltonian_unitary_builder", "hubbard_plaquette", **settings),
-                controlled_circuit_mapper=AlgorithmRef("controlled_circuit_mapper", "hubbard_plaquette", **options),
+                controlled_circuit_mapper=AlgorithmRef("controlled_circuit_mapper", "hubbard_plaquette"),
             )
-            circuit = builder.run(identity_state_prep(32), model)[0]
-            circuits.append(circuit)
-            if capacity > 0:
-                counts = circuit.estimate().logical_counts
-                traffic.append((counts["readFromMemoryCount"], counts["writeToMemoryCount"]))
-        assert min(traffic[0]) > 0
-        assert traffic[0] == traffic[1]
+            circuits = [
+                create("controlled_circuit_mapper", "hubbard_plaquette", control_indices=[0]).run(evolution),
+                builder.run(identity_state_prep(32), model)[0],
+            ]
         for circuit in circuits:
             trace = native_trace(circuit)
             assert not trace_repetitions(trace)

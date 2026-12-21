@@ -38,7 +38,7 @@ from qdk_chemistry.data.circuit import Circuit, QsharpFactoryData
 from qdk_chemistry.data.unitary_representation.base import UnitaryRepresentation
 from qdk_chemistry.data.unitary_representation.containers.block_encoding import LCUContainer
 from qdk_chemistry.data.unitary_representation.containers.quantum_walk import LCUWalkContainer
-from qdk_chemistry.utils.qsharp import QSHARP_UTILS, get_qsharp_context
+from qdk_chemistry.utils.qsharp import QSHARP_UTILS, get_qsharp_context, use_qsharp_context
 from tests.helpers import native_trace, trace_repetitions, unary_qpe_window_distance
 from tests.reference_tolerances import float_comparison_absolute_tolerance, float_comparison_relative_tolerance
 
@@ -135,36 +135,46 @@ class TestBlockEncodingAgnosticSchedule:
     """The signed-power schedule must work for any self-inverse block encoding."""
 
     @pytest.mark.parametrize("num_queries", [1, 2, 3, 5, 7])
-    def test_resource_optimization_preserves_logical_counts(self, qsharp_test_context, qsharp_test_utils, num_queries):
-        """Caching the block encoding must preserve the literal schedule's gate counts."""
-        operation = qsharp_test_utils.UnaryPhaseEstimationTests.TestSignedPowerScheduleResources
-
-        cached = qsharp_test_context.logical_counts(operation, num_queries, True)
-        direct = qsharp_test_context.logical_counts(operation, num_queries, False)
+    def test_resource_optimization_preserves_logical_counts(
+        self, qsharp_test_context, qsharp_uncached_test_context, num_queries
+    ):
+        """Caching the block encoding and the reflection must preserve the literal schedule's gate counts."""
+        cached, direct = (
+            context.logical_counts(
+                context.code.QDKChemistry.TestUtils.UnaryPhaseEstimationTests.TestSignedPowerScheduleResources,
+                num_queries,
+            )
+            for context in (qsharp_test_context, qsharp_uncached_test_context)
+        )
 
         assert cached == direct
 
     @pytest.mark.parametrize("compute_capacity", [4, 6])
-    def test_placement_preserves_unary_tree_memory_traffic(
-        self, qsharp_test_context, qsharp_test_utils, compute_capacity
-    ):
+    def test_placement_preserves_unary_tree_memory_traffic(self, qsharp_uncached_test_context, compute_capacity):
         """Placement must interleave the signed-power slots with the unary tree traversal."""
-        operation = qsharp_test_utils.UnaryPhaseEstimationTests.TestSignedPowerScheduleMemoryTraffic
-        actual = qsharp_test_context.logical_counts(operation, 100, compute_capacity, True)
-        direct = qsharp_test_context.logical_counts(operation, 100, compute_capacity, False)
+        tests = qsharp_uncached_test_context.code.QDKChemistry.TestUtils.UnaryPhaseEstimationTests
+        actual = qsharp_uncached_test_context.logical_counts(
+            tests.TestSignedPowerScheduleMemoryTraffic, 100, compute_capacity, True
+        )
+        direct = qsharp_uncached_test_context.logical_counts(
+            tests.TestSignedPowerScheduleMemoryTraffic, 100, compute_capacity, False
+        )
 
         assert direct["readFromMemoryCount"] > 0
         assert direct["writeToMemoryCount"] > 0
         assert actual == direct
 
     @pytest.mark.parametrize("cached", [True, False])
-    def test_native_trace_interleaves_queries_with_the_unary_tree(self, qsharp_test_utils, cached):
+    def test_native_trace_interleaves_queries_with_the_unary_tree(
+        self, qsharp_test_context, qsharp_uncached_test_context, qsharp_test_utils, cached
+    ):
         """The all-compute trace visits each leaf, including the final reflection-only slot."""
         applications = pytest.importorskip("qdk.qre.application")
         ids = pytest.importorskip("qdk.qre.instruction_ids")
         queries = 6
-        builder = QdkUnaryQpeCircuitBuilder(num_queries=queries, compute_capacity=-1, cache_block_encoding=cached)
-        trace = native_trace(_run_builder(builder)[0])
+        with use_qsharp_context(qsharp_test_context if cached else qsharp_uncached_test_context):
+            builder = QdkUnaryQpeCircuitBuilder(num_queries=queries, compute_capacity=-1)
+            trace = native_trace(_run_builder(builder)[0])
         assert not trace_repetitions(trace)
         reference = applications.QSharpApplication(
             qsharp_test_utils.UnaryPhaseEstimationTests.TestSignedPowerScheduleMemoryTraffic,

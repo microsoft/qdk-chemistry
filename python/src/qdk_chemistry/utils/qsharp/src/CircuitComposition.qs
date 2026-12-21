@@ -4,6 +4,7 @@
 
 namespace QDKChemistry.Utils.CircuitComposition {
 
+    import QDKChemistry.Utils.Loop.EstimateCachingEnabled;
     import Std.Arrays.Subarray;
     import Std.Diagnostics.Fact;
     import Std.ResourceEstimation.BeginEstimateCaching;
@@ -21,8 +22,11 @@ namespace QDKChemistry.Utils.CircuitComposition {
         if power > 0 {
             op(target);
         }
+        let cached = EstimateCachingEnabled();
         for _ in 2..power {
-            if BeginEstimateCaching(cacheName, variant) {
+            if not cached {
+                op(target);
+            } elif BeginEstimateCaching(cacheName, variant) {
                 op(target);
                 EndEstimateCaching();
             }

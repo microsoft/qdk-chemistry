@@ -8,6 +8,7 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
     import QDKChemistry.Utils.HammingWeightPhasing.HammingWeightBatchSize;
     import QDKChemistry.Utils.HammingWeightPhasing.HammingWeightPhase;
     import QDKChemistry.Utils.HammingWeightPhasing.PrepareCatalyst;
+    import QDKChemistry.Utils.Loop.EstimateCachingEnabled;
     import Std.Arrays.Flattened;
     import Std.Arrays.Mapped;
     import Std.Arrays.Subarray;
@@ -37,8 +38,6 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
         maxBatchSize : Int,
         /// Whether to add each Hamming weight into a catalyst instead of using the `Rz` ladder.
         useCatalyst : Bool,
-        /// Whether resource estimation repeats one interior step's cost instead of tracing each step.
-        cacheTrotterSteps : Bool,
     }
 
     /// # Summary
@@ -408,7 +407,7 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
 
                 if params.repetitions > 1 {
                     // Repeat the interior step, including its sampled measurement corrections.
-                    if params.cacheTrotterSteps and IsResourceEstimating() {
+                    if IsResourceEstimating() and EstimateCachingEnabled() {
                         within {
                             RepeatEstimates(params.repetitions - 1);
                         } apply {
