@@ -35,12 +35,13 @@ class ControlledHubbardPlaquetteMapperSettings(ControlledCircuitMapperSettings):
             values as its own ``Rz``.
             Ignored when ``use_hamming_weight_phasing`` is ``False``.
             Defaults to ``"catalyst"``.
-        estimate_caching: Whether resource estimation repeats one interior Trotter step's cost
-            instead of running every step.
-            This keeps estimation fast and resource traces small; set ``False`` for traces whose memory
-            placement must see every step's qubit accesses in order, at an estimation time and trace
-            size that grow with the step count.
-            Defaults to ``True``.
+        compress_trotter_steps: Repeat one interior Trotter step in resource estimates and native
+            traces. Defaults to ``True``. Set ``False`` before applying ``DynamicMemoryCompute``
+            to an all-compute trace so placement sees each step's accesses in order. Trace size
+            and estimation time then grow with the step count.
+        placement_enabled: Disable step compression when the enclosing circuit enables memory
+            placement. Standard QPE sets this automatically for positive ``compute_capacity``.
+            This setting does not enable placement on a standalone circuit.
 
     """
 
@@ -75,13 +76,17 @@ class ControlledHubbardPlaquetteMapperSettings(ControlledCircuitMapperSettings):
             ["catalyst", "rz_ladder"],
         )
         self._set_default(
-            "estimate_caching",
+            "compress_trotter_steps",
             "bool",
             True,
-            "Whether resource estimation repeats one interior Trotter step's cost instead of running "
-            "every step. This keeps estimation fast and resource traces small. Set to False for traces "
-            "whose memory placement must see every step's qubit accesses in order; estimation time and "
-            "trace size then grow with the step count.",
+            "Repeat one interior step in estimates and native traces. Set to False for subsequent "
+            "memory placement. Ignored when placement_enabled is True.",
+        )
+        self._set_default(
+            "placement_enabled",
+            "bool",
+            False,
+            "Run every Trotter step when the enclosing circuit enables memory placement.",
         )
 
 
@@ -140,7 +145,8 @@ class ControlledHubbardPlaquetteMapper(ControlledCircuitMapper):
             useHammingWeightPhasing=use_hamming_weight_phasing,
             maxBatchSize=max_batch_size,
             useCatalyst=self._settings.get("hamming_weight_phasing_method") == "catalyst",
-            estimateCaching=bool(self._settings.get("estimate_caching")),
+            compressTrotterSteps=self._settings.get("compress_trotter_steps")
+            and not self._settings.get("placement_enabled"),
         )
         targets = self._get_target_indices(evolution)
         return Circuit(

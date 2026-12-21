@@ -34,7 +34,7 @@ from qdk_chemistry.data.unitary_representation.containers.hubbard_plaquette impo
 from qdk_chemistry.utils.pauli_matrix import pauli_to_dense_matrix, pauli_to_sparse_matrix
 from qdk_chemistry.utils.qsharp import QSHARP_UTILS, get_qsharp_context
 
-from .helpers import apply_operation, random_state
+from .helpers import apply_operation, native_trace, random_state, trace_repetitions
 
 _PLAQUETTE = "QDKChemistry.Utils.HubbardPlaquette"
 _HWP = "QDKChemistry.Utils.HammingWeightPhasing"
@@ -510,9 +510,8 @@ def _assert_counts_match_the_pins(counts: Mapping[str, float], size: int) -> Non
 class TestBenchmarkResources:
     """Pin the logical cost the 2D Hubbard estimation notebook reports."""
 
-    def test_cached_and_uncached_logical_and_trace_counts_match(self):
-        """Compare logical and native trace counts for repeated Hubbard evolution."""
-        applications = pytest.importorskip("qdk.qre.application")
+    def test_compressed_and_explicit_step_counts_match(self):
+        """Compressing interior steps preserves stable logical and native gate counts."""
         ids = pytest.importorskip("qdk.qre.instruction_ids")
         container = HubbardPlaquetteContainer(
             width=2,
@@ -524,26 +523,67 @@ class TestBenchmarkResources:
         formula = UnitaryRepresentation(container=container)
 
         logical_counts = []
-        trace_counts = []
-        for cached in (True, False):
-            mapper = create("controlled_circuit_mapper", "hubbard_plaquette", control_indices=[0])
-            mapper.settings().set("estimate_caching", cached)
-            factory = mapper.run(formula)._qsharp_factory
-            args = tuple(factory.parameter.values())
-            logical = get_qsharp_context().logical_counts(factory.program, *args)
-            trace = applications.QSharpApplication(factory.program, args, use_trace_backend=True).get_trace()
+        for options, repeats in (({}, [2]), ({"compress_trotter_steps": False}, [])):
+            mapper = create("controlled_circuit_mapper", "hubbard_plaquette", control_indices=[0], **options)
+            circuit = mapper.run(formula)
+            logical = circuit.estimate().logical_counts
+            trace = native_trace(circuit)
             gates = trace.gate_counts
 
+            assert trace_repetitions(trace) == repeats
             assert trace.total_qubits == logical["numQubits"]
             assert gates[ids.CCX] == logical["cczCount"] + logical["ccixCount"]
+            # The FFFT's quarter turns are two-qubit rotations in this trace, not RZ gates.
+            assert gates[ids.RXX] + gates[ids.RYY] == logical["tCount"]
             assert gates[ids.RZ] == logical["rotationCount"]
             assert gates[ids.MEAS_RESET_Z] == logical["measurementCount"]
             logical_counts.append({key: value for key, value in logical.items() if key != "rotationDepth"})
-            # Sampled measurement corrections can change CZ counts, so compare stable resource-count gates.
-            trace_counts.append((gates[ids.CCX], gates[ids.RZ], gates[ids.MEAS_RESET_Z]))
 
         assert logical_counts[0] == logical_counts[1]
-        assert trace_counts[0] == trace_counts[1]
+
+    def test_native_trace_routes_each_trotter_step_in_order(self):
+        """Both the standalone mapper and its QPE callable must route to gold and back at each step."""
+        ids = pytest.importorskip("qdk.qre.instruction_ids")
+        model = _model(4, u=8.0)
+        steps = 3
+        settings = {"order": 2, "time": 0.3, "num_divisions": steps, "target_accuracy": 0.0}
+        evolution = HubbardPlaquetteTrotter(**settings).run(model)
+        explicit = {"compress_trotter_steps": False}
+        mapper = create("controlled_circuit_mapper", "hubbard_plaquette", control_indices=[0], **explicit)
+        hubbard = QSHARP_UTILS.HubbardPlaquette
+        pink, gold = (hubbard.TilingOrder(hubbard.PlaquetteSection(4, 4, flag), 32) for flag in (True, False))
+        _, entry = hubbard.RoutingSwaps(list(range(32)), pink, True)
+        _, route = hubbard.RoutingSwaps(pink, gold, True)
+        positions = entry + (route + route[::-1]) * steps + entry[::-1]
+        # The control (one phase qubit for QPE) precedes the system register.
+        expected = [(p + 1, p + 2) for p in positions]
+        circuits = [mapper.run(evolution)]
+        traffic = []
+        for capacity, options in ((-1, explicit), (68, {}), (68, explicit)):
+            builder = create(
+                "qpe_circuit_builder",
+                "qdk_standard",
+                num_bits=1,
+                compute_capacity=capacity,
+                unitary_builder=AlgorithmRef("hamiltonian_unitary_builder", "hubbard_plaquette", **settings),
+                controlled_circuit_mapper=AlgorithmRef("controlled_circuit_mapper", "hubbard_plaquette", **options),
+            )
+            circuit = builder.run(identity_state_prep(32), model)[0]
+            circuits.append(circuit)
+            if capacity > 0:
+                counts = circuit.estimate().logical_counts
+                traffic.append((counts["readFromMemoryCount"], counts["writeToMemoryCount"]))
+        assert min(traffic[0]) > 0
+        assert traffic[0] == traffic[1]
+        for circuit in circuits:
+            trace = native_trace(circuit)
+            assert not trace_repetitions(trace)
+            gates = list(trace.flatten())
+            swaps = [i for i, gate in enumerate(gates) if gate.id == ids.SWAP]
+            assert [tuple(gates[i].qubits) for i in swaps] == expected
+            # A fermionic swap has a CZ on the same pair, before the SWAP in the adjoint.
+            for i in swaps:
+                assert any(gates[j].id == ids.CZ and gates[j].qubits == gates[i].qubits for j in (i - 1, i + 1))
 
     @pytest.mark.parametrize("size", [2, 4])
     def test_counts_match_the_pins(self, size):
