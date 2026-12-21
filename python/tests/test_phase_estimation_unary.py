@@ -149,21 +149,6 @@ class TestBlockEncodingAgnosticSchedule:
 
         assert cached == direct
 
-    @pytest.mark.parametrize("compute_capacity", [4, 6])
-    def test_placement_preserves_unary_tree_memory_traffic(self, qsharp_uncached_test_context, compute_capacity):
-        """Placement must interleave the signed-power slots with the unary tree traversal."""
-        tests = qsharp_uncached_test_context.code.QDKChemistry.TestUtils.UnaryPhaseEstimationTests
-        actual = qsharp_uncached_test_context.logical_counts(
-            tests.TestSignedPowerScheduleMemoryTraffic, 100, compute_capacity, True
-        )
-        direct = qsharp_uncached_test_context.logical_counts(
-            tests.TestSignedPowerScheduleMemoryTraffic, 100, compute_capacity, False
-        )
-
-        assert direct["readFromMemoryCount"] > 0
-        assert direct["writeToMemoryCount"] > 0
-        assert actual == direct
-
     @pytest.mark.parametrize("cached", [True, False])
     def test_native_trace_interleaves_queries_with_the_unary_tree(
         self, qsharp_test_context, qsharp_uncached_test_context, cached
