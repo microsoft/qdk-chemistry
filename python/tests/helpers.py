@@ -44,14 +44,14 @@ def native_trace(circuit: Circuit):
 
 
 def trace_repetitions(trace) -> list[int]:
-    """Return nontrivial repeat counts before flattening hides block boundaries."""
+    """Return nontrivial repeat counts in program order, before flattening hides block boundaries."""
     blocks = [json.loads(trace.to_json())["block"]]
     repeats = []
     while blocks:
         block = blocks.pop()
         if block["repetitions"] != 1:
             repeats.append(block["repetitions"])
-        blocks.extend(op["BlockOperation"] for op in block["operations"] if "BlockOperation" in op)
+        blocks.extend(reversed([op["BlockOperation"] for op in block["operations"] if "BlockOperation" in op]))
     return repeats
 
 

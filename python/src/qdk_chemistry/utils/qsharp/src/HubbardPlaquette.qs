@@ -186,13 +186,10 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
     /// The mode at each position before routing.
     /// ## target
     /// The mode at each position after routing.
-    /// ## listSwaps
-    /// Whether to list the swaps, or only count them.
     ///
     /// # Output
-    /// The swap count and, if `listSwaps`, the swaps in order of application, each as the lower position
-    /// `p` of the pair `(p, p + 1)`.
-    function RoutingSwaps(current : Int[], target : Int[], listSwaps : Bool) : (Int, Int[]) {
+    /// The swaps in order of application, each as the lower position `p` of the pair `(p, p + 1)`.
+    function RoutingSwaps(current : Int[], target : Int[]) : Int[] {
         let count = Length(current);
         Fact(Length(target) == count, "RoutingSwaps needs two orders of the same modes.");
         mutable targetPosition = [0, size = count];
@@ -206,44 +203,25 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
             set order w/= position <- targetPosition[current[position]];
         }
 
-        // Every adjacent swap removes one inversion, so the swap count is the inversion count.
-        // A Fenwick tree finds it in O(count log count), so a caller that only needs the count
-        // skips the sort. Walking right to left, each element meets the already-inserted
-        // elements to its right; those smaller than it are the inversions it takes part in.
-        mutable tree = [0, size = count + 1];
-        mutable inversions = 0;
-        for index in count - 1..-1..0 {
-            mutable lower = order[index];
-            while lower > 0 {
-                set inversions += tree[lower];
-                set lower -= (lower &&& -lower);
-            }
-            mutable node = order[index] + 1;
-            while node <= count {
-                set tree w/= node <- tree[node] + 1;
-                set node += (node &&& -node);
-            }
-        }
-
-        // Odd-even transposition sort: disjoint adjacent swaps in each round, stopping once every
-        // inversion is removed.
+        // Odd-even transposition sort: disjoint adjacent swaps in each round. The order is sorted
+        // once an even and an odd round in a row swap nothing.
         mutable swaps = [];
-        if listSwaps {
-            mutable round = 0;
-            while round < count and Length(swaps) < inversions {
-                for position in round % 2..2..count - 2 {
-                    if order[position] > order[position + 1] {
-                        let held = order[position];
-                        set order w/= position <- order[position + 1];
-                        set order w/= position + 1 <- held;
-                        set swaps += [position];
-                    }
+        mutable round = 0;
+        mutable quietRounds = 0;
+        while quietRounds < 2 {
+            let swapped = Length(swaps);
+            for position in round % 2..2..count - 2 {
+                if order[position] > order[position + 1] {
+                    let held = order[position];
+                    set order w/= position <- order[position + 1];
+                    set order w/= position + 1 <- held;
+                    set swaps += [position];
                 }
-                set round += 1;
             }
-            Fact(Length(swaps) == inversions, "The routing swap count must match the swaps.");
+            set quietRounds = Length(swaps) == swapped ? quietRounds + 1 | 0;
+            set round += 1;
         }
-        return (inversions, swaps);
+        return swaps;
     }
 
     /// Applies the adjacent fermionic swaps returned by `RoutingSwaps` in order.
@@ -406,12 +384,10 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
             let doubled = hoppingPlaces > 0 ? hopping[1...] | [];
             let hops = params.hoppingAngle != 0.0;
             let pinkOrder = hops ? TilingOrder(pink, Length(systems)) | [];
-            let (_, entryRoute) = hops
-                ? RoutingSwaps(IdentityOrder(Length(systems)), pinkOrder, true)
-                | (0, []);
-            let (_, goldRoute) = hops and Length(gold) > 0
-                ? RoutingSwaps(pinkOrder, TilingOrder(gold, Length(systems)), true)
-                | (0, []);
+            let entryRoute = hops ? RoutingSwaps(IdentityOrder(Length(systems)), pinkOrder) | [];
+            let goldRoute = hops and Length(gold) > 0
+                ? RoutingSwaps(pinkOrder, TilingOrder(gold, Length(systems)))
+                | [];
             let step = PlaquetteStep(
                 params, Length(pink), Length(gold), goldRoute, systems, interaction, doubled, _, _
             );

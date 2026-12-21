@@ -331,7 +331,7 @@ class TestPlaquetteCircuit:
         # Replay the swaps: into pink order once, then from pink order to gold order.
         routed = list(range(2 * sites))
         for start, target in ((list(routed), pink_order), (pink_order, gold_order)):
-            _, swaps = QSHARP_UTILS.HubbardPlaquette.RoutingSwaps(start, target, True)
+            swaps = QSHARP_UTILS.HubbardPlaquette.RoutingSwaps(start, target)
             for position in swaps:
                 assert 0 <= position < 2 * sites - 1
                 routed[position], routed[position + 1] = routed[position + 1], routed[position]
@@ -552,8 +552,8 @@ class TestBenchmarkResources:
         mapper = create("controlled_circuit_mapper", "hubbard_plaquette", control_indices=[0], **explicit)
         hubbard = QSHARP_UTILS.HubbardPlaquette
         pink, gold = (hubbard.TilingOrder(hubbard.PlaquetteSection(4, 4, flag), 32) for flag in (True, False))
-        _, entry = hubbard.RoutingSwaps(list(range(32)), pink, True)
-        _, route = hubbard.RoutingSwaps(pink, gold, True)
+        entry = hubbard.RoutingSwaps(list(range(32)), pink)
+        route = hubbard.RoutingSwaps(pink, gold)
         positions = entry + (route + route[::-1]) * steps + entry[::-1]
         # The control (one phase qubit for QPE) precedes the system register.
         expected = [(p + 1, p + 2) for p in positions]
