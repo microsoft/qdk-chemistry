@@ -5,6 +5,8 @@
 # Licensed under the MIT License. See LICENSE.txt in the project root for license information.
 # --------------------------------------------------------------------------------------------
 
+from dataclasses import asdict
+
 import numpy as np
 
 from qdk_chemistry.data import AlgorithmRef, Circuit, HamiltonianDescription
@@ -246,9 +248,10 @@ class QdkUnaryQpeCircuitBuilder(QpeCircuitBuilder):
             raise RuntimeError("Block encoding has no Q# operation.")
         if compute_capacity == -1 and num_queries > 1 and self._settings.get("cache_block_encoding"):
             if isinstance(block_encoding_container, LCUContainer):
-                cache_key = mapper.hash(
-                    block_encoding_container.prepare, block_encoding_container.select.estimate_cache_data()
-                )
+                select = block_encoding_container.select
+                select_data = asdict(select)
+                select_data["phases"] = [int(sign) for sign in select.phases]
+                cache_key = mapper.hash(block_encoding_container.prepare, select_data)
             else:
                 cache_key = mapper.hash(block_unitary)
             block_encoding_op = QSHARP_UTILS.UnaryPhaseEstimation.MakeCachedBlockEncodingOp(

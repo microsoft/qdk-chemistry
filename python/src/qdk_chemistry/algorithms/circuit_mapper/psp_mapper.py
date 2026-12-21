@@ -7,6 +7,7 @@
 
 import warnings
 from contextlib import suppress
+from dataclasses import asdict
 from typing import Any
 
 from qdk import qsharp
@@ -143,7 +144,9 @@ class PSPMapper(CircuitMapper):
         """Repeat a PSP step, sharing estimates only across powers of the same configured oracle."""
         if power == 1:
             return step
-        cache_name = f"PSP_{self.hash(lcu.prepare, lcu.select.estimate_cache_data(), use_walk)}"
+        select_data = asdict(lcu.select)
+        select_data["phases"] = [int(sign) for sign in lcu.select.phases]
+        cache_name = f"PSP_{self.hash(lcu.prepare, select_data, use_walk)}"
         return QSHARP_UTILS.CircuitComposition.MakeRepeatedOp(cache_name, step, power)
 
     def build_select_ops(self, container: UnitaryContainer) -> tuple[Any, int]:

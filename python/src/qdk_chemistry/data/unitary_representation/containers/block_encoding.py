@@ -105,10 +105,6 @@ class Select:
     target_qubits: list[int]
     """List of qubit indices for the target (system) register."""
 
-    def estimate_cache_data(self) -> dict[str, Any]:
-        """Use the integer signs passed to Q# even when the phase array has object dtype."""
-        return asdict(self) | {"phases": [int(sign) for sign in self.phases]}
-
     def to_hdf5(self, group: h5py.Group) -> None:
         """Save the Select oracle to an HDF5 group.
 

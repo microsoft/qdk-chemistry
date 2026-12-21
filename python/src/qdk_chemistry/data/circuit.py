@@ -315,10 +315,6 @@ class Circuit(DataClass):
         Returns a ``QSharpApplication``, ``OpenQASMApplication``, or ``QIRApplication``
         depending on the available circuit representation.
 
-        For ordered Q# qubit accesses, set ``application.use_trace_backend = True`` on the
-        returned Q# application before calling ``application.get_trace()``. By default QRE
-        constructs the trace from logical counts.
-
         Returns:
             A ``qdk.qre`` Application instance suitable for passing to ``qdk.qre.estimate()``.
 
