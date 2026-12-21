@@ -16,6 +16,7 @@ from scipy import sparse
 
 from qdk_chemistry.algorithms import create
 from qdk_chemistry.data import (
+    AlgorithmRef,
     Configuration,
     LatticeGraph,
     MajoranaMapping,
@@ -376,11 +377,12 @@ def test_amplification_preserves_spin_coherence(mapper):
 
 
 @_MAPPERS
-def test_scalar_count_and_scaled_center(mapper):
+@pytest.mark.parametrize(("sector", "index"), [((1, 1), 2), ((2, 0), 3)])
+def test_scalar_count_and_scaled_center(mapper, sector, index):
     """A scalar count leaves M_S at S and the overall scale of the center does not affect preparation."""
-    sites = [[([(0, 0), (1, 1), (1, 1)], np.array([[1e200]]))]]
-    state = _prepare(_container(sites, counts=1), mapper)
-    assert abs(state[2]) ** 2 == pytest.approx(1.0)
+    sites = [[([(0, 0), sector, sector], np.array([[1e200]]))]]
+    state = _prepare(_container(sites, counts=sector[0]), mapper)
+    assert abs(state[index]) ** 2 == pytest.approx(1.0)
 
 
 @pytest.mark.parametrize(
@@ -434,14 +436,20 @@ def test_invalid_reduced_blocks(mapper):
 
 @pytest.mark.parametrize(
     ("mapper", "fixture", "qubits", "ccz"),
-    [("dense", "doublet", 38, None), ("block_sparse", "doublet", 57, 1525), ("dense", "h2", 25, 118)],
+    [("dense", "doublet", 38, None), ("block_sparse", "doublet", 38, 1727), ("dense", "h2", 25, 118)],
 )
 def test_resource_estimate_regression(mapper, fixture, qubits, ccz):
     """Check both doublet widths and pin gate counts on numerically stable inputs."""
     sites = _h2_sites()[0] if fixture == "h2" else _random_sites(*_RANDOM[fixture])
-    circuit = create(
-        "state_prep", "matrix_product_state", unitary_synthesis=synthesis_ref(mapper), rotation_bit_precision=6
-    ).run(Wavefunction(_container(sites)))
+    # Fix the sparse lookup strategy so this pin measures MPS loading, not QROAM tuning.
+    synthesis = (
+        AlgorithmRef("circuit_mapper", "unitary_synthesis_block_sparse", max_swap_address_bits=0)
+        if mapper == "block_sparse"
+        else synthesis_ref(mapper)
+    )
+    circuit = create("state_prep", "matrix_product_state", unitary_synthesis=synthesis, rotation_bit_precision=6).run(
+        Wavefunction(_container(sites))
+    )
     counts = circuit.estimate().logical_counts
     assert counts["numQubits"] == qubits
     # Dense completion of the rank-deficient doublet blocks depends on backend rounding.

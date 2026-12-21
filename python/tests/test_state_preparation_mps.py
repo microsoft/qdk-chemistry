@@ -150,10 +150,12 @@ def test_circuit_register_holds_two_qubits_per_site(active_space):
 
 
 def test_physical_basis_with_trailing_empty_modes_is_accepted():
-    """A physical basis padded with empty modes gives the same preparation data as the default basis."""
+    """A physical basis padded with empty modes prepares the same state as the default basis."""
     tensors = _fixture_site_tensors("mps_h2", (0, 1))
     padded = [Configuration.from_spin_half_string(f"{state}0000") for state in ("0", "u", "d", "2")]
-    assert preparation_data(make_mps(tensors, physical_basis=padded)) == preparation_data(make_mps(tensors))
+    actual = simulate_mps_preparation(Wavefunction(make_mps(tensors, physical_basis=padded)), "dense")
+    expected = simulate_mps_preparation(Wavefunction(make_mps(tensors)), "dense")
+    assert abs(np.vdot(expected, actual)) ** 2 == pytest.approx(1.0, abs=1e-10)
 
 
 @pytest.mark.parametrize(
