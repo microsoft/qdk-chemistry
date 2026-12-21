@@ -11,7 +11,6 @@ namespace QDKChemistry.Utils.TableLookup {
 
     import QDKChemistry.Utils.Loop.BeginEstimateCaching;
     import QDKChemistry.Utils.Loop.EndEstimateCaching;
-    import QDKChemistry.Utils.UnaryIteration.AndChain;
     import Std.Arrays.Head;
     import Std.Arrays.MostAndTail;
     import Std.Arrays.Partitioned;
@@ -52,8 +51,12 @@ namespace QDKChemistry.Utils.TableLookup {
             } else {
                 use andTarget = Qubit();
                 use helper = Qubit[numCtls - 2];
+                let chain = helper + [andTarget];
                 within {
-                    AndChain(ctls, helper, andTarget);
+                    AND(ctls[0], ctls[1], chain[0]);
+                    for i in 2..numCtls - 1 {
+                        AND(chain[i - 2], ctls[i], chain[i - 1]);
+                    }
                 } apply {
                     SinglyControlledSelect(andTarget, data, address, target);
                 }

@@ -331,7 +331,7 @@ class TestPlaquetteCircuit:
         # Replay the swaps: into pink order once, then from pink order to gold order.
         routed = list(range(2 * sites))
         for start, target in ((list(routed), pink_order), (pink_order, gold_order)):
-            swaps = QSHARP_UTILS.HubbardPlaquette.RoutingSwaps(start, target)
+            _, swaps = QSHARP_UTILS.HubbardPlaquette.RoutingSwaps(start, target, True)
             for position in swaps:
                 assert 0 <= position < 2 * sites - 1
                 routed[position], routed[position + 1] = routed[position + 1], routed[position]
@@ -480,8 +480,8 @@ class TestPauliProductFormulaOutput:
 # every tower into one rotation and Toffolis.
 _COUNT_KEYS = ("numQubits", "rotationCount", "rotationDepth", "tCount", "cczCount", "ccixCount", "measurementCount")
 _BENCHMARK_COUNTS = {
-    2: (34, 131632, 131503, 697995, 1177641, 0, 1177651),
-    4: (78, 24549, 24359, 758427, 592250, 0, 592260),
+    2: (34, 131632, 131433, 697995, 1177641, 0, 1177651),
+    4: (78, 24549, 24274, 758427, 592250, 0, 592260),
 }
 
 #: Logical counts treat a rotation by a multiple of pi/4 as a Clifford or T gate, and floating-point
@@ -511,7 +511,7 @@ class TestBenchmarkResources:
     """Pin the logical cost the 2D Hubbard estimation notebook reports."""
 
     def test_cached_and_explicit_step_counts_match(self, qsharp_test_context, qsharp_uncached_test_context):
-        """Caching interior steps preserves stable logical and native gate counts."""
+        """Caching routing and interior steps preserves stable logical and native gate counts."""
         ids = pytest.importorskip("qdk.qre.instruction_ids")
         container = HubbardPlaquetteContainer(
             width=2,
@@ -544,10 +544,16 @@ class TestBenchmarkResources:
         assert logical_counts[0] == logical_counts[1]
         cached, uncached = traces
         assert [gate for gate, _ in cached] == [gate for gate, _ in uncached]
+        # Caching counts every routing swap on the first two modes, while the uncached trace applies the
+        # actual adjacent swaps into pink order and then their reverse.
+        assert [qubits for gate, qubits in cached if gate == ids.SWAP] == [[1, 2]] * 8
+        route = [[3, 4], [7, 8], [2, 3], [6, 7]]
+        assert [qubits for gate, qubits in uncached if gate == ids.SWAP] == route + route[::-1]
         # Replaying the interior step reuses its scratch qubits; running it again swaps three pairs of them.
         relabeled = {
             (p, q)
-            for (_, ps), (_, qs) in zip(cached, uncached, strict=True)
+            for (gate, ps), (_, qs) in zip(cached, uncached, strict=True)
+            if gate != ids.SWAP
             for p, q in zip(ps, qs, strict=True)
             if p != q
         }

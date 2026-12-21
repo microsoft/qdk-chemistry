@@ -208,7 +208,7 @@ class QdkUnaryQpeCircuitBuilder(QpeCircuitBuilder):
             raise ValueError(f"compute_capacity must be -1 or a positive integer. Got {compute_capacity}.")
         if compute_capacity > 0:
             Logger.warn(
-                "Memory-compute placement reuses cached query costs unless the circuit is built "
+                "Memory-compute placement reuses cached costs inside each query unless the circuit is built "
                 "in create_qsharp_context(estimate_caching=False)."
             )
         configured_num_bits = self._settings.get("num_bits")
@@ -232,6 +232,7 @@ class QdkUnaryQpeCircuitBuilder(QpeCircuitBuilder):
         if num_ancilla_qubits <= 0:
             raise ValueError(f"Requires a non-empty ancilla register to reflect about, got {num_ancilla_qubits}.")
 
+        apply_reflection = QSHARP_UTILS.PrepSelPrep.MakeAncillaReflectionOp(num_system_qubits, num_ancilla_qubits)
         if block_encoding_op is None:
             raise RuntimeError("Block encoding has no Q# operation.")
         state_prep_op = state_preparation._qsharp_op  # noqa: SLF001
@@ -249,6 +250,7 @@ class QdkUnaryQpeCircuitBuilder(QpeCircuitBuilder):
         parameters = {
             "statePrep": state_prep_op,
             "applyBlockEncoding": block_encoding_op,
+            "applyReflection": apply_reflection,
             "phaseQubitPrep": QSHARP_UTILS.StatePreparation.MakeStatePreparationOp(phase_prep_params),
             "prepareSharedOp": prepare_shared_op,
             "numQueries": num_queries,
@@ -261,7 +263,7 @@ class QdkUnaryQpeCircuitBuilder(QpeCircuitBuilder):
         }
         circuit = Circuit(
             qsharp_factory=QsharpFactoryData(
-                program=QSHARP_UTILS.UnaryPhaseEstimation.RunUnaryQPE,
+                program=QSHARP_UTILS.UnaryPhaseEstimation.MakeUnaryQPECircuit,
                 parameter=parameters,
             ),
             num_qubits=num_phase_qubits + num_system_qubits + num_ancilla_qubits + num_phase_gradient_ancillas,

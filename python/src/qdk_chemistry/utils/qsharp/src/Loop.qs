@@ -2,7 +2,7 @@
 // Licensed under the MIT License. See LICENSE.txt in the project root for
 // license information.
 
-/// Estimate-caching helpers and warm-up-aware repetition adapted from the QDK arithmetic library.
+/// Estimate-caching switches and warm-up-aware repetition adapted from the QDK arithmetic library.
 namespace QDKChemistry.Utils.Loop {
 
     import Std.Core.ConfigValue;
@@ -25,23 +25,6 @@ namespace QDKChemistry.Utils.Loop {
     internal function EndEstimateCaching() : Unit {
         if EstimateCachingEnabled() {
             Std.ResourceEstimation.EndEstimateCaching();
-        }
-    }
-
-    /// Applies `op`, reusing its first logical cost under `name`; `Adjoint op` is cached separately.
-    internal operation ApplyEstimateCached<'T>(name : String, op : 'T => Unit is Adj, input : 'T) : Unit is Adj {
-        body (...) {
-            if BeginEstimateCaching(name, 0) {
-                op(input);
-                EndEstimateCaching();
-            }
-        }
-        // A generated adjoint would end the cache region before applying the operation.
-        adjoint (...) {
-            if BeginEstimateCaching(name, 1) {
-                Adjoint op(input);
-                EndEstimateCaching();
-            }
         }
     }
 

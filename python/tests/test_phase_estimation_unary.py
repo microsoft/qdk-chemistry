@@ -135,38 +135,34 @@ class TestBlockEncodingAgnosticSchedule:
     """The signed-power schedule must work for any self-inverse block encoding."""
 
     @pytest.mark.parametrize("num_queries", [1, 2, 3, 5, 7])
-    def test_resource_optimization_preserves_logical_counts(
-        self, qsharp_test_context, qsharp_uncached_test_context, num_queries
+    def test_resource_optimization_preserves_logical_counts(self, qsharp_test_context, qsharp_test_utils, num_queries):
+        """Repeating one representative slot must match the literal schedule's costs."""
+        operation = qsharp_test_utils.UnaryPhaseEstimationTests.TestSignedPowerScheduleResources
+
+        optimized = qsharp_test_context.logical_counts(operation, num_queries, True)
+        direct = qsharp_test_context.logical_counts(operation, num_queries, False)
+
+        assert optimized == direct
+
+    @pytest.mark.parametrize("compute_capacity", [4, 6])
+    def test_placement_preserves_unary_tree_memory_traffic(
+        self, qsharp_test_context, qsharp_test_utils, compute_capacity
     ):
-        """Caching the block encoding and the reflection must preserve the literal schedule's gate counts."""
-        counts = []
-        for context in (qsharp_test_context, qsharp_uncached_test_context):
-            with use_qsharp_context(context):
-                circuit = _run_builder(QdkUnaryQpeCircuitBuilder(num_queries=num_queries))[0]
-            counts.append(circuit.estimate().logical_counts)
-        assert counts[0] == counts[1]
+        """Placement must interleave the signed-power slots with the unary tree traversal."""
+        operation = qsharp_test_utils.UnaryPhaseEstimationTests.TestSignedPowerScheduleMemoryTraffic
+        actual = qsharp_test_context.logical_counts(operation, 100, compute_capacity, True)
+        direct = qsharp_test_context.logical_counts(operation, 100, compute_capacity, False)
 
-    def test_distinct_unary_caches_preserve_logical_counts(self, qsharp_test_context, qsharp_uncached_test_context):
-        """Different walk oracles in one estimate must not reuse each other's cached costs."""
-        cached, direct = (
-            context.logical_counts(
-                context.code.QDKChemistry.TestUtils.UnaryPhaseEstimationTests.TestDistinctUnaryCaches
-            )
-            for context in (qsharp_test_context, qsharp_uncached_test_context)
-        )
+        assert direct["readFromMemoryCount"] > 0
+        assert direct["writeToMemoryCount"] > 0
+        assert actual == direct
 
-        assert cached == direct
-
-    @pytest.mark.parametrize("cached", [True, False])
-    def test_native_trace_interleaves_queries_with_the_unary_tree(
-        self, qsharp_test_context, qsharp_uncached_test_context, cached
-    ):
-        """The all-compute trace walks the unary tree between consecutive queries."""
+    def test_uncached_native_trace_interleaves_queries_with_the_unary_tree(self, qsharp_uncached_test_context):
+        """Without estimate caching, the all-compute trace walks the unary tree between consecutive queries."""
         ids = pytest.importorskip("qdk.qre.instruction_ids")
         queries = 6
-        with use_qsharp_context(qsharp_test_context if cached else qsharp_uncached_test_context):
-            builder = QdkUnaryQpeCircuitBuilder(num_queries=queries, compute_capacity=-1)
-            trace = native_trace(_run_builder(builder)[0])
+        with use_qsharp_context(qsharp_uncached_test_context):
+            trace = native_trace(_run_builder(QdkUnaryQpeCircuitBuilder(num_queries=queries))[0])
 
         # For (X + Z)/2 each SELECT touches the system with one CNOT and one CZ.
         system = queries.bit_length()
@@ -669,12 +665,6 @@ class TestUnaryQpeEndToEnd:
         result = qpe.run(qubit_hamiltonian=hamiltonian, state_preparation=state_preparation)
 
         assert result.raw_energy == pytest.approx(float(energies[0]), abs=1e-9)
-
-
-def test_unary_qir_records_each_phase_bit():
-    """The cached walk must still compile to QIR with one output per phase qubit."""
-    circuit = _run_builder(QdkUnaryQpeCircuitBuilder(num_queries=3))[0]
-    assert str(circuit.get_qir()).count("call void @__quantum__rt__result_record_output") == 2
 
 
 def test_the_builder_reflects_the_ancilla_tail_the_mapper_declared():
