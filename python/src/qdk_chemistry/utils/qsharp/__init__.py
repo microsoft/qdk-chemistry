@@ -101,8 +101,7 @@ def create_qsharp_context(
     :param estimate_caching: Whether resource estimation may reuse the cost of repeated Q#
         operations instead of counting each one. ``False`` disables every estimate cache and
         repeat in the chemistry utilities, including table lookups, for both the logical counter
-        and the trace backend. Circuits keep the setting of the context they were built in.
-        Overrides any ``qdk_chemistry.estimate_caching`` entry of ``qdk_config``.
+        and the trace backend.
 
     ``project_root`` is intentionally not exposed: it is fixed to the vendored Q# utility
     project so the chemistry utilities are always available on the returned context.

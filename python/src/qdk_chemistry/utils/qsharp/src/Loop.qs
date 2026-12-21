@@ -2,8 +2,7 @@
 // Licensed under the MIT License. See LICENSE.txt in the project root for
 // license information.
 
-/// Estimate-caching helpers that follow `EstimateCachingEnabled`, and warm-up-aware repetition
-/// adapted from the QDK arithmetic library.
+/// Estimate-caching helpers and warm-up-aware repetition adapted from the QDK arithmetic library.
 namespace QDKChemistry.Utils.Loop {
 
     import Std.Core.ConfigValue;
@@ -12,15 +11,12 @@ namespace QDKChemistry.Utils.Loop {
     import Std.ResourceEstimation.IsResourceEstimating;
     import Std.ResourceEstimation.RepeatEstimates;
 
-    /// Whether resource estimation may reuse costs through `BeginEstimateCaching` or `RepeatEstimates`.
-    /// A context created with `create_qsharp_context(estimate_caching=False)` counts and traces every
-    /// operation instead.
+    /// Whether estimates may reuse repeated costs; `create_qsharp_context(estimate_caching=False)` disables it.
     function EstimateCachingEnabled() : Bool {
         ConfigValue("qdk_chemistry.estimate_caching", true)
     }
 
-    /// `Std.ResourceEstimation.BeginEstimateCaching`, which always runs the block while estimate
-    /// caching is disabled. Close the block with `EndEstimateCaching` from this namespace.
+    /// `Std.ResourceEstimation.BeginEstimateCaching` that always runs the block when caching is disabled.
     internal function BeginEstimateCaching(name : String, variant : Int) : Bool {
         not EstimateCachingEnabled() or Std.ResourceEstimation.BeginEstimateCaching(name, variant)
     }
@@ -32,8 +28,7 @@ namespace QDKChemistry.Utils.Loop {
         }
     }
 
-    /// Applies `op`, reusing its first logical cost under `name` while estimate caching is enabled.
-    /// `Adjoint op` is cached separately.
+    /// Applies `op`, reusing its first logical cost under `name`; `Adjoint op` is cached separately.
     internal operation ApplyEstimateCached<'T>(name : String, op : 'T => Unit is Adj, input : 'T) : Unit is Adj {
         body (...) {
             if BeginEstimateCaching(name, 0) {
