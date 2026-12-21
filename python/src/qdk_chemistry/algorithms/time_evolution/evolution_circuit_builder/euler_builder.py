@@ -189,9 +189,18 @@ class EulerEvolutionCircuitBuilder(EvolutionCircuitBuilder):
         Returns:
             The compiled quantum circuit.
 
+        Raises:
+            ValueError: If the mapper omitted a factor needed for the full evolution.
+
         """
         circuit_mapper = self._create_nested("circuit_mapper")
-        return circuit_mapper.run(evolution)
+        result = circuit_mapper.run(evolution)
+        if not isinstance(result, tuple):
+            return result
+        circuit, right_factor = result
+        if right_factor is not None:
+            raise ValueError("Euler evolution requires the full circuit. Set omit_right_factor=False.")
+        return circuit
 
     def _prepend_state_prep(self, state_prep: Circuit, circuit: Circuit, num_qubits: int) -> Circuit:
         """Compose state-preparation and evolution circuits.

@@ -13,7 +13,7 @@ from scipy.stats import ortho_group
 
 from qdk_chemistry._core.utils.unitary_synthesis import block_sparse_isometry_synthesis
 from qdk_chemistry.algorithms import create
-from qdk_chemistry.data import UnitaryMatrixContainer, UnitaryRepresentation
+from qdk_chemistry.data import Circuit, UnitaryMatrixContainer, UnitaryRepresentation
 from qdk_chemistry.data.unitary_representation.containers.pauli_product_formula import (
     ExponentiatedPauliTerm,
     PauliProductFormulaContainer,
@@ -106,7 +106,9 @@ def _assert_realizes(circuit, matrix, seed: int, preimage=None) -> None:
 )
 def test_realizes_matrix(name, matrix):
     """Isometries and unitaries in dense or sparse storage are realized on the leading columns."""
-    _assert_realizes(create("circuit_mapper", name).run(_representation(matrix)), matrix, seed=matrix.shape[1])
+    circuit, right_factor = create("circuit_mapper", name).run(_representation(matrix))
+    assert right_factor is None
+    _assert_realizes(circuit, matrix, seed=matrix.shape[1])
 
 
 @pytest.mark.parametrize(
@@ -119,7 +121,8 @@ def test_realizes_matrix(name, matrix):
 )
 def test_exports_qir(name, matrix):
     """Circuits export to QIR on the default Adaptive_RIF target, so no qubit allocation depends on a measurement."""
-    assert str(create("circuit_mapper", name).run(_representation(matrix)).get_qir())
+    circuit, _ = create("circuit_mapper", name).run(_representation(matrix))
+    assert str(circuit.get_qir())
 
 
 @pytest.mark.parametrize(
@@ -129,7 +132,7 @@ def test_explicit_input_register(name, num_input_qubits):
     """Any valid input width realizes the matrix, and the block-sparse mapper may add more than two qubits."""
     matrix = _block_sparse([4, 4, 3, 2, 1, 1, 1], seed=6)[:, :2]
     with pytest.warns(UserWarning, match="4-qubit synthesis to QIR"):
-        circuit = create("circuit_mapper", name, num_input_qubits=num_input_qubits).run(_representation(matrix))
+        circuit, _ = create("circuit_mapper", name, num_input_qubits=num_input_qubits).run(_representation(matrix))
     assert circuit._qsharp_factory.parameter["synthesis"]["numAddedQubits"] == 4 - num_input_qubits
     _assert_realizes(circuit, matrix, seed=num_input_qubits)
 
@@ -139,7 +142,7 @@ def test_shared_phase_gradient(name):
     """Without its own gradient the operation acts on [target | gradient] and restores the gradient."""
     matrix = _block_sparse([2, 4, 1, 1], seed=11)[:, :2]
     mapper = create("circuit_mapper", name, allocate_phase_gradient=False, rotation_bit_precision=8)
-    circuit = mapper.run(_representation(matrix))
+    circuit, _ = mapper.run(_representation(matrix))
     assert circuit.metadata.num_phase_gradient_ancillas == 8
     _assert_realizes(circuit, matrix, seed=11)
 
@@ -157,11 +160,10 @@ def test_shared_phase_gradient(name):
 def test_omit_right_factor(matrix):
     """The dense circuit realizes ``M``, and without ``V`` it maps ``V a`` to ``M a``."""
     representation = _representation(matrix)
-    full = create("circuit_mapper", _DENSE).run(representation)
-    assert full.metadata.omitted_right_factor is None
+    full, factor = create("circuit_mapper", _DENSE).run(representation)
+    assert factor is None
     _assert_realizes(full, matrix, seed=0)
-    circuit = create("circuit_mapper", _DENSE, omit_right_factor=True).run(representation)
-    right_factor = circuit.metadata.omitted_right_factor
+    circuit, right_factor = create("circuit_mapper", _DENSE, omit_right_factor=True).run(representation)
     assert right_factor is not None
     np.testing.assert_allclose(right_factor.T @ right_factor, np.eye(matrix.shape[1]), atol=1e-12)
     _assert_realizes(circuit, matrix, seed=1, preimage=right_factor)
@@ -170,9 +172,21 @@ def test_omit_right_factor(matrix):
 def test_no_ancilla_has_no_right_factor():
     """When no ancilla is added there is no input-side factor to omit."""
     matrix = ortho_group.rvs(4, random_state=5)[:, :3]
-    circuit = create("circuit_mapper", _DENSE, omit_right_factor=True).run(_representation(matrix))
-    assert circuit.metadata.omitted_right_factor is None
+    circuit, right_factor = create("circuit_mapper", _DENSE, omit_right_factor=True).run(_representation(matrix))
+    assert right_factor is None
     _assert_realizes(circuit, matrix, seed=3)
+
+
+def test_cached_synthesis_preserves_right_factor(tmp_path):
+    """Caching the pair preserves the matching factor separately from the compiled circuit."""
+    mapper = create("circuit_mapper", _DENSE, omit_right_factor=True)
+    unitary = _representation(ortho_group.rvs(4, random_state=15)[:, :2])
+    circuit, factor = mapper.run(unitary, cache=tmp_path)
+    restored, restored_factor = mapper.run(unitary, cache=tmp_path)
+    assert isinstance(restored, Circuit)
+    assert restored.has_external_qir
+    assert restored.content_hash() == circuit.content_hash()
+    np.testing.assert_array_equal(restored_factor, factor)
 
 
 @pytest.mark.parametrize(
@@ -186,10 +200,9 @@ def test_adjoint_inverts(qsharp_test_context, qsharp_test_utils, name, settings)
     coefficients /= np.linalg.norm(coefficients)
     reverse = _bit_reversal(3)
     with use_qsharp_context(qsharp_test_context):
-        circuit = create("circuit_mapper", name, **settings).run(representation)
+        circuit, factor = create("circuit_mapper", name, **settings).run(representation)
         op = qsharp_test_utils.IsometrySynthesisTests.TestMakeAdjointOp(circuit._qsharp_op)
         output = apply_operation(op, (matrix @ coefficients)[reverse])
-    factor = circuit.metadata.omitted_right_factor
     expected = np.zeros(8)
     expected[: len(coefficients)] = coefficients if factor is None else factor @ coefficients
     assert abs(np.vdot(expected, output[reverse])) ** 2 > 1 - _INFIDELITY_TOLERANCE
@@ -206,7 +219,8 @@ def test_signed_permutation_needs_no_rotations():
 
 def test_identity_skips_permutations():
     """The identity skips its identity permutation lookups, leaving at most one Toffoli."""
-    counts = create("circuit_mapper", _BLOCK_SPARSE).run(_representation(np.eye(8))).estimate().logical_counts
+    circuit, _ = create("circuit_mapper", _BLOCK_SPARSE).run(_representation(np.eye(8)))
+    counts = circuit.estimate().logical_counts
     assert counts["cczCount"] + counts["ccixCount"] <= 1
 
 

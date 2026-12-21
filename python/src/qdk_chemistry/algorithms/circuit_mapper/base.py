@@ -7,6 +7,8 @@
 
 from abc import abstractmethod
 
+import numpy as np
+
 from qdk_chemistry.algorithms.base import Algorithm, AlgorithmFactory
 from qdk_chemistry.data import Circuit
 from qdk_chemistry.data.unitary_representation.base import UnitaryRepresentation
@@ -22,14 +24,14 @@ class CircuitMapper(Algorithm):
         super().__init__()
 
     @abstractmethod
-    def _run_impl(self, evolution: UnitaryRepresentation) -> Circuit:
+    def _run_impl(self, evolution: UnitaryRepresentation) -> Circuit | tuple[Circuit, np.ndarray | None]:
         """Construct a Circuit representing the given UnitaryRepresentation.
 
         Args:
             evolution: The unitary representation.
 
         Returns:
-            Circuit: A Circuit representing the given UnitaryRepresentation.
+            The circuit, or for explicit matrix synthesis, the circuit and its optional input-side factor.
 
         """
 

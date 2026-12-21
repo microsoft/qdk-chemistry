@@ -11,7 +11,6 @@ import tempfile
 from pathlib import Path
 
 import h5py
-import numpy as np
 import pytest
 from qdk import TargetProfile
 from qdk.openqasm import circuit as openqasm_circuit
@@ -112,26 +111,6 @@ class TestCircuitConstruction:
         """The declaration is plain data, so it serializes with the rest of the circuit."""
         circuit = Circuit(qasm="OPENQASM 3.0;", num_qubits=5, metadata=CircuitMetadata(num_phase_gradient_ancillas=2))
         assert Circuit.from_json(circuit.to_json()).metadata.num_phase_gradient_ancillas == 2
-
-    @pytest.mark.parametrize("gradient", [0, 2])
-    def test_omitted_right_factor_round_trip(self, tmp_path, gradient):
-        """The omitted factor stays paired with its circuit through serialization and hashing."""
-        factor = np.array([[0.6, -0.8], [0.8, 0.6]])
-        metadata = CircuitMetadata(num_phase_gradient_ancillas=gradient, omitted_right_factor=factor)
-        circuit = Circuit(qasm="OPENQASM 3.0;", num_qubits=2 + gradient, metadata=metadata)
-        original_hash = circuit.content_hash()
-        other = Circuit(qasm=circuit.qasm, num_qubits=circuit.num_qubits, metadata=CircuitMetadata(gradient, factor.T))
-        assert other.content_hash() != original_hash
-        factor[:] = 0
-        with h5py.File(tmp_path / "factor.h5", "w") as file:
-            circuit.to_hdf5(file)
-            restored = Circuit.from_hdf5(file)
-        for result in (circuit, restored, Circuit.from_json(json.loads(json.dumps(circuit.to_json())))):
-            assert result.metadata == metadata
-            assert result.content_hash() == original_hash
-            np.testing.assert_array_equal(result.metadata.omitted_right_factor, [[0.6, -0.8], [0.8, 0.6]])
-            with pytest.raises(ValueError, match="WRITEABLE"):
-                result.metadata.omitted_right_factor.setflags(write=True)
 
     @pytest.mark.parametrize(
         ("num_qubits", "num_gradient", "match"),

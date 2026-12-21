@@ -82,13 +82,15 @@ class DenseUnitarySynthesisMapperSettings(UnitarySynthesisMapperSettings):
             "omit_right_factor",
             "bool",
             False,
-            "Leave out the input-side factor V so the circuit realizes M @ V.T on its first columns. "
-            "The returned circuit carries V in metadata.omitted_right_factor.",
+            "Return the input-side factor V separately so the circuit realizes M @ V.T on its first columns.",
         )
 
 
 class DenseUnitarySynthesisMapper(CircuitMapper):
-    """Isometry synthesis by cosine-sine decompositions :cite:`Berry2025,Rupprecht2026` that adds at most two qubits."""
+    """Isometry synthesis by cosine-sine decompositions :cite:`Berry2025,Rupprecht2026` that adds at most two qubits.
+
+    ``run()`` returns ``(circuit, V)`` with the unpadded input-side factor, or ``(circuit, None)`` if none was omitted.
+    """
 
     def __init__(self):
         """Initialize the dense synthesis settings."""
@@ -103,7 +105,7 @@ class DenseUnitarySynthesisMapper(CircuitMapper):
         """Return ``unitary_synthesis_dense``."""
         return "unitary_synthesis_dense"
 
-    def _run_impl(self, unitary: UnitaryRepresentation) -> Circuit:
+    def _run_impl(self, unitary: UnitaryRepresentation) -> tuple[Circuit, np.ndarray | None]:
         """Build the circuit and any omitted factor from the same decomposition."""
         container, num_input_qubits = _synthesis_inputs(self, unitary, max_added_qubits=2)
         omit = self._settings.get("omit_right_factor")
@@ -118,18 +120,15 @@ class DenseUnitarySynthesisMapper(CircuitMapper):
             "blockGivens": givens[0],
             "rightFactorGivens": givens[1 + num_mixing :],
         }
-        return _synthesis_circuit(
-            "DenseIsometry",
-            self._settings,
-            container.num_qubits,
-            num_input_qubits,
-            fields,
-            omitted_right_factor=right_factor if omit and len(rotation_angles) else None,
-        )
+        circuit = _synthesis_circuit("DenseIsometry", self._settings, container.num_qubits, num_input_qubits, fields)
+        return circuit, right_factor if omit and len(rotation_angles) else None
 
 
 class BlockSparseUnitarySynthesisMapper(CircuitMapper):
-    """Isometry synthesis as QROAM permutations around a block-diagonal orthogonal matrix :cite:`Rupprecht2026`."""
+    """Isometry synthesis as QROAM permutations around a block-diagonal orthogonal matrix :cite:`Rupprecht2026`.
+
+    ``run()`` returns ``(circuit, None)`` because this decomposition has no input-side factor to omit.
+    """
 
     def __init__(self):
         """Initialize the block-sparse synthesis settings."""
@@ -144,7 +143,7 @@ class BlockSparseUnitarySynthesisMapper(CircuitMapper):
         """Return ``unitary_synthesis_block_sparse``."""
         return "unitary_synthesis_block_sparse"
 
-    def _run_impl(self, unitary: UnitaryRepresentation) -> Circuit:
+    def _run_impl(self, unitary: UnitaryRepresentation) -> tuple[Circuit, None]:
         """Permute the full register into and out of the block basis."""
         container, num_input_qubits = _synthesis_inputs(self, unitary)
         row_permutation, column_permutation, angles, signs = block_sparse_isometry_synthesis(container.matrix)
@@ -153,7 +152,10 @@ class BlockSparseUnitarySynthesisMapper(CircuitMapper):
             "rowPermutation": row_permutation,
             "blockGivens": _givens_to_qsharp(angles, signs),
         }
-        return _synthesis_circuit("BlockSparseIsometry", self._settings, container.num_qubits, num_input_qubits, fields)
+        circuit = _synthesis_circuit(
+            "BlockSparseIsometry", self._settings, container.num_qubits, num_input_qubits, fields
+        )
+        return circuit, None
 
 
 def _synthesis_inputs(
@@ -187,8 +189,6 @@ def _synthesis_circuit(
     num_qubits: int,
     num_input_qubits: int,
     fields: dict[str, Any],
-    *,
-    omitted_right_factor: np.ndarray | None = None,
 ) -> Circuit:
     """Build the live Q# operation and its standalone QIR factory."""
     synthesis = {
@@ -220,9 +220,7 @@ def _synthesis_circuit(
         qsharp_op=qsharp_op,
         qsharp_factory=QsharpFactoryData(program=program, parameter={"synthesis": synthesis}),
         num_qubits=num_qubits + num_gradient_ancillas,
-        metadata=CircuitMetadata(
-            num_phase_gradient_ancillas=num_gradient_ancillas, omitted_right_factor=omitted_right_factor
-        ),
+        metadata=CircuitMetadata(num_phase_gradient_ancillas=num_gradient_ancillas),
     )
 
 

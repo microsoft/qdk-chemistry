@@ -334,13 +334,12 @@ Unitary synthesis for explicit matrices
 
 The ``unitary_synthesis_dense`` and ``unitary_synthesis_block_sparse`` implementations of ``circuit_mapper`` synthesize an uncontrolled circuit from a real orthogonal matrix or isometry :math:`M`.
 Wrap the matrix in a :class:`~qdk_chemistry.data.UnitaryMatrixContainer` and pass that container to :class:`~qdk_chemistry.data.UnitaryRepresentation`.
-Use ``mapper.run(unitary)`` to return a :class:`~qdk_chemistry.data.Circuit`.
+Both return a pair: ``circuit, right_factor = mapper.run(unitary)``.
 
 .. rubric:: Omitting the right factor
 
-With ``omit_right_factor=True``, the dense mapper implements :math:`M V^{\mathsf{T}}` before angle rounding.
-Read the matching, unpadded :math:`V` from ``circuit.metadata.omitted_right_factor`` on the circuit returned by ``run()``.
-The value is ``None`` when no factor was omitted, including when there are no ancillary qubits.
+With ``omit_right_factor=True`` and at least one added qubit, the dense mapper returns a :class:`~qdk_chemistry.data.Circuit` implementing :math:`M V^{\mathsf{T}}` before angle rounding and the matching, unpadded NumPy matrix :math:`V`.
+Otherwise ``right_factor`` is ``None``, as it always is for block-sparse synthesis.
 
 .. rubric:: Precision and workspace
 
