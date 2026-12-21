@@ -175,7 +175,7 @@ class TestBlockEncodingAgnosticSchedule:
         applications = pytest.importorskip("qdk.qre.application")
         ids = pytest.importorskip("qdk.qre.instruction_ids")
         queries = 6
-        builder = QdkUnaryQpeCircuitBuilder(num_queries=queries, compute_capacity=-1, estimate_caching=cached)
+        builder = QdkUnaryQpeCircuitBuilder(num_queries=queries, compute_capacity=-1, cache_block_encoding=cached)
         trace = native_trace(_run_builder(builder)[0])
         assert not trace_repetitions(trace)
         reference = applications.QSharpApplication(

@@ -1064,7 +1064,7 @@ class TestSOSSAResourceEstimation:
     """Logical-resource estimation of the SOSSA unary-iteration QPE circuit."""
 
     @staticmethod
-    def _resource_circuit(molecule, num_queries, estimate_caching=True, compute_capacity=-1, **select_settings):
+    def _resource_circuit(molecule, num_queries, cache_block_encoding=True, compute_capacity=-1, **select_settings):
         """Build unary QPE for the shipped H2 data or the random Fe2S2-20 fixture."""
         if molecule == "H2":
             hamiltonian = Hamiltonian.from_json_file(H2_DFTHC_EXAMPLE)
@@ -1088,7 +1088,7 @@ class TestSOSSAResourceEstimation:
             "qpe_circuit_builder",
             "qdk_unary",
             num_queries=num_queries,
-            estimate_caching=estimate_caching,
+            cache_block_encoding=cache_block_encoding,
             compute_capacity=compute_capacity,
             circuit_mapper=_sossa_circuit_mapper_ref(
                 outer_prepare_algorithm="alias_sampling",
@@ -1111,8 +1111,8 @@ class TestSOSSAResourceEstimation:
 
     @pytest.mark.parametrize("molecule", ["H2", "Fe2S2"])
     @pytest.mark.parametrize("compute_capacity", [-1, 40, 100])
-    def test_cached_and_uncached_logical_and_trace_counts_match(self, molecule, compute_capacity):
-        """Compare cached and uncached estimates across molecule sizes and memory capacities."""
+    def test_block_encoding_cache_preserves_logical_and_trace_counts(self, molecule, compute_capacity):
+        """Compare estimates with and without block caching across molecules and compute capacities."""
         ids = pytest.importorskip("qdk.qre.instruction_ids")
         logical_counts = []
         trace_counts = []
@@ -1120,7 +1120,7 @@ class TestSOSSAResourceEstimation:
             circuit = self._resource_circuit(
                 molecule,
                 num_queries=2,
-                estimate_caching=cached,
+                cache_block_encoding=cached,
                 compute_capacity=compute_capacity,
             )
             logical = circuit.estimate().logical_counts
