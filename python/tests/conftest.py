@@ -124,10 +124,7 @@ def _with_test_sources(context):
 
 @pytest.fixture(scope="session")
 def qsharp_test_context():
-    """Create a shared Q# context containing the test-only sources.
-
-    Building an ``ArithmeticOpTester`` here invalidates earlier testers, so use each one before building the next.
-    """
+    """Create a shared Q# context containing the test-only sources."""
     # Unrestricted: ArithmeticOpTester needs Std.ArithmeticTestUtils, which Adaptive_RIF does not resolve.
     return _with_test_sources(create_qsharp_context(target_profile=TargetProfile.Unrestricted))
 
