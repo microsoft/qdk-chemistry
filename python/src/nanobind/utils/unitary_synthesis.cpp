@@ -27,6 +27,8 @@ For 0, 1 or 2 ancillas starting in ``|0>``, the circuit is respectively ``B``,
 ``V`` acts on the input register, as do ``W_0`` and ``W_1`` controlled by ``q0``
 and ``q1``, respectively (arXiv:2605.28489, Fig. 5).
 ``Ry(t)`` uses the half-angle ``t/2``; Givens rotations use the full angle ``t``.
+Each factor is ``D L[m-1] ... L[0]``, where ``D`` is the diagonal of the sign
+vector and angle ``(j, k)`` rotates the pair ``(k, k + 1)`` in layer ``L[j]``.
 
 Args:
     isometry: Matrix with ``N``, ``2N`` or ``4N`` rows and 1 to ``N`` orthonormal columns.
