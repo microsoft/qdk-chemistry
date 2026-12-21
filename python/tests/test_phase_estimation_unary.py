@@ -139,15 +139,12 @@ class TestBlockEncodingAgnosticSchedule:
         self, qsharp_test_context, qsharp_uncached_test_context, num_queries
     ):
         """Caching the block encoding and the reflection must preserve the literal schedule's gate counts."""
-        cached, direct = (
-            context.logical_counts(
-                context.code.QDKChemistry.TestUtils.UnaryPhaseEstimationTests.TestSignedPowerScheduleResources,
-                num_queries,
-            )
-            for context in (qsharp_test_context, qsharp_uncached_test_context)
-        )
-
-        assert cached == direct
+        counts = []
+        for context in (qsharp_test_context, qsharp_uncached_test_context):
+            with use_qsharp_context(context):
+                circuit = _run_builder(QdkUnaryQpeCircuitBuilder(num_queries=num_queries))[0]
+            counts.append(circuit.estimate().logical_counts)
+        assert counts[0] == counts[1]
 
     def test_distinct_unary_caches_preserve_logical_counts(self, qsharp_test_context, qsharp_uncached_test_context):
         """Different walk oracles in one estimate must not reuse each other's cached costs."""
@@ -672,6 +669,12 @@ class TestUnaryQpeEndToEnd:
         result = qpe.run(qubit_hamiltonian=hamiltonian, state_preparation=state_preparation)
 
         assert result.raw_energy == pytest.approx(float(energies[0]), abs=1e-9)
+
+
+def test_unary_qir_records_each_phase_bit():
+    """The cached walk must still compile to QIR with one output per phase qubit."""
+    circuit = _run_builder(QdkUnaryQpeCircuitBuilder(num_queries=3))[0]
+    assert str(circuit.get_qir()).count("call void @__quantum__rt__result_record_output") == 2
 
 
 def test_the_builder_reflects_the_ancilla_tail_the_mapper_declared():

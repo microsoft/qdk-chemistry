@@ -10,6 +10,7 @@ namespace QDKChemistry.Utils.UnaryPhaseEstimation {
     import Std.ResourceEstimation.EnableMemoryComputeArchitecture;
     import Std.ResourceEstimation.LeastRecentlyUsed;
     import QDKChemistry.Utils.Loop.ApplyEstimateCached;
+    import QDKChemistry.Utils.PrepSelPrep.MakeAncillaReflectionOp;
     import QDKChemistry.Utils.UnaryIteration.AddressQubits;
     import QDKChemistry.Utils.UnaryIteration.UnaryIterationWithControl;
 
@@ -19,14 +20,56 @@ namespace QDKChemistry.Utils.UnaryPhaseEstimation {
         return AddressQubits(numQueries + 1);
     }
 
+    /// The Python builder estimates one walk per circuit. Bind its fixed keys here, since passing
+    /// the wrapped block back through Python breaks QIR generation for nested closures.
+    internal operation RunUnaryQPE(
+        statePrep : Qubit[] => Unit,
+        applyBlockEncoding : Qubit[] => Unit is Adj,
+        phaseQubitPrep : Qubit[] => Unit,
+        prepareSharedOp : Qubit[] => Unit is Adj + Ctl,
+        numQueries : Int,
+        numSystemQubits : Int,
+        numAncillas : Int,
+        numSharedAncillas : Int,
+        statePrepUsesShared : Bool,
+        blockEncodingUsesShared : Bool,
+        computeCapacity : Int
+    ) : Result[] {
+        let reflection = MakeAncillaReflectionOp(numSystemQubits, numAncillas);
+        return MakeUnaryQPECircuit(
+            statePrep,
+            ApplyEstimateCached("UnaryPhaseEstimation.BlockEncoding", applyBlockEncoding, _),
+            CachedReflection(reflection, _),
+            phaseQubitPrep,
+            prepareSharedOp,
+            numQueries,
+            numSystemQubits,
+            numAncillas,
+            numSharedAncillas,
+            statePrepUsesShared,
+            blockEncodingUsesShared,
+            computeCapacity
+        );
+    }
+
+    internal operation CachedReflection(
+        reflection : Qubit[] => Unit is Adj + Ctl, targets : Qubit[]
+    ) : Unit is Adj + Ctl {
+        body (...) {
+            reflection(targets);
+        }
+        adjoint auto;
+        controlled (controls, ...) {
+            ApplyEstimateCached("UnaryPhaseEstimation.Reflection", Controlled reflection, (controls, targets));
+        }
+        controlled adjoint auto;
+    }
+
     /// Applies `numQueries` self-inverse blocks, omitting the one reflection `phaseReg` selects.
     ///
     /// `phaseReg` must be supported on `0..numQueries`; addresses past that alias valid slots
-    /// (see `UnaryIterationWithControl`) and realize a wrong walk power. `cacheNamespace` must be
-    /// unique for each distinct walk in one estimate because its block encoding and reflection
-    /// costs are cached by name.
+    /// (see `UnaryIterationWithControl`) and realize a wrong walk power.
     internal operation ApplySignedPowerSchedule(
-        cacheNamespace : String,
         applyBlockEncoding : (Qubit[] => Unit is Adj),
         applyReflection : (Qubit[] => Unit is Adj + Ctl),
         numQueries : Int,
@@ -38,14 +81,10 @@ namespace QDKChemistry.Utils.UnaryPhaseEstimation {
             within {
                 X(selected);
             } apply {
-                ApplyEstimateCached(
-                    cacheNamespace + ".Reflection",
-                    Controlled applyReflection,
-                    ([selected], allQubits)
-                );
+                Controlled applyReflection([selected], allQubits);
             }
             if slot < numQueries {
-                ApplyEstimateCached(cacheNamespace + ".BlockEncoding", applyBlockEncoding, allQubits);
+                applyBlockEncoding(allQubits);
             }
         });
     }
@@ -77,39 +116,6 @@ namespace QDKChemistry.Utils.UnaryPhaseEstimation {
         statePrepUsesShared : Bool,
         blockEncodingUsesShared : Bool,
         computeCapacity : Int,
-    ) : Result[] {
-        return MakeUnaryQPECircuitWithCacheNamespace(
-            statePrep,
-            applyBlockEncoding,
-            applyReflection,
-            phaseQubitPrep,
-            prepareSharedOp,
-            numQueries,
-            numSystemQubits,
-            numAncillas,
-            numSharedAncillas,
-            statePrepUsesShared,
-            blockEncodingUsesShared,
-            computeCapacity,
-            "UnaryPhaseEstimation.Default"
-        );
-    }
-
-    /// Build a unary-iteration QPE circuit with cache keys scoped to this walk.
-    internal operation MakeUnaryQPECircuitWithCacheNamespace(
-        statePrep : Qubit[] => Unit,
-        applyBlockEncoding : (Qubit[] => Unit is Adj),
-        applyReflection : (Qubit[] => Unit is Adj + Ctl),
-        phaseQubitPrep : Qubit[] => Unit,
-        prepareSharedOp : Qubit[] => Unit is Adj + Ctl,
-        numQueries : Int,
-        numSystemQubits : Int,
-        numAncillas : Int,
-        numSharedAncillas : Int,
-        statePrepUsesShared : Bool,
-        blockEncodingUsesShared : Bool,
-        computeCapacity : Int,
-        cacheNamespace : String,
     ) : Result[] {
         Fact(numSystemQubits > 0, "numSystemQubits must be positive");
         Fact(numAncillas >= 0, "numAncillas must be non-negative");
@@ -143,14 +149,7 @@ namespace QDKChemistry.Utils.UnaryPhaseEstimation {
                 blockEncodingUsesShared
                 ? (register) => applyBlockEncoding(register + sharedQubits)
                 | applyBlockEncoding;
-            ApplySignedPowerSchedule(
-                cacheNamespace,
-                blockEncoding,
-                applyReflection,
-                numQueries,
-                Reversed(phaseQubits),
-                allTargets
-            );
+            ApplySignedPowerSchedule(blockEncoding, applyReflection, numQueries, Reversed(phaseQubits), allTargets);
         }
 
         Adjoint ApplyQFT(phaseQubits);

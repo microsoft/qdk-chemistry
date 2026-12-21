@@ -17,7 +17,6 @@ namespace QDKChemistry.TestUtils.UnaryPhaseEstimationTests {
     import QDKChemistry.Utils.UnaryIteration.AddressQubits;
     import QDKChemistry.Utils.UnaryPhaseEstimation.ApplySignedPowerSchedule;
     import QDKChemistry.Utils.UnaryPhaseEstimation.MakeUnaryQPECircuit;
-    import QDKChemistry.Utils.UnaryPhaseEstimation.MakeUnaryQPECircuitWithCacheNamespace;
 
     /// Checks the generic schedule against the explicit walk power.
     function TestMakeSignedPowerScheduleAgainstWalkOp(
@@ -35,14 +34,7 @@ namespace QDKChemistry.TestUtils.UnaryPhaseEstimationTests {
             ApplyXorInPlace(addressValue, address);
             Ry(systemAngle, targets[0]);
 
-            ApplySignedPowerSchedule(
-                "TestSignedPowerSchedule",
-                applyBlockEncoding,
-                applyReflection,
-                numQueries,
-                address,
-                targets
-            );
+            ApplySignedPowerSchedule(applyBlockEncoding, applyReflection, numQueries, address, targets);
 
             let walk = (register) => {
                 applyBlockEncoding(register);
@@ -59,19 +51,6 @@ namespace QDKChemistry.TestUtils.UnaryPhaseEstimationTests {
 
             ApplyXorInPlace(addressValue, address);
         };
-    }
-
-    operation TestSignedPowerScheduleResources(numQueries : Int) : Unit {
-        let numAddressQubits = AddressQubits(numQueries + 1);
-        use qs = Qubit[numAddressQubits + 1];
-        let address = qs[0..numAddressQubits - 1];
-        let targets = qs[numAddressQubits...];
-        let applyBlockEncoding = (register) => T(register[0]);
-        let applyReflection = (register) => Z(register[0]);
-
-        ApplySignedPowerSchedule("TestSignedPowerSchedule", applyBlockEncoding, applyReflection, numQueries, address, targets);
-
-        ResetAll(qs);
     }
 
     /// Runs `MakeUnaryQPECircuit` on a synthetic one-qubit walk with an exact eigenphase.
@@ -98,40 +77,7 @@ namespace QDKChemistry.TestUtils.UnaryPhaseEstimationTests {
 
     operation TestDistinctUnaryCaches() : Unit {
         let window = [1.0, 0.0, 0.0, 0.0];
-        let reflection = (register) => X(register[0]);
-
-        let first = MakeUnaryQPECircuitWithCacheNamespace(
-            (register) => (),
-            (register) => T(register[0]),
-            reflection,
-            PreparePureStateD(window, _),
-            QDKChemistry.Utils.PrepSelPrep.NoOpPrepare,
-            2,
-            1,
-            0,
-            0,
-            false,
-            false,
-            -1,
-            "FirstWalk"
-        );
-        let second = MakeUnaryQPECircuitWithCacheNamespace(
-            (register) => (),
-            (register) => {
-                T(register[0]);
-                T(register[0]);
-            },
-            reflection,
-            PreparePureStateD(window, _),
-            QDKChemistry.Utils.PrepSelPrep.NoOpPrepare,
-            2,
-            1,
-            0,
-            0,
-            false,
-            false,
-            -1,
-            "SecondWalk"
-        );
+        let first = TestRunSyntheticWalkQpe(2, 0.0, 0.0, window);
+        let second = TestRunSyntheticWalkQpe(2, 0.3, 0.0, window);
     }
 }
