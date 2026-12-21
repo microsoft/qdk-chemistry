@@ -202,25 +202,20 @@ namespace QDKChemistry.Utils.UnitarySynthesis {
                 let numBits = Length(angleReg);
                 let guarded = UseAddressGuard(Length(data), Length(address), numBits, maxSwapBits, Length(controls), false);
                 let table = guarded ? data | Padded(-(1 <<< Length(address)), [false, size = numBits], data);
-                if not guarded and IsEmpty(controls) {
-                    let swapBits = ComputeOptimalLambda2D(1, Length(table), numBits, true, maxSwapBits);
-                    within {
+                let needsFlag = guarded or Length(controls) > 1;
+                use flag = Qubit[needsFlag ? 1 | 0];
+                within {
+                    if needsFlag {
+                        ComputeLoadFlag(controls, guarded, Length(table), address, flag[0]);
+                    }
+                    if not guarded and IsEmpty(controls) {
+                        let swapBits = ComputeOptimalLambda2D(1, Length(table), numBits, true, maxSwapBits);
                         SelectSwap2D([table], swapBits, true, [], address, [], angleReg);
-                    } apply {
-                        RyViaPhaseGradient(targetQubit, angleReg, phaseGradient);
-                    }
-                } else {
-                    // Only the lookup is controlled, by a flag unless the condition is a single control.
-                    let needsFlag = guarded or Length(controls) > 1;
-                    use flag = Qubit[needsFlag ? 1 | 0];
-                    within {
-                        if needsFlag {
-                            ComputeLoadFlag(controls, guarded, Length(table), address, flag[0]);
-                        }
+                    } else {
                         LoadAngleWord(table, maxSwapBits, address, needsFlag ? flag[0] | controls[0], angleReg);
-                    } apply {
-                        RyViaPhaseGradient(targetQubit, angleReg, phaseGradient);
                     }
+                } apply {
+                    RyViaPhaseGradient(targetQubit, angleReg, phaseGradient);
                 }
             }
         }
@@ -232,64 +227,6 @@ namespace QDKChemistry.Utils.UnitarySynthesis {
         controlled adjoint (ctls, ...) {
             Adjoint ApplyControlledMultiplexedRy(data, maxSwapBits, address, ctls + controls, targetQubit, phaseGradient, angleReg);
         }
-    }
-
-    /// Applies D = diag((-1)^{phases[x]}) on a little-endian register by multi-controlled Z gates
-    /// from the Möbius transform of `phases`, or by the measurement-based sign fixup of Berry et
-    /// al. (Quantum 3, 208 (2019)) when that needs fewer Toffolis.
-    operation ApplyPhasePolynomial(phases : Bool[], register : Qubit[]) : Unit is Adj + Ctl {
-        body (...) {
-            Controlled ApplyPhasePolynomial([], (phases, register));
-        }
-        adjoint self;
-        controlled (controls, ...) {
-            let n = Length(register);
-            let numControls = Length(controls);
-            Fact(IsEmpty(phases) or Length(phases) == 1 <<< n, "Phase data needs one entry per basis state of the register.");
-            // In-place Möbius butterfly; bit i of index s marks qubit i of the monomial S.
-            mutable coeffs = phases;
-            for i in 0..n - 1 {
-                for s in IndexRange(coeffs) {
-                    if (s >>> i) &&& 1 == 1 {
-                        set coeffs w/= s <- coeffs[s] != coeffs[s - (1 <<< i)];
-                    }
-                }
-            }
-            let monomials = Mapped(s -> Subarray(Where(b -> b, IntAsBoolArray(s, n)), register), Where(c -> c, coeffs));
-            // Toffolis of an X or Z on a target with m controls, as Q# decomposes it.
-            let gateCost = m -> MaxI(0, 2 * m - 3);
-            mutable polynomialCost = 0;
-            for qubits in monomials {
-                set polynomialCost += gateCost(Length(qubits) + numControls - 1);
-            }
-            // The lookup reads AND(controls) from one control or from a computed flag.
-            let lookupCost = MeasurementUnlookupCost(n + MinI(numControls, 1)) + (numControls > 1 ? 2 * gateCost(numControls) | 0);
-            if lookupCost < polynomialCost {
-                if numControls == 0 {
-                    ApplySignTable(phases, register);
-                } elif numControls == 1 {
-                    ApplyBranchPhaseFixup([true], Mapped(phase -> [phase], phases), true, controls + register);
-                } else {
-                    use flag = Qubit();
-                    within {
-                        Controlled X(controls, flag);
-                    } apply {
-                        ApplyBranchPhaseFixup([true], Mapped(phase -> [phase], phases), true, [flag] + register);
-                    }
-                }
-            } else {
-                for qubits in monomials {
-                    let gateQubits = qubits + controls;
-                    if IsEmpty(gateQubits) {
-                        Fact(n > 0, "A constant sign needs a nonempty register to carry it.");
-                        R(PauliI, 2.0 * PI(), register[0]);
-                    } else {
-                        Controlled Z(Most(gateQubits), Tail(gateQubits));
-                    }
-                }
-            }
-        }
-        controlled adjoint self;
     }
 
     /// Returns the parity of `measured` against `word`, the sign an X-basis erasure leaves on it.
@@ -504,21 +441,49 @@ namespace QDKChemistry.Utils.UnitarySynthesis {
         phaseGradient : Qubit[],
         angleReg : Qubit[]
     ) : Unit {
+        let n = Length(target);
+        let numControls = Length(controls);
+        let register = Reversed(target);
         if All(layer -> IsEmpty(layer), givens.layers) {
-            Controlled ApplyPhasePolynomial(controls, (givens.phases, Reversed(target)));
-        } else {
-            let numSigns = (IsEmpty(controls) ? 1 | 2) <<< Length(target);
-            let signs = ApplyGivensLayersDeferred(givens, reverse, controls, target, phaseGradient, angleReg, [false, size = numSigns]);
-            if Length(controls) > 1 {
-                use flag = Qubit();
-                within {
-                    Controlled X(controls, flag);
-                } apply {
-                    ApplySignTable(signs, Reversed(target) + [flag]);
+            // For signs alone, compare the Möbius polynomial with the measurement-based
+            // lookup of Berry et al. (Quantum 3, 208 (2019)).
+            mutable coeffs = givens.phases;
+            Fact(IsEmpty(coeffs) or Length(coeffs) == 1 <<< n, "Phase data needs one entry per basis state of the register.");
+            for i in 0..n - 1 {
+                for s in IndexRange(coeffs) {
+                    if (s >>> i) &&& 1 == 1 {
+                        set coeffs w/= s <- coeffs[s] != coeffs[s - (1 <<< i)];
+                    }
                 }
-            } else {
-                ApplySignTable(signs, Reversed(target) + controls);
             }
+            let monomials = Mapped(s -> Subarray(Where(b -> b, IntAsBoolArray(s, n)), register), Where(c -> c, coeffs));
+            let gateCost = m -> MaxI(0, 2 * m - 3);
+            let polynomialCost = Fold((cost, qs) -> cost + gateCost(Length(qs) + numControls - 1), 0, monomials);
+            let lookupCost = MeasurementUnlookupCost(n + MinI(numControls, 1)) + (numControls > 1 ? 2 * gateCost(numControls) | 0);
+            if polynomialCost <= lookupCost {
+                for qubits in monomials {
+                    let gateQubits = qubits + controls;
+                    if IsEmpty(gateQubits) {
+                        Fact(n > 0, "A constant sign needs a nonempty register to carry it.");
+                        R(PauliI, 2.0 * PI(), register[0]);
+                    } else {
+                        Controlled Z(Most(gateQubits), Tail(gateQubits));
+                    }
+                }
+                return ();
+            }
+        }
+        let numSigns = (IsEmpty(controls) ? 1 | 2) <<< n;
+        let signs = ApplyGivensLayersDeferred(givens, reverse, controls, target, phaseGradient, angleReg, [false, size = numSigns]);
+        if numControls > 1 {
+            use flag = Qubit();
+            within {
+                Controlled X(controls, flag);
+            } apply {
+                ApplySignTable(signs, register + [flag]);
+            }
+        } else {
+            ApplySignTable(signs, register + controls);
         }
     }
 }

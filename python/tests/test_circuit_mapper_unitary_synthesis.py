@@ -382,24 +382,34 @@ class TestGivensNetwork:
         initial = _ry_product_state(prep_angles)
         np.testing.assert_allclose(state, -initial if all(controls) else initial, atol=1e-10)
 
-    @pytest.mark.parametrize(("num_register", "num_controls"), [(0, 1), (2, 3), (5, 0), (5, 1), (4, 3)])
-    def test_controlled_phase_polynomial(self, qsharp_test_context, qsharp_test_utils, num_register, num_controls):
-        """Controlled ``ApplyPhasePolynomial`` flips the requested signs only when all controls are set."""
-        tests = qsharp_test_utils.UnitarySynthesisTests
+    @pytest.mark.parametrize(
+        ("num_register", "num_controls", "rotate"),
+        [(0, 1, False), (2, 3, False), (5, 0, False), (5, 1, False), (4, 3, False), (4, 3, True)],
+    )
+    def test_controlled_signs(self, qsharp_test_context, qsharp_test_utils, num_register, num_controls, rotate):
+        """Relative signs across control branches survive both direct and deferred sign correction."""
         rng = np.random.default_rng(10 * num_register + num_controls)
         phases = [True, *rng.integers(0, 2, (1 << num_register) - 1).astype(bool).tolist()]
         num_qubits = num_register + num_controls
         initial = rng.normal(size=1 << num_qubits)
         initial /= np.linalg.norm(initial)
 
-        # Big-endian over [register | controls], with the register little-endian.
-        index = np.arange(1 << num_qubits)
-        register = sum(((index >> (num_qubits - 1 - q)) & 1) << q for q in range(num_register))
-        controls_set = (index & ((1 << num_controls) - 1)) == (1 << num_controls) - 1
-        expected = np.where(controls_set & np.asarray(phases)[register], -initial, initial)
-        op = tests.TestMakeControlledPhasePolynomialOp(phases, num_register)
-        state = np.array(dump_operation_on_state(op, num_qubits, list(initial), context=qsharp_test_context))
-        np.testing.assert_allclose(state, expected, atol=1e-10)
+        expected = initial.reshape(1 << num_controls, -1).copy()
+        layers = []
+        if rotate:
+            layers = [[np.pi / 2]]
+            expected[-1, :2] = [-expected[-1, 1], expected[-1, 0]]
+        expected[-1, phases] *= -1
+        givens = {"layerAngles": layers, "layerShifted": [False] * len(layers), "phases": phases}
+        op = qsharp_test_utils.UnitarySynthesisTests.TestMakeGivensOp(
+            givens, [0.0] * num_register, [False] * num_controls, self._ROTATION_BITS, False
+        )
+        with use_qsharp_context(qsharp_test_context):
+            state = apply_operation(op, initial)
+        if rotate:
+            assert_states_match_up_to_global_phase(state, expected.ravel(), atol=1e-10)
+        else:
+            np.testing.assert_allclose(state, expected.ravel(), atol=1e-10)
 
 
 class TestMultiplexedRy:

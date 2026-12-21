@@ -8,7 +8,6 @@ namespace QDKChemistry.TestUtils.UnitarySynthesisTests {
     import QDKChemistry.Utils.PhaseGradient.PreparePhaseGradientState;
     import QDKChemistry.Utils.UnitarySynthesis.ApplyControlledMultiplexedRy;
     import QDKChemistry.Utils.UnitarySynthesis.ApplyMultiplexedRyDeferred;
-    import QDKChemistry.Utils.UnitarySynthesis.ApplyPhasePolynomial;
     import QDKChemistry.Utils.UnitarySynthesis.ApplyRealUnitaryViaGivens;
     import QDKChemistry.Utils.UnitarySynthesis.GivensDecomposition;
     import QDKChemistry.Utils.UnitarySynthesis.LoadWordDeferred;
@@ -34,7 +33,7 @@ namespace QDKChemistry.TestUtils.UnitarySynthesisTests {
             for k in IndexRange(prepAngles) {
                 Ry(prepAngles[k], target[k]);
             }
-            let numAddresses = MaxI(1, 1 <<< (Length(target) - 1));
+            let numAddresses = 1 <<< MaxI(0, Length(target) - 1);
             use phaseGradient = Qubit[rotationBits];
             use angleReg = Qubit[rotationBits];
             let quantized = QuantizeGivensDecomposition(givens, numAddresses, rotationBits, -1);
@@ -105,10 +104,5 @@ namespace QDKChemistry.TestUtils.UnitarySynthesisTests {
         } else {
             ApplyControlledMultiplexedRy(words, maxSwapBits, address, controls, target, phaseGradient, angleReg);
         }
-    }
-
-    /// Applies the phase table on [register | controls] when all controls are set.
-    function TestMakeControlledPhasePolynomialOp(phases : Bool[], numRegister : Int) : Qubit[] => Unit {
-        qs => Controlled ApplyPhasePolynomial(qs[numRegister...], (phases, qs[...numRegister - 1]))
     }
 }
