@@ -149,6 +149,17 @@ class TestBlockEncodingAgnosticSchedule:
 
         assert cached == direct
 
+    def test_distinct_unary_caches_preserve_logical_counts(self, qsharp_test_context, qsharp_uncached_test_context):
+        """Different walk oracles in one estimate must not reuse each other's cached costs."""
+        cached, direct = (
+            context.logical_counts(
+                context.code.QDKChemistry.TestUtils.UnaryPhaseEstimationTests.TestDistinctUnaryCaches
+            )
+            for context in (qsharp_test_context, qsharp_uncached_test_context)
+        )
+
+        assert cached == direct
+
     @pytest.mark.parametrize("cached", [True, False])
     def test_native_trace_interleaves_queries_with_the_unary_tree(
         self, qsharp_test_context, qsharp_uncached_test_context, cached

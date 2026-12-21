@@ -5,6 +5,8 @@
 # Licensed under the MIT License. See LICENSE.txt in the project root for license information.
 # --------------------------------------------------------------------------------------------
 
+from uuid import uuid4
+
 import numpy as np
 
 from qdk_chemistry.data import AlgorithmRef, Circuit, HamiltonianDescription
@@ -260,10 +262,11 @@ class QdkUnaryQpeCircuitBuilder(QpeCircuitBuilder):
             "statePrepUsesShared": state_prep_uses_shared,
             "blockEncodingUsesShared": block_encoding_uses_shared,
             "computeCapacity": compute_capacity,
+            "cacheNamespace": f"UnaryPhaseEstimation.{uuid4().hex}",
         }
         circuit = Circuit(
             qsharp_factory=QsharpFactoryData(
-                program=QSHARP_UTILS.UnaryPhaseEstimation.MakeUnaryQPECircuit,
+                program=QSHARP_UTILS.UnaryPhaseEstimation.MakeUnaryQPECircuitWithCacheNamespace,
                 parameter=parameters,
             ),
             num_qubits=num_phase_qubits + num_system_qubits + num_ancilla_qubits + num_phase_gradient_ancillas,
