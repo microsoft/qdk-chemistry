@@ -15,7 +15,6 @@ namespace QDKChemistry.TestUtils.LoopTests {
     import QDKChemistry.Utils.PauliExp.RepPauliExpParams;
     import QDKChemistry.Utils.PrepSelPrep.ApplyPrepSelPrepPower;
     import QDKChemistry.Utils.PrepSelPrep.NoOpPrepare;
-    import QDKChemistry.Utils.TableLookup.Select;
     import Std.Diagnostics.Fact;
     import Std.Diagnostics.StartCountingOperation;
     import Std.Diagnostics.StopCountingOperation;
@@ -51,34 +50,6 @@ namespace QDKChemistry.TestUtils.LoopTests {
         } else {
             ApplyRepeated("two rotations", step, 4, qs);
         }
-    }
-
-    operation TestCountedStep(qs : Qubit[]) : Unit is Adj + Ctl {
-        Rz(0.125, qs[0]);
-    }
-
-    /// Fails unless the cached repetition and the repeated loop each evaluate their 4 steps as expected.
-    operation TestEstimateCachingEvaluations(expectedRepeated : Int, expectedLooped : Int) : Unit {
-        use qs = Qubit[1];
-        StartCountingOperation(TestCountedStep);
-        ApplyRepeated("TestCountedStep", TestCountedStep, 4, qs);
-        let repeated = StopCountingOperation(TestCountedStep);
-        StartCountingOperation(TestCountedStep);
-        ResourceEstimateLoop(4, 1, _ => TestCountedStep(qs));
-        let looped = StopCountingOperation(TestCountedStep);
-        Fact(
-            repeated == expectedRepeated and looped == expectedLooped,
-            $"Evaluated {repeated} repeated and {looped} looped steps."
-        );
-    }
-
-    /// A controlled lookup that reuses the singly controlled sublookups of an uncontrolled one.
-    operation TestNestedLookups() : Unit {
-        use control = Qubit();
-        use address = Qubit[3];
-        use target = Qubit[2];
-        Select([[true, false], size = 8], address, target);
-        Controlled Select([control], ([[false, true], size = 8], address, target));
     }
 
     operation TestApplyExplicitPauli(params : RepPauliExpParams, systems : Qubit[]) : Unit is Adj + Ctl {

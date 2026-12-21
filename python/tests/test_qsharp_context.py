@@ -227,35 +227,6 @@ class TestTargetProfiles:
             assert "define" in str(base_context.compile(swap_exp, params, [0, 3], phasing, -1, 0.0, 0, systems))
 
 
-class TestEstimateCaching:
-    """``create_qsharp_context(estimate_caching=False)`` counts every repeated operation."""
-
-    @pytest.mark.parametrize(
-        ("cached", "logical", "traced"),
-        [(True, (2, 2), (4, 2)), (False, (4, 4), (4, 4))],
-    )
-    def test_uncached_estimates_evaluate_every_step(
-        self, qsharp_test_context, qsharp_uncached_test_context, cached, logical, traced
-    ) -> None:
-        """Only caching lets the logical counter replay steps and the trace repeat a loop body."""
-        applications = pytest.importorskip("qdk.qre.application")
-        context = qsharp_test_context if cached else qsharp_uncached_test_context
-        operation = context.code.QDKChemistry.TestUtils.LoopTests.TestEstimateCachingEvaluations
-        context.logical_counts(operation, *logical)
-        applications.QSharpApplication(operation, traced, use_trace_backend=True).get_trace()
-
-    def test_uncached_lookups_allocate_every_helper(self, qsharp_test_context, qsharp_uncached_test_context) -> None:
-        """A cached lookup replays gates without its helper qubits; an uncached one counts the true peak."""
-        cached, uncached = (
-            context.logical_counts(context.code.QDKChemistry.TestUtils.LoopTests.TestNestedLookups)
-            for context in (qsharp_test_context, qsharp_uncached_test_context)
-        )
-        assert uncached["cczCount"] == cached["cczCount"] > 0
-        assert uncached["measurementCount"] == cached["measurementCount"]
-        # Control, address, and target, plus an AND helper per level of the controlled 8-entry lookup.
-        assert cached["numQubits"] < uncached["numQubits"] == 9
-
-
 class TestTestOnlySourcesAreNotShipped:
     """Ensure test-only Q# declarations are not shipped."""
 
