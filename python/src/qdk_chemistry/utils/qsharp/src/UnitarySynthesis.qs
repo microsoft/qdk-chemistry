@@ -44,6 +44,7 @@ namespace QDKChemistry.Utils.UnitarySynthesis {
     import QDKChemistry.Utils.SelectSwap.CreatePaddedData;
     import QDKChemistry.Utils.SelectSwap.MaxSelectableSwapBits;
     import QDKChemistry.Utils.SelectSwap.MeasurementUnlookupCost;
+    import QDKChemistry.Utils.SelectSwap.NarrowestNearOptimalWidth;
     import QDKChemistry.Utils.SelectSwap.SelectSwap2D;
     import QDKChemistry.Utils.SelectSwap.SelectSwapAliased;
     import QDKChemistry.Utils.SelectSwap.SelectSwapCost2D;
@@ -104,22 +105,19 @@ namespace QDKChemistry.Utils.UnitarySynthesis {
         }
     }
 
-    /// Minimum Toffoli count and narrowest swap width attaining it for `LoadWordDeferred`.
+    /// Actual Toffoli count and narrowest permitted width within 20% of the minimum for `LoadWordDeferred`.
     /// Scratch is measured out, so we pay for one swap network and no separate unlookup.
     internal function DeferredLoadCostAndWidth(numWords : Int, numBits : Int, controlledLoad : Bool, maxSwapBits : Int) : (Int, Int) {
         let addressBits = AddressQubits(numWords);
         let control = controlledLoad ? 1 | 0;
-        mutable best = MaxI(0, numWords + control - 2);
-        mutable width = 0;
-        for k in 1..MaxSelectableSwapBits(addressBits, maxSwapBits) {
-            // With scratch only the copy out is controlled, at one Toffoli per bit.
-            let cost = MaxI(0, (1 <<< (addressBits - k)) - 2) + ((1 <<< k) - 1 + control) * numBits;
-            if cost < best {
-                set best = cost;
-                set width = k;
-            }
-        }
-        (best, width)
+        // With scratch only the copy out is controlled, at one Toffoli per bit.
+        let costs = MappedOverRange(
+            k -> k == 0 ? MaxI(0, numWords + control - 2)
+                | MaxI(0, (1 <<< (addressBits - k)) - 2) + ((1 <<< k) - 1 + control) * numBits,
+            0..MaxSelectableSwapBits(addressBits, maxSwapBits)
+        );
+        let width = NarrowestNearOptimalWidth(costs);
+        (costs[width], width)
     }
 
     /// Whether `numData` words under `numControls` controls take fewer Toffolis to load behind an `address < numData`

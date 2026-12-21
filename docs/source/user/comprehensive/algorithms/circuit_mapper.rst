@@ -348,7 +348,7 @@ The value is ``None`` when no factor was omitted, including when there are no an
   Rounding errors can accumulate across layers and sites, so check the final state fidelity.
   Rupprecht and Wölk used 15 bits in Table I :cite:`Rupprecht2026`.
 - ``max_swap_address_bits`` limits lookup workspace (``-1`` for no cap, ``0`` for plain selection).
-  Deferred lookups minimize Toffolis within the cap, breaking ties in favor of fewer scratch qubits.
+  Deferred lookups use the narrowest swap network within 20% of the minimum Toffoli count allowed by the cap.
 
 .. warning::
    Compiling measurement-dependent signs to Quantum Intermediate Representation (QIR) can be expensive.

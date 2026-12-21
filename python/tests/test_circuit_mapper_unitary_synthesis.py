@@ -394,9 +394,11 @@ class TestMultiplexedRy:
     _BITS = 6
     _ADDRESS = 7
 
-    @pytest.mark.parametrize(("address_bits", "bits", "controls"), [(4, 4, 0), (6, 10, 1), (6, 4, 1)])
+    @pytest.mark.parametrize(
+        ("address_bits", "bits", "controls"), [(3, 3, 0), (4, 4, 0), (6, 10, 1), (6, 4, 1), (7, 15, 0)]
+    )
     def test_deferred_swap_width(self, qsharp_test_context, qsharp_test_utils, address_bits, bits, controls):
-        """The deferred rotation uses the cheapest permitted load, including the controlled copy."""
+        """Use the narrowest permitted load within 20% of the traced minimum, including the controlled copy."""
         probe = qsharp_test_utils.UnitarySynthesisTests.TestMultiplexedRyResourceProbe
         words = np.random.default_rng(792).integers(2, size=(1 << address_bits, bits)).astype(bool).tolist()
         load = qsharp_test_utils.UnitarySynthesisTests.TestDeferredLoadResourceProbe
@@ -404,10 +406,15 @@ class TestMultiplexedRy:
         for width in range(address_bits + 1):
             counts = qsharp_test_context.logical_counts(load, words, width, controls, address_bits)
             costs.append(counts["cczCount"] + counts["ccixCount"])
+        selector = qsharp_test_context.code.QDKChemistry.Utils.UnitarySynthesis.DeferredLoadCostAndWidth
         for cap in (-1, 0, 1):
+            allowed = costs if cap < 0 else costs[: cap + 1]
+            threshold = 1.2 * min(allowed)
+            width = next(k for k, cost in enumerate(allowed) if cost <= threshold)
+            assert selector(len(words), bits, bool(controls), cap) == (costs[width], width)
             counts = qsharp_test_context.logical_counts(probe, words, cap, controls, address_bits, True)
             # The phase-gradient adder costs bits - 1 Toffolis independently of the lookup width.
-            assert counts["cczCount"] + counts["ccixCount"] == min(costs if cap < 0 else costs[: cap + 1]) + bits - 1
+            assert counts["cczCount"] + counts["ccixCount"] == costs[width] + bits - 1
 
     @pytest.mark.parametrize(
         ("num_words", "num_controls", "num_outer", "max_swap_bits", "inverse"),
