@@ -36,12 +36,10 @@ class ControlledHubbardPlaquetteMapperSettings(ControlledCircuitMapperSettings):
             Ignored when ``use_hamming_weight_phasing`` is ``False``.
             Defaults to ``"catalyst"``.
         compress_trotter_steps: Repeat one interior Trotter step in resource estimates and native
-            traces. Defaults to ``True``. Set ``False`` before applying ``DynamicMemoryCompute``
-            to an all-compute trace so placement sees each step's accesses in order. Trace size
-            and estimation time then grow with the step count.
-        placement_enabled: Disable step compression when the enclosing circuit enables memory
-            placement. Standard QPE sets this automatically for positive ``compute_capacity``.
-            This setting does not enable placement on a standalone circuit.
+            traces. Defaults to ``True``. Standard QPE disables compression for positive
+            ``compute_capacity``. Set ``False`` when building an all-compute trace for later
+            placement with ``DynamicMemoryCompute``. Trace size and estimation time then grow
+            with the step count.
 
     """
 
@@ -80,13 +78,7 @@ class ControlledHubbardPlaquetteMapperSettings(ControlledCircuitMapperSettings):
             "bool",
             True,
             "Repeat one interior step in estimates and native traces. Set to False for subsequent "
-            "memory placement. Ignored when placement_enabled is True.",
-        )
-        self._set_default(
-            "placement_enabled",
-            "bool",
-            False,
-            "Run every Trotter step when the enclosing circuit enables memory placement.",
+            "memory placement. Standard QPE disables compression for positive compute_capacity.",
         )
 
 
@@ -145,8 +137,7 @@ class ControlledHubbardPlaquetteMapper(ControlledCircuitMapper):
             useHammingWeightPhasing=use_hamming_weight_phasing,
             maxBatchSize=max_batch_size,
             useCatalyst=self._settings.get("hamming_weight_phasing_method") == "catalyst",
-            compressTrotterSteps=self._settings.get("compress_trotter_steps")
-            and not self._settings.get("placement_enabled"),
+            compressTrotterSteps=self._settings.get("compress_trotter_steps"),
         )
         targets = self._get_target_indices(evolution)
         return Circuit(
