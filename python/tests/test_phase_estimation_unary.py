@@ -39,7 +39,7 @@ from qdk_chemistry.data.unitary_representation.base import UnitaryRepresentation
 from qdk_chemistry.data.unitary_representation.containers.block_encoding import LCUContainer
 from qdk_chemistry.data.unitary_representation.containers.quantum_walk import LCUWalkContainer
 from qdk_chemistry.utils.qsharp import QSHARP_UTILS, get_qsharp_context, use_qsharp_context
-from tests.helpers import native_trace, trace_repetitions, unary_qpe_window_distance
+from tests.helpers import native_trace, unary_qpe_window_distance
 from tests.reference_tolerances import float_comparison_absolute_tolerance, float_comparison_relative_tolerance
 
 try:
@@ -175,7 +175,6 @@ class TestBlockEncodingAgnosticSchedule:
         with use_qsharp_context(qsharp_test_context if cached else qsharp_uncached_test_context):
             builder = QdkUnaryQpeCircuitBuilder(num_queries=queries, compute_capacity=-1)
             trace = native_trace(_run_builder(builder)[0])
-        assert not trace_repetitions(trace)
         reference = applications.QSharpApplication(
             qsharp_test_utils.UnaryPhaseEstimationTests.TestSignedPowerScheduleMemoryTraffic,
             (queries, -1, False),

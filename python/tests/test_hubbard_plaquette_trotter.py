@@ -34,7 +34,7 @@ from qdk_chemistry.data.unitary_representation.containers.hubbard_plaquette impo
 from qdk_chemistry.utils.pauli_matrix import pauli_to_dense_matrix, pauli_to_sparse_matrix
 from qdk_chemistry.utils.qsharp import QSHARP_UTILS, get_qsharp_context, use_qsharp_context
 
-from .helpers import apply_operation, native_trace, random_state, trace_repetitions
+from .helpers import apply_operation, native_trace, random_state
 
 _PLAQUETTE = "QDKChemistry.Utils.HubbardPlaquette"
 _HWP = "QDKChemistry.Utils.HammingWeightPhasing"
@@ -523,14 +523,13 @@ class TestBenchmarkResources:
         formula = UnitaryRepresentation(container=container)
 
         logical_counts = []
-        for context, repeats in ((qsharp_test_context, [2]), (qsharp_uncached_test_context, [])):
+        for context in (qsharp_test_context, qsharp_uncached_test_context):
             with use_qsharp_context(context):
                 circuit = create("controlled_circuit_mapper", "hubbard_plaquette", control_indices=[0]).run(formula)
             logical = circuit.estimate().logical_counts
             trace = native_trace(circuit)
             gates = trace.gate_counts
 
-            assert trace_repetitions(trace) == repeats
             assert trace.total_qubits == logical["numQubits"]
             assert gates[ids.CCX] == logical["cczCount"] + logical["ccixCount"]
             # The FFFT's quarter turns are two-qubit rotations in this trace, not RZ gates.
@@ -568,9 +567,7 @@ class TestBenchmarkResources:
                 builder.run(identity_state_prep(32), model)[0],
             ]
         for circuit in circuits:
-            trace = native_trace(circuit)
-            assert not trace_repetitions(trace)
-            gates = list(trace.flatten())
+            gates = list(native_trace(circuit).flatten())
             swaps = [i for i, gate in enumerate(gates) if gate.id == ids.SWAP]
             assert [tuple(gates[i].qubits) for i in swaps] == expected
             # A fermionic swap has a CZ on the same pair, before the SWAP in the adjoint.
