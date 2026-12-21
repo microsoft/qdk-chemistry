@@ -9,12 +9,12 @@
 /// shipped `qdk_chemistry.utils.qsharp` project.
 namespace QDKChemistry.TestUtils.PrepSelPrepTests {
 
+    import QDKChemistry.Utils.Loop.BeginEstimateCaching;
+    import QDKChemistry.Utils.Loop.EndEstimateCaching;
     import QDKChemistry.Utils.PrepSelPrep.MakePrepSelPrepOp;
     import Std.Diagnostics.Fact;
-    import Std.ResourceEstimation.BeginEstimateCaching;
-    import Std.ResourceEstimation.EndEstimateCaching;
 
-    /// Allows a warm-up and a cache-fill evaluation, but fails on a third logical evaluation.
+    /// With estimate caching, allows a warm-up and a cache-fill evaluation but fails on a third.
     operation TestBudgetedSelect(ancilla : Qubit[], systems : Qubit[]) : Unit is Adj + Ctl {
         Fact(Length(ancilla) == 0, "A no-PREPARE SELECT needs no index qubits.");
         if BeginEstimateCaching("TestBudgetedSelect", 0) {

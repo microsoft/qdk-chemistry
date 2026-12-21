@@ -342,19 +342,27 @@ class TestLCUBuilder:
         )
         assert circuit.estimate().logical_counts == expected
 
+    @pytest.mark.parametrize("cached", [True, False])
     @pytest.mark.parametrize(
         ("mapper_type", "rotations_per_step"), [("circuit_mapper", 1), ("controlled_circuit_mapper", 2)]
     )
     def test_powered_no_prepare_caches_standalone_select(
-        self, mapper_type, rotations_per_step, qsharp_test_context, qsharp_test_utils, monkeypatch
+        self,
+        mapper_type,
+        rotations_per_step,
+        cached,
+        qsharp_test_context,
+        qsharp_uncached_test_context,
+        monkeypatch,
     ):
-        """A powered zero-ancilla LCU counts every SELECT without evaluating every repetition."""
+        """A powered zero-ancilla LCU counts every SELECT; only a caching context skips repetitions."""
+        context = qsharp_test_context if cached else qsharp_uncached_test_context
         single = LCUBuilder().run(QubitOperator(["X"], np.array([1.0]))).get_container()
         power = 10
         unitary = UnitaryRepresentation(LCUContainer(prepare=None, select=single.select, power=power))
-        select = qsharp_test_utils.PrepSelPrepTests.TestBudgetedSelect
+        select = context.code.QDKChemistry.TestUtils.PrepSelPrepTests.TestBudgetedSelect
         monkeypatch.setattr(PSPMapper, "build_select_ops", lambda _self, _container: (select, 1))
-        with use_qsharp_context(qsharp_test_context):
+        with use_qsharp_context(context):
             circuit = registry.create(mapper_type, "prepare_select_prepare").run(unitary)
             assert circuit.estimate().logical_counts["rotationCount"] == power * rotations_per_step
 
