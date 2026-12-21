@@ -245,8 +245,14 @@ class QdkUnaryQpeCircuitBuilder(QpeCircuitBuilder):
         if block_encoding_op is None:
             raise RuntimeError("Block encoding has no Q# operation.")
         if compute_capacity == -1 and num_queries > 1 and self._settings.get("estimate_caching"):
+            if isinstance(block_encoding_container, LCUContainer):
+                cache_key = mapper.hash(
+                    block_encoding_container.prepare, block_encoding_container.select.estimate_cache_data()
+                )
+            else:
+                cache_key = mapper.hash(block_unitary)
             block_encoding_op = QSHARP_UTILS.UnaryPhaseEstimation.MakeCachedBlockEncodingOp(
-                f"UnaryQPEBlock_{mapper.hash(block_unitary)}", block_encoding_op
+                f"UnaryQPEBlock_{cache_key}", block_encoding_op
             )
         state_prep_op = state_preparation._qsharp_op  # noqa: SLF001
         if state_prep_op is None:

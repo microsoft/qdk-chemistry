@@ -6,6 +6,7 @@
 # --------------------------------------------------------------------------------------------
 
 from collections import Counter
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -132,6 +133,17 @@ class TestUnaryIterationQsharp:
 
 class TestBlockEncodingAgnosticSchedule:
     """The signed-power schedule must work for any self-inverse block encoding."""
+
+    def test_cached_lcu_accepts_object_phases(self):
+        """Equivalent SELECT signs must work with either integer or object storage."""
+        lcu = LCUBuilder(quantum_walk=False).run(_hamiltonian()).get_container()
+        counts = []
+        for dtype in (int, object):
+            select = replace(lcu.select, phases=np.array([1, -1], dtype=dtype))
+            unitary = UnitaryRepresentation(LCUContainer(lcu.prepare, select))
+            circuit = _run_builder(_make_builder(num_queries=5, unitary_builder=_Stub(unitary)))[0]
+            counts.append(circuit.estimate().logical_counts)
+        assert counts[0] == counts[1]
 
     @pytest.mark.parametrize("num_queries", [1, 2, 3, 5, 7])
     def test_resource_optimization_preserves_logical_counts(self, qsharp_test_context, qsharp_test_utils, num_queries):
