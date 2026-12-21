@@ -43,6 +43,7 @@ from .helpers import (
     create_sparse_wavefunction,
     create_test_orbitals,
     factorized_hamiltonian_to_sossa_operator,
+    native_trace,
     unary_qpe_window_distance,
 )
 from .reference_tolerances import ci_energy_tolerance
@@ -1112,21 +1113,18 @@ class TestSOSSAResourceEstimation:
     @pytest.mark.parametrize("compute_capacity", [-1, 40, 100])
     def test_cached_and_uncached_logical_and_trace_counts_match(self, molecule, compute_capacity):
         """Compare cached and uncached estimates across molecule sizes and memory capacities."""
-        applications = pytest.importorskip("qdk.qre.application")
         ids = pytest.importorskip("qdk.qre.instruction_ids")
-        context = get_qsharp_context()
         logical_counts = []
         trace_counts = []
         for cached in (True, False):
-            factory = self._resource_circuit(
+            circuit = self._resource_circuit(
                 molecule,
                 num_queries=2,
                 estimate_caching=cached,
                 compute_capacity=compute_capacity,
-            )._qsharp_factory
-            args = tuple(factory.parameter.values())
-            logical = context.logical_counts(factory.program, *args)
-            trace = applications.QSharpApplication(factory.program, args, use_trace_backend=True).get_trace()
+            )
+            logical = circuit.estimate().logical_counts
+            trace = native_trace(circuit)
             gates = trace.gate_counts
 
             # The trace records T rotations as RZ and samples measurement-dependent Clifford corrections.

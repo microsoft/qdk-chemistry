@@ -7,6 +7,7 @@
 
 from collections import Counter
 from dataclasses import replace
+from itertools import pairwise
 
 import numpy as np
 import pytest
@@ -39,7 +40,7 @@ from qdk_chemistry.data.unitary_representation.base import UnitaryRepresentation
 from qdk_chemistry.data.unitary_representation.containers.block_encoding import LCUContainer
 from qdk_chemistry.data.unitary_representation.containers.quantum_walk import LCUWalkContainer
 from qdk_chemistry.utils.qsharp import QSHARP_UTILS, get_qsharp_context
-from tests.helpers import unary_qpe_window_distance
+from tests.helpers import native_trace, trace_repetitions, unary_qpe_window_distance
 from tests.reference_tolerances import float_comparison_absolute_tolerance, float_comparison_relative_tolerance
 
 try:
@@ -167,6 +168,36 @@ class TestBlockEncodingAgnosticSchedule:
         assert direct["readFromMemoryCount"] > 0
         assert direct["writeToMemoryCount"] > 0
         assert actual == direct
+
+    @pytest.mark.parametrize("cached", [True, False])
+    def test_native_trace_interleaves_queries_with_the_unary_tree(self, qsharp_test_utils, cached):
+        """The all-compute trace visits each leaf, including the final reflection-only slot."""
+        applications = pytest.importorskip("qdk.qre.application")
+        ids = pytest.importorskip("qdk.qre.instruction_ids")
+        queries = 6
+        builder = QdkUnaryQpeCircuitBuilder(num_queries=queries, compute_capacity=-1, estimate_caching=cached)
+        trace = native_trace(_run_builder(builder)[0])
+        assert not trace_repetitions(trace)
+        reference = applications.QSharpApplication(
+            qsharp_test_utils.UnaryPhaseEstimationTests.TestSignedPowerScheduleMemoryTraffic,
+            (queries, -1, False),
+            use_trace_backend=True,
+        ).get_trace()
+
+        # For (X + Z)/2 each SELECT touches the system with one CNOT and one CZ.
+        system = queries.bit_length()
+        index = system + 1
+        gates = list(trace.flatten())
+        starts = [i for i, g in enumerate(gates) if g.id == ids.CNOT and g.qubits == [index, system]]
+        assert len(starts) == queries
+        for start, end in pairwise(starts):
+            assert any(g.id in (ids.CNOT, ids.CCX) and index not in g.qubits for g in gates[start + 1 : end])
+
+        # Exclude PREPARE rotations and the tree's sampled uncomputation corrections.
+        def target_gates(operations):
+            return [(g.id, g.qubits) for g in operations if g.id in (ids.CNOT, ids.CZ) and index in g.qubits]
+
+        assert target_gates(gates) == target_gates(reference.flatten())
 
     @pytest.mark.parametrize(
         ("num_queries", "address_value"),

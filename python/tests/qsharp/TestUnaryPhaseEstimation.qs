@@ -19,6 +19,7 @@ namespace QDKChemistry.TestUtils.UnaryPhaseEstimationTests {
     import Std.ResourceEstimation.LeastRecentlyUsed;
     import Std.StatePreparation.PreparePureStateD;
     import QDKChemistry.Utils.UnaryIteration.AddressQubits;
+    import QDKChemistry.Utils.UnaryIteration.UnaryIterationWithControl;
     import QDKChemistry.Utils.UnaryPhaseEstimation.ApplySignedPowerSchedule;
     import QDKChemistry.Utils.UnaryPhaseEstimation.MakeCachedBlockEncodingOp;
     import QDKChemistry.Utils.UnaryPhaseEstimation.MakeUnaryQPECircuit;
@@ -74,24 +75,42 @@ namespace QDKChemistry.TestUtils.UnaryPhaseEstimationTests {
         ResetAll(qs);
     }
 
-    /// Compare the placement-enabled factory against a traversal with one action at each leaf.
+    /// The two SELECT terms of (X + Z)/2 and a reflection on the single index qubit.
     operation TestSignedPowerScheduleMemoryTraffic(
         numQueries : Int,
         computeCapacity : Int,
         useFactory : Bool
     ) : Unit {
-        let applyBlockEncoding = (register) => T(register[0]);
-        let applyReflection = (register) => Z(register[0]);
+        let applyBlockEncoding = (register) => {
+            within {
+                X(register[1]);
+            } apply {
+                CNOT(register[1], register[0]);
+            }
+            CZ(register[1], register[0]);
+        };
+        let applyReflection = (register) => Z(register[1]);
         if useFactory {
             let noop = QDKChemistry.Utils.PrepSelPrep.NoOpPrepare;
             let _ = MakeUnaryQPECircuit(
-                noop, applyBlockEncoding, applyReflection, noop, noop, numQueries, 1, 0, 0, false, false, computeCapacity
+                noop, applyBlockEncoding, applyReflection, noop, noop, numQueries, 1, 1, 0, false, false, computeCapacity
             );
         } else {
-            EnableMemoryComputeArchitecture(computeCapacity, LeastRecentlyUsed());
+            if computeCapacity > 0 {
+                EnableMemoryComputeArchitecture(computeCapacity, LeastRecentlyUsed());
+            }
             use phase = Qubit[AddressQubits(numQueries + 1)];
-            use targets = Qubit[1];
-            ApplySignedPowerSchedule(applyBlockEncoding, applyReflection, numQueries, Reversed(phase), targets);
+            use targets = Qubit[2];
+            UnaryIterationWithControl(Reversed(phase), numQueries + 1, (slot, selected) => {
+                within {
+                    X(selected);
+                } apply {
+                    CZ(selected, targets[1]);
+                }
+                if slot < numQueries {
+                    applyBlockEncoding(targets);
+                }
+            });
             Adjoint ApplyQFT(phase);
             for q in phase {
                 let _ = MResetZ(q);
