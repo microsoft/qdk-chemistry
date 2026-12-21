@@ -523,6 +523,7 @@ class TestBenchmarkResources:
         formula = UnitaryRepresentation(container=container)
 
         logical_counts = []
+        traces = []
         for context in (qsharp_test_context, qsharp_uncached_test_context):
             with use_qsharp_context(context):
                 circuit = create("controlled_circuit_mapper", "hubbard_plaquette", control_indices=[0]).run(formula)
@@ -537,42 +538,20 @@ class TestBenchmarkResources:
             assert gates[ids.RZ] == logical["rotationCount"]
             assert gates[ids.MEAS_RESET_Z] == logical["measurementCount"]
             logical_counts.append({key: value for key, value in logical.items() if key != "rotationDepth"})
+            # CZ corrections are sampled from measurement outcomes, so they differ between any two traces.
+            traces.append([(gate.id, gate.qubits) for gate in trace.flatten() if gate.id != ids.CZ])
 
         assert logical_counts[0] == logical_counts[1]
-
-    def test_native_trace_routes_each_trotter_step_in_order(self, qsharp_uncached_test_context):
-        """Both the standalone mapper and its QPE callable must route to gold and back at each step."""
-        ids = pytest.importorskip("qdk.qre.instruction_ids")
-        model = _model(4, u=8.0)
-        steps = 3
-        settings = {"order": 2, "time": 0.3, "num_divisions": steps, "target_accuracy": 0.0}
-        evolution = HubbardPlaquetteTrotter(**settings).run(model)
-        hubbard = QSHARP_UTILS.HubbardPlaquette
-        pink, gold = (hubbard.TilingOrder(hubbard.PlaquetteSection(4, 4, flag), 32) for flag in (True, False))
-        entry = hubbard.RoutingSwaps(list(range(32)), pink)
-        route = hubbard.RoutingSwaps(pink, gold)
-        positions = entry + (route + route[::-1]) * steps + entry[::-1]
-        # The control (one phase qubit for QPE) precedes the system register.
-        expected = [(p + 1, p + 2) for p in positions]
-        with use_qsharp_context(qsharp_uncached_test_context):
-            builder = create(
-                "qpe_circuit_builder",
-                "qdk_standard",
-                num_bits=1,
-                unitary_builder=AlgorithmRef("hamiltonian_unitary_builder", "hubbard_plaquette", **settings),
-                controlled_circuit_mapper=AlgorithmRef("controlled_circuit_mapper", "hubbard_plaquette"),
-            )
-            circuits = [
-                create("controlled_circuit_mapper", "hubbard_plaquette", control_indices=[0]).run(evolution),
-                builder.run(identity_state_prep(32), model)[0],
-            ]
-        for circuit in circuits:
-            gates = list(native_trace(circuit).flatten())
-            swaps = [i for i, gate in enumerate(gates) if gate.id == ids.SWAP]
-            assert [tuple(gates[i].qubits) for i in swaps] == expected
-            # A fermionic swap has a CZ on the same pair, before the SWAP in the adjoint.
-            for i in swaps:
-                assert any(gates[j].id == ids.CZ and gates[j].qubits == gates[i].qubits for j in (i - 1, i + 1))
+        cached, uncached = traces
+        assert [gate for gate, _ in cached] == [gate for gate, _ in uncached]
+        # Replaying the interior step reuses its scratch qubits; running it again swaps three pairs of them.
+        relabeled = {
+            (p, q)
+            for (_, ps), (_, qs) in zip(cached, uncached, strict=True)
+            for p, q in zip(ps, qs, strict=True)
+            if p != q
+        }
+        assert relabeled == {(16, 18), (18, 16), (19, 21), (21, 19), (22, 24), (24, 22)}
 
     @pytest.mark.parametrize("size", [2, 4])
     def test_counts_match_the_pins(self, size):

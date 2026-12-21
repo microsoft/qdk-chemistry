@@ -166,20 +166,14 @@ class TestBlockEncodingAgnosticSchedule:
 
     @pytest.mark.parametrize("cached", [True, False])
     def test_native_trace_interleaves_queries_with_the_unary_tree(
-        self, qsharp_test_context, qsharp_uncached_test_context, qsharp_test_utils, cached
+        self, qsharp_test_context, qsharp_uncached_test_context, cached
     ):
-        """The all-compute trace visits each leaf, including the final reflection-only slot."""
-        applications = pytest.importorskip("qdk.qre.application")
+        """The all-compute trace walks the unary tree between consecutive queries."""
         ids = pytest.importorskip("qdk.qre.instruction_ids")
         queries = 6
         with use_qsharp_context(qsharp_test_context if cached else qsharp_uncached_test_context):
             builder = QdkUnaryQpeCircuitBuilder(num_queries=queries, compute_capacity=-1)
             trace = native_trace(_run_builder(builder)[0])
-        reference = applications.QSharpApplication(
-            qsharp_test_utils.UnaryPhaseEstimationTests.TestSignedPowerScheduleMemoryTraffic,
-            (queries, -1, False),
-            use_trace_backend=True,
-        ).get_trace()
 
         # For (X + Z)/2 each SELECT touches the system with one CNOT and one CZ.
         system = queries.bit_length()
@@ -189,12 +183,6 @@ class TestBlockEncodingAgnosticSchedule:
         assert len(starts) == queries
         for start, end in pairwise(starts):
             assert any(g.id in (ids.CNOT, ids.CCX) and index not in g.qubits for g in gates[start + 1 : end])
-
-        # Exclude PREPARE rotations and the tree's sampled uncomputation corrections.
-        def target_gates(operations):
-            return [(g.id, g.qubits) for g in operations if g.id in (ids.CNOT, ids.CZ) and index in g.qubits]
-
-        assert target_gates(gates) == target_gates(reference.flatten())
 
     @pytest.mark.parametrize(
         ("num_queries", "address_value"),

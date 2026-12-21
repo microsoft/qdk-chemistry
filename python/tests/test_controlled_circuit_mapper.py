@@ -38,6 +38,7 @@ from .helpers import (
     apply_operation,
     assert_states_match_up_to_global_phase,
     controlled_product_formula_state,
+    native_trace,
     random_state,
 )
 from .reference_tolerances import float_comparison_absolute_tolerance, float_comparison_relative_tolerance
@@ -422,10 +423,12 @@ class TestHammingWeightPhasing:
 
     @pytest.mark.parametrize("qpe", [False, True])
     def test_cached_and_uncached_counts_match(self, qsharp_test_context, qsharp_uncached_test_context, qpe) -> None:
-        """Cached phased Trotter steps count the same logical resources as running every step."""
+        """Cached phased Trotter steps match running every step in logical counts and native trace."""
         hamiltonian = create_ising_hamiltonian(LatticeGraph.chain(8, periodic=True), j=1.0, h=0.5)
         trotter = {"order": 2, "num_divisions": 4, "time": 0.3}
+        ids = pytest.importorskip("qdk.qre.instruction_ids")
         counts = []
+        traces = []
         for context in (qsharp_test_context, qsharp_uncached_test_context):
             with use_qsharp_context(context):
                 if qpe:
@@ -444,7 +447,10 @@ class TestHammingWeightPhasing:
                     circuit = mapper.run(unitary)
             logical = circuit.estimate().logical_counts
             counts.append({key: value for key, value in logical.items() if key != "rotationDepth"})
+            # CZ corrections are sampled from measurement outcomes, so they differ between any two traces.
+            traces.append([(gate.id, gate.qubits) for gate in native_trace(circuit).flatten() if gate.id != ids.CZ])
         assert counts[0] == counts[1]
+        assert traces[0] == traces[1]
 
     @pytest.mark.parametrize("name", ["pauli_sequence", "cswap_pauli_sequence"])
     def test_phasing_needs_layer_offsets(self, name: str) -> None:

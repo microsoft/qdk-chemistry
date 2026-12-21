@@ -71,37 +71,28 @@ namespace QDKChemistry.TestUtils.UnaryPhaseEstimationTests {
         ResetAll(qs);
     }
 
-    /// The two SELECT terms of (X + Z)/2 and a reflection on the single index qubit.
+    /// Compare the placement-enabled factory against a traversal with one action at each leaf.
     operation TestSignedPowerScheduleMemoryTraffic(
         numQueries : Int,
         computeCapacity : Int,
         useFactory : Bool
     ) : Unit {
-        let applyBlockEncoding = (register) => {
-            within {
-                X(register[1]);
-            } apply {
-                CNOT(register[1], register[0]);
-            }
-            CZ(register[1], register[0]);
-        };
-        let applyReflection = (register) => Z(register[1]);
+        let applyBlockEncoding = (register) => T(register[0]);
+        let applyReflection = (register) => Z(register[0]);
         if useFactory {
             let noop = QDKChemistry.Utils.PrepSelPrep.NoOpPrepare;
             let _ = MakeUnaryQPECircuit(
-                noop, applyBlockEncoding, applyReflection, noop, noop, numQueries, 1, 1, 0, false, false, computeCapacity
+                noop, applyBlockEncoding, applyReflection, noop, noop, numQueries, 1, 0, 0, false, false, computeCapacity
             );
         } else {
-            if computeCapacity > 0 {
-                EnableMemoryComputeArchitecture(computeCapacity, LeastRecentlyUsed());
-            }
+            EnableMemoryComputeArchitecture(computeCapacity, LeastRecentlyUsed());
             use phase = Qubit[AddressQubits(numQueries + 1)];
-            use targets = Qubit[2];
+            use targets = Qubit[1];
             UnaryIterationWithControl(Reversed(phase), numQueries + 1, (slot, selected) => {
                 within {
                     X(selected);
                 } apply {
-                    CZ(selected, targets[1]);
+                    Controlled applyReflection([selected], targets);
                 }
                 if slot < numQueries {
                     applyBlockEncoding(targets);
