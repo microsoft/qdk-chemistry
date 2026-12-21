@@ -11,8 +11,8 @@ namespace QDKChemistry.Utils.TableLookup {
 
     import QDKChemistry.Utils.Loop.BeginEstimateCaching;
     import QDKChemistry.Utils.Loop.EndEstimateCaching;
+    import QDKChemistry.Utils.UnaryIteration.AndChain;
     import Std.Arrays.Head;
-    import Std.Arrays.IndexRange;
     import Std.Arrays.MostAndTail;
     import Std.Arrays.Partitioned;
     import Std.Canon.ApplyPauliFromBitString;
@@ -98,14 +98,5 @@ namespace QDKChemistry.Utils.TableLookup {
     internal operation WriteMemoryContents(value : Bool[], target : Qubit[]) : Unit is Adj + Ctl {
         Fact(Length(value) == Length(target), "number of data bits must equal number of target qubits");
         ApplyPauliFromBitString(PauliX, true, value, target);
-    }
-
-    /// Computes the AND of at least two `ctls` into `target`, keeping partial products in `helper`.
-    internal operation AndChain(ctls : Qubit[], helper : Qubit[], target : Qubit) : Unit is Adj {
-        let sources = [ctls[0]] + helper;
-        let targets = helper + [target];
-        for idx in IndexRange(targets) {
-            AND(sources[idx], ctls[idx + 1], targets[idx]);
-        }
     }
 }

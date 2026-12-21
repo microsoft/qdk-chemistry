@@ -4,12 +4,24 @@
 
 namespace QDKChemistry.Utils.UnaryIteration {
 
+    import Std.Arrays.IndexRange;
+    import Std.Arrays.Most;
     import Std.Arrays.MostAndTail;
+    import Std.Arrays.Tail;
     import Std.Core.Length;
     import Std.Diagnostics.Fact;
     import Std.Intrinsic.AND;
     import Std.Math.BitSizeI;
     import Std.Measurement.MResetEachZ;
+
+    /// Computes the AND of at least two `ctls` into `target`, keeping partial products in `helper`.
+    internal operation AndChain(ctls : Qubit[], helper : Qubit[], target : Qubit) : Unit is Adj {
+        let sources = [ctls[0]] + helper;
+        let targets = helper + [target];
+        for idx in IndexRange(targets) {
+            AND(sources[idx], ctls[idx + 1], targets[idx]);
+        }
+    }
 
 
     /// Unary iteration
@@ -49,10 +61,7 @@ namespace QDKChemistry.Utils.UnaryIteration {
         } else {
             use anc = Qubit[numControls - 1];
             within {
-                AND(ctls[0], ctls[1], anc[0]);
-                for i in 2..numControls - 1 {
-                    AND(anc[i - 2], ctls[i], anc[i - 1]);
-                }
+                AndChain(ctls, Most(anc), Tail(anc));
             } apply {
                 SinglyControlledUnaryIterationWithControl(anc[numControls - 2], address, numActions, 0, action);
             }

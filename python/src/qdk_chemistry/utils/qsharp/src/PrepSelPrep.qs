@@ -11,10 +11,12 @@
 namespace QDKChemistry.Utils.PrepSelPrep {
 
     import QDKChemistry.Utils.CircuitComposition.MakeSharedAncillaOp;
+    import QDKChemistry.Utils.UnaryIteration.AndChain;
+    import Std.Arrays.Most;
+    import Std.Arrays.Tail;
     import Std.Canon.ApplyToEachCA;
     import Std.Core.Length;
     import Std.Diagnostics.Fact;
-    import Std.Intrinsic.AND;
     import Std.Intrinsic.R;
     import Std.Math.PI;
     import QDKChemistry.Utils.PhaseGradient.PreparePhaseGradientState;
@@ -60,20 +62,12 @@ namespace QDKChemistry.Utils.PrepSelPrep {
         if nAll <= 3 {
             Controlled Z(allQubits[0..nAll - 2], allQubits[nAll - 1]);
         } else {
-            let nAnc = nAll - 2;
-            use anc = Qubit[nAnc];
-
-            AND(allQubits[0], allQubits[1], anc[0]);
-            for i in 1..nAnc - 1 {
-                AND(anc[i - 1], allQubits[i + 1], anc[i]);
+            use anc = Qubit[nAll - 2];
+            within {
+                AndChain(Most(allQubits), Most(anc), Tail(anc));
+            } apply {
+                Controlled Z([Tail(anc)], Tail(allQubits));
             }
-
-            Controlled Z([anc[nAnc - 1]], allQubits[nAll - 1]);
-
-            for i in nAnc - 1..-1..1 {
-                Adjoint AND(anc[i - 1], allQubits[i + 1], anc[i]);
-            }
-            Adjoint AND(allQubits[0], allQubits[1], anc[0]);
         }
 
         ApplyToEachCA(X, qs);
