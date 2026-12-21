@@ -195,9 +195,7 @@ TEST_F(MPSContainerTest, RejectsPhysicalBasisThatContradictsSectorLabels) {
 // SU(2) physical labels must match each state's multiplet and survive JSON.
 TEST_F(MPSContainerTest, SpinAdaptedSiteLabelsMultiplets) {
   using SBT = SymmetryBlockedTensor<3>;
-  const SymmetryAxis total_spin(
-      AxisName::TotalSpin,
-      {axes::total_spin_value(0), axes::total_spin_value(1)}, false);
+  const auto total_spin = axes::total_spin(1);
   auto symmetry = std::make_shared<const SymmetryProduct>(
       SymmetryProduct({axes::particle_number(2), total_spin}));
   const SymmetryLabel empty(
@@ -225,13 +223,19 @@ TEST_F(MPSContainerTest, SpinAdaptedSiteLabelsMultiplets) {
             Configuration::from_spin_half_string("2")});
   };
   // One doublet reduced state stands for 'u' and 'd'; '2' is not a doublet.
-  EXPECT_NO_THROW(site_with("d"));
+  EXPECT_THROW(site_with("d"), std::invalid_argument);
   EXPECT_THROW(MPSSite(tensor, {{{empty}, {empty, pair, doublet}, {doublet}}},
                        {Configuration::from_spin_half_string("0"),
                         Configuration::from_spin_half_string("u"),
                         Configuration::from_spin_half_string("2")}),
                std::invalid_argument);
   MPSContainer container({site_with("u")}, std::make_shared<ModelOrbitals>(1));
+  // Determinant contractions must not treat reduced multiplets as occupations.
+  EXPECT_THROW(
+      container.get_coefficient(Configuration::from_spin_half_string("u")),
+      std::runtime_error);
+  EXPECT_THROW(container.norm(), std::runtime_error);
+  EXPECT_THROW(container.overlap(container), std::runtime_error);
   const auto restored = MPSContainer::from_json(container.to_json());
   EXPECT_EQ(restored->sites()[0]->sector_orders(),
             container.sites()[0]->sector_orders());

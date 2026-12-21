@@ -863,6 +863,15 @@ SymmetryAxis spin(unsigned two_s, bool equivalent = true);
 SymmetryAxis particle_number(std::size_t maximum_number);
 
 /**
+ * @brief Build a non-equivalent axis of spin multiplets with 2S from zero
+ * through @p maximum_two_s, inclusive.
+ * @param maximum_two_s Twice the largest total spin.
+ * @return The total-spin axis.
+ * @throws std::length_error if the label count overflows.
+ */
+SymmetryAxis total_spin(unsigned maximum_two_s);
+
+/**
  * @brief Interned shared spin-½ value with @f$2 M_s = +1@f$.
  * @return Reference to the global @f$\alpha@f$ instance; safe to capture
  *         by @c shared_ptr.

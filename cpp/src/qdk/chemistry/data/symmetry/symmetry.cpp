@@ -753,6 +753,18 @@ std::shared_ptr<const TotalSpinValue> total_spin_value(unsigned two_s) {
   return std::make_shared<const TotalSpinValue>(two_s);
 }
 
+SymmetryAxis total_spin(unsigned maximum_two_s) {
+  std::vector<std::shared_ptr<const SymmetryAxisValue>> labels;
+  if (maximum_two_s == std::numeric_limits<unsigned>::max()) {
+    throw std::length_error("Total-spin axis has too many labels.");
+  }
+  labels.reserve(maximum_two_s + 1);
+  for (unsigned two_s = 0; two_s <= maximum_two_s; ++two_s) {
+    labels.push_back(total_spin_value(two_s));
+  }
+  return SymmetryAxis(AxisName::TotalSpin, std::move(labels), false);
+}
+
 }  // namespace axes
 
 }  // namespace qdk::chemistry::data

@@ -221,6 +221,8 @@ void bind_symmetry(nb::module_& symmetry) {
   axes.def("particle_number", &axes::particle_number, nb::arg("maximum_number"),
            "Build a particle-number axis carrying labels from zero through the "
            "maximum.");
+  axes.def("total_spin", &axes::total_spin, nb::arg("maximum_two_s"),
+           "Build a total-spin axis with 2*S from zero through the maximum.");
   axes.def(
       "alpha",
       []() { return std::const_pointer_cast<SpinValue>(axes::alpha()); },

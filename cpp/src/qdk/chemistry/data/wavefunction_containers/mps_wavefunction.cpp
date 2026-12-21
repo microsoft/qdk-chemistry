@@ -100,11 +100,13 @@ bool label_describes_state(const SymmetryLabel& label,
         }
         break;
       case AxisName::TotalSpin:
-        // One spatial orbital is a doublet when singly occupied, else a
-        // singlet; its spin-half basis state represents the whole multiplet.
-        if (state.bits_per_mode() != 2 ||
-            !value->equals(
-                TotalSpinValue(state.total_occupation() == 1 ? 1U : 0U))) {
+        // Only 'u' represents the singly occupied doublet.
+        if (state.bits_per_mode() != 2) {
+          return false;
+        }
+        if (const auto [alpha, beta] = state.get_n_electrons();
+            beta > alpha ||
+            !value->equals(TotalSpinValue(alpha > beta ? 1U : 0U))) {
           return false;
         }
         break;
@@ -286,7 +288,6 @@ void MPSSite::_validate() const {
             "MPS physical states may occupy only their first mode.");
       }
     }
-    // The two projections of a singly occupied orbital form one multiplet.
     const auto value =
         reduced ? state.total_occupation() : state.get_mode_state(0);
     if (value >= seen.size() || seen[value]) {

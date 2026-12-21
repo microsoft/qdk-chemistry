@@ -75,8 +75,9 @@ TEST(SymmetryVocabTest, TotalSpinValueRoundTripsAndDiffersFromProjection) {
   EXPECT_TRUE(restored->equals(*doublet));
   EXPECT_EQ(restored->hash(), doublet->hash());
 
-  const SymmetryAxis axis(AxisName::TotalSpin,
-                          {axes::total_spin_value(0), doublet}, false);
+  const auto axis = axes::total_spin(1);
+  EXPECT_THROW(axes::total_spin(std::numeric_limits<unsigned>::max()),
+               std::length_error);
   const SymmetryProduct product({axes::particle_number(2), axis});
   EXPECT_EQ(*SymmetryProduct::from_json(product.to_json()), product);
   const SymmetryLabel label({axes::particle_number_value(1), doublet});

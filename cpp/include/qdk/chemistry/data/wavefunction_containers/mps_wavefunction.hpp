@@ -30,9 +30,13 @@ namespace qdk::chemistry::data {
  * Labels with an SU(2) total-spin axis (AxisName::TotalSpin) mark reduced
  * (Wigner-Eckart) tensors: every index stands for one spin multiplet, e.g.
  * the physical basis ('0', 'u', '2') of sectors (N, 2S) = (0, 0), (1, 1),
- * (2, 0), where 'u' represents the singly occupied doublet. All three slots
- * must carry total spin without spin projection. A physical multiplet occurs
- * once; virtual sectors can have arbitrary multiplicity.
+ * (2, 0), where only 'u' represents the singly occupied doublet. All three
+ * slots must carry total spin without spin projection. A physical multiplet
+ * occurs once; virtual sectors can have arbitrary multiplicity. The full site
+ * amplitudes are the reduced entries @f$A@f$ times the Condon-Shortley
+ * coefficient @f$\langle S_L m_L; S_P m_P | S_R m_R\rangle@f$. Creation
+ * operators follow chain order, with
+ * @f$|2\rangle = a^\dagger_\alpha a^\dagger_\beta |{\rm vac}\rangle@f$.
  */
 class MPSSite {
  public:
