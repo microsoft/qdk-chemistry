@@ -104,7 +104,7 @@ def _params(
     """Return a Q# ``HubbardPlaquetteParams``; ``catalyzed`` false selects the ``Rz`` ladder."""
     return (
         f"{_PLAQUETTE}.HubbardPlaquetteParams({width}, {height}, {float(interaction_angle)}, "
-        f"{float(hopping_angle)}, {repetitions}, {str(use_hwp).lower()}, {cap}, {str(catalyzed).lower()})"
+        f"{float(hopping_angle)}, {repetitions}, {str(use_hwp).lower()}, {cap}, {str(catalyzed).lower()}, true)"
     )
 
 
@@ -509,6 +509,41 @@ def _assert_counts_match_the_pins(counts: Mapping[str, float], size: int) -> Non
 
 class TestBenchmarkResources:
     """Pin the logical cost the 2D Hubbard estimation notebook reports."""
+
+    def test_cached_and_uncached_logical_and_trace_counts_match(self):
+        """Compare logical and native trace counts for repeated Hubbard evolution."""
+        applications = pytest.importorskip("qdk.qre.application")
+        ids = pytest.importorskip("qdk.qre.instruction_ids")
+        container = HubbardPlaquetteContainer(
+            width=2,
+            height=2,
+            interaction_angle=0.15,
+            hopping_angle=0.2,
+            step_reps=3,
+        )
+        formula = UnitaryRepresentation(container=container)
+
+        logical_counts = []
+        trace_counts = []
+        for cached in (True, False):
+            mapper = create("controlled_circuit_mapper", "hubbard_plaquette", control_indices=[0])
+            mapper.settings().set("estimate_caching", cached)
+            factory = mapper.run(formula)._qsharp_factory
+            args = tuple(factory.parameter.values())
+            logical = get_qsharp_context().logical_counts(factory.program, *args)
+            trace = applications.QSharpApplication(factory.program, args, use_trace_backend=True).get_trace()
+            gates = trace.gate_counts
+
+            assert trace.total_qubits == logical["numQubits"]
+            assert gates[ids.CCX] == logical["cczCount"] + logical["ccixCount"]
+            assert gates[ids.RZ] == logical["rotationCount"]
+            assert gates[ids.MEAS_RESET_Z] == logical["measurementCount"]
+            logical_counts.append({key: value for key, value in logical.items() if key != "rotationDepth"})
+            # Sampled measurement corrections can change CZ counts, so compare stable resource-count gates.
+            trace_counts.append((gates[ids.CCX], gates[ids.RZ], gates[ids.MEAS_RESET_Z]))
+
+        assert logical_counts[0] == logical_counts[1]
+        assert trace_counts[0] == trace_counts[1]
 
     @pytest.mark.parametrize("size", [2, 4])
     def test_counts_match_the_pins(self, size):

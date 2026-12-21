@@ -37,6 +37,8 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
         maxBatchSize : Int,
         /// Whether to add each Hamming weight into a catalyst instead of using the `Rz` ladder.
         useCatalyst : Bool,
+        /// Whether resource estimation repeats one interior step's cost instead of tracing each step.
+        estimateCaching : Bool,
     }
 
     /// # Summary
@@ -396,16 +398,6 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
         params : HubbardPlaquetteParams,
         systems : Qubit[]
     ) : Unit is Adj + Ctl {
-        RepPlaquetteExpImpl(params, true, systems);
-    }
-
-    /// `RepPlaquetteExp`, where resource estimation with `estimateCaching` repeats one interior
-    /// step's cost instead of running every step.
-    internal operation RepPlaquetteExpImpl(
-        params : HubbardPlaquetteParams,
-        estimateCaching : Bool,
-        systems : Qubit[]
-    ) : Unit is Adj + Ctl {
         if params.repetitions > 0 {
             let sites = params.width * params.height;
             let pink = PlaquetteSection(params.width, params.height, true);
@@ -443,8 +435,8 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
                 );
 
                 if params.repetitions > 1 {
-                    // Every interior step touches the same qubits in the same order.
-                    if estimateCaching and IsResourceEstimating() {
+                    // Repeat the interior step, including its sampled measurement corrections.
+                    if params.estimateCaching and IsResourceEstimating() {
                         within {
                             RepeatEstimates(params.repetitions - 1);
                         } apply {
@@ -491,23 +483,8 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
         control : Int,
         systems : Int[]
     ) : Unit {
-        MakeRepControlledPlaquetteExpCircuitWithEstimateCaching(params, true, control, systems);
-    }
-
-    /// `MakeRepControlledPlaquetteExpCircuit` with a choice of how resource estimation runs the steps.
-    ///
-    /// With `estimateCaching`, resource estimation repeats one interior Trotter step's cost, which
-    /// keeps estimation fast and a resource trace small. Otherwise it runs every step, so the trace
-    /// lists every qubit access in execution order, as memory placement that does not expand repeated
-    /// blocks needs, at an estimation time and trace size that grow with the step count.
-    operation MakeRepControlledPlaquetteExpCircuitWithEstimateCaching(
-        params : HubbardPlaquetteParams,
-        estimateCaching : Bool,
-        control : Int,
-        systems : Int[]
-    ) : Unit {
         use qs = Qubit[MaxInt([control] + systems) + 1];
-        ControlledRepPlaquetteExpImpl(params, estimateCaching, qs[control], Subarray(systems, qs));
+        ControlledRepPlaquetteExp(params, qs[control], Subarray(systems, qs));
     }
 
     /// Applies the evolution controlled on `control`; `targets` holds the systems.
@@ -516,21 +493,12 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
         control : Qubit,
         targets : Qubit[]
     ) : Unit is Adj + Ctl {
-        ControlledRepPlaquetteExpImpl(params, true, control, targets);
-    }
-
-    internal operation ControlledRepPlaquetteExpImpl(
-        params : HubbardPlaquetteParams,
-        estimateCaching : Bool,
-        control : Qubit,
-        targets : Qubit[]
-    ) : Unit is Adj + Ctl {
         let numSystems = 2 * params.width * params.height;
         Fact(
             Length(targets) >= numSystems,
             "The targets must hold the system register."
         );
-        Controlled RepPlaquetteExpImpl([control], (params, estimateCaching, targets[0..numSystems - 1]));
+        Controlled RepPlaquetteExp([control], (params, targets[0..numSystems - 1]));
     }
 
     /// Returns `ControlledRepPlaquetteExp` as a callable.
@@ -538,14 +506,5 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
         params : HubbardPlaquetteParams
     ) : ((Qubit, Qubit[]) => Unit is Adj + Ctl) {
         ControlledRepPlaquetteExp(params, _, _)
-    }
-
-    /// Returns the controlled evolution as a callable, with the step choice of
-    /// `MakeRepControlledPlaquetteExpCircuitWithEstimateCaching`.
-    function MakeRepControlledPlaquetteExpOpWithEstimateCaching(
-        params : HubbardPlaquetteParams,
-        estimateCaching : Bool
-    ) : ((Qubit, Qubit[]) => Unit is Adj + Ctl) {
-        ControlledRepPlaquetteExpImpl(params, estimateCaching, _, _)
     }
 }

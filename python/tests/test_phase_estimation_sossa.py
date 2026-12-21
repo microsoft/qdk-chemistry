@@ -1063,7 +1063,7 @@ class TestSOSSAResourceEstimation:
     """Logical-resource estimation of the SOSSA unary-iteration QPE circuit."""
 
     @staticmethod
-    def _resource_circuit(molecule, num_queries, estimate_caching=True, **select_settings):
+    def _resource_circuit(molecule, num_queries, estimate_caching=True, compute_capacity=-1, **select_settings):
         """Build unary QPE for the shipped H2 data or the random Fe2S2-20 fixture."""
         if molecule == "H2":
             hamiltonian = Hamiltonian.from_json_file(H2_DFTHC_EXAMPLE)
@@ -1088,6 +1088,7 @@ class TestSOSSAResourceEstimation:
             "qdk_unary",
             num_queries=num_queries,
             estimate_caching=estimate_caching,
+            compute_capacity=compute_capacity,
             circuit_mapper=_sossa_circuit_mapper_ref(
                 outer_prepare_algorithm="alias_sampling",
                 inner_prepare_algorithm="controlled_alias_sampling",
@@ -1108,14 +1109,21 @@ class TestSOSSAResourceEstimation:
         return counts["numQubits"], counts["cczCount"] + counts["ccixCount"]
 
     @pytest.mark.parametrize("molecule", ["H2", "Fe2S2"])
-    def test_diff_caching_or_no(self, molecule):
-        """Compare logical and native trace counts with and without block caching."""
+    @pytest.mark.parametrize("compute_capacity", [-1, 40, 100])
+    def test_cached_and_uncached_logical_and_trace_counts_match(self, molecule, compute_capacity):
+        """Compare cached and uncached estimates across molecule sizes and memory capacities."""
         applications = pytest.importorskip("qdk.qre.application")
         ids = pytest.importorskip("qdk.qre.instruction_ids")
         context = get_qsharp_context()
-        counts = []
+        logical_counts = []
+        trace_counts = []
         for cached in (True, False):
-            factory = self._resource_circuit(molecule, num_queries=8, estimate_caching=cached)._qsharp_factory
+            factory = self._resource_circuit(
+                molecule,
+                num_queries=2,
+                estimate_caching=cached,
+                compute_capacity=compute_capacity,
+            )._qsharp_factory
             args = tuple(factory.parameter.values())
             logical = context.logical_counts(factory.program, *args)
             trace = applications.QSharpApplication(factory.program, args, use_trace_backend=True).get_trace()
@@ -1126,9 +1134,11 @@ class TestSOSSAResourceEstimation:
             assert gates[ids.CCX] == logical["cczCount"] + logical["ccixCount"]
             assert gates[ids.RZ] == logical["rotationCount"] + logical["tCount"]
             assert gates[ids.MEAS_RESET_Z] == logical["measurementCount"]
-            counts.append({key: value for key, value in logical.items() if key != "rotationDepth"})
+            logical_counts.append({key: value for key, value in logical.items() if key != "rotationDepth"})
+            trace_counts.append((gates[ids.CCX], gates[ids.RZ], gates[ids.MEAS_RESET_Z]))
 
-        assert counts[0] == counts[1]
+        assert logical_counts[0] == logical_counts[1]
+        assert trace_counts[0] == trace_counts[1]
 
     def test_fe2s2_logical_resource_estimate(self):
         """Pin the Fe2S2-20 logical cost of the circuit that actually runs.

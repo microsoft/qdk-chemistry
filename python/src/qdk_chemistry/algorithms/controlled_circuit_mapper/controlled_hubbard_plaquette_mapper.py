@@ -130,8 +130,7 @@ class ControlledHubbardPlaquetteMapper(ControlledCircuitMapper):
                 f"max_hamming_weight_phasing_batch_size must be -1 or a positive integer. Got {max_batch_size}."
             )
 
-        # Only the lattice shape, the layer angles and the phasing settings cross the boundary;
-        # the tilings and spin pairings are derived in Q# from the shape.
+        # The tilings and spin pairings are derived in Q# from the lattice shape.
         params = QSHARP_UTILS.HubbardPlaquette.HubbardPlaquetteParams(
             width=container.width,
             height=container.height,
@@ -141,21 +140,14 @@ class ControlledHubbardPlaquetteMapper(ControlledCircuitMapper):
             useHammingWeightPhasing=use_hamming_weight_phasing,
             maxBatchSize=max_batch_size,
             useCatalyst=self._settings.get("hamming_weight_phasing_method") == "catalyst",
+            estimateCaching=bool(self._settings.get("estimate_caching")),
         )
         targets = self._get_target_indices(evolution)
-        estimate_caching = bool(self._settings.get("estimate_caching"))
         return Circuit(
             qsharp_factory=QsharpFactoryData(
-                program=QSHARP_UTILS.HubbardPlaquette.MakeRepControlledPlaquetteExpCircuitWithEstimateCaching,
-                parameter={
-                    "params": params,
-                    "estimateCaching": estimate_caching,
-                    "control": control_indices[0],
-                    "systems": targets,
-                },
+                program=QSHARP_UTILS.HubbardPlaquette.MakeRepControlledPlaquetteExpCircuit,
+                parameter={"params": params, "control": control_indices[0], "systems": targets},
             ),
-            qsharp_op=QSHARP_UTILS.HubbardPlaquette.MakeRepControlledPlaquetteExpOpWithEstimateCaching(
-                params, estimate_caching
-            ),
+            qsharp_op=QSHARP_UTILS.HubbardPlaquette.MakeRepControlledPlaquetteExpOp(params),
             num_qubits=1 + container.num_qubits,
         )
