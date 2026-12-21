@@ -59,7 +59,7 @@ namespace QDKChemistry.TestUtils.UnaryPhaseEstimationTests {
         };
     }
 
-    operation TestSignedPowerScheduleResources(numQueries : Int, useOptimizedSchedule : Bool) : Unit {
+    operation TestSignedPowerScheduleResources(numQueries : Int, cacheBlockEncoding : Bool) : Unit {
         let numAddressQubits = AddressQubits(numQueries + 1);
         use qs = Qubit[numAddressQubits + 1];
         let address = qs[0..numAddressQubits - 1];
@@ -67,9 +67,7 @@ namespace QDKChemistry.TestUtils.UnaryPhaseEstimationTests {
         let applyBlockEncoding = (register) => T(register[0]);
         let applyReflection = (register) => Z(register[0]);
 
-        let block = useOptimizedSchedule
-            ? MakeCachedBlockEncodingOp("TestUnaryBlockT", applyBlockEncoding)
-            | applyBlockEncoding;
+        let block = cacheBlockEncoding ? MakeCachedBlockEncodingOp(applyBlockEncoding) | applyBlockEncoding;
         ApplySignedPowerSchedule(block, applyReflection, numQueries, address, targets);
 
         ResetAll(qs);

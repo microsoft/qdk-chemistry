@@ -5,8 +5,6 @@
 # Licensed under the MIT License. See LICENSE.txt in the project root for license information.
 # --------------------------------------------------------------------------------------------
 
-from dataclasses import asdict
-
 import numpy as np
 
 from qdk_chemistry.data import AlgorithmRef, Circuit, HamiltonianDescription
@@ -247,16 +245,7 @@ class QdkUnaryQpeCircuitBuilder(QpeCircuitBuilder):
         if block_encoding_op is None:
             raise RuntimeError("Block encoding has no Q# operation.")
         if compute_capacity == -1 and num_queries > 1 and self._settings.get("cache_block_encoding"):
-            if isinstance(block_encoding_container, LCUContainer):
-                select = block_encoding_container.select
-                select_data = asdict(select)
-                select_data["phases"] = [int(sign) for sign in select.phases]
-                cache_key = mapper.hash(block_encoding_container.prepare, select_data)
-            else:
-                cache_key = mapper.hash(block_unitary)
-            block_encoding_op = QSHARP_UTILS.UnaryPhaseEstimation.MakeCachedBlockEncodingOp(
-                f"UnaryQPEBlock_{cache_key}", block_encoding_op
-            )
+            block_encoding_op = QSHARP_UTILS.UnaryPhaseEstimation.MakeCachedBlockEncodingOp(block_encoding_op)
         state_prep_op = state_preparation._qsharp_op  # noqa: SLF001
         if state_prep_op is None:
             raise RuntimeError("State preparation has no Q# operation.")

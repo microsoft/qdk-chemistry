@@ -20,20 +20,17 @@ namespace QDKChemistry.Utils.UnaryPhaseEstimation {
         return AddressQubits(numQueries + 1);
     }
 
-    internal operation ApplyCachedBlockEncoding(
-        cacheName : String,
-        block : Qubit[] => Unit is Adj,
-        targets : Qubit[],
-    ) : Unit is Adj {
+    // An estimate cache lasts for one estimate, and a unary QPE circuit caches only its block encoding.
+    internal operation ApplyCachedBlockEncoding(block : Qubit[] => Unit is Adj, targets : Qubit[]) : Unit is Adj {
         body (...) {
-            if BeginEstimateCaching(cacheName, 0) {
+            if BeginEstimateCaching("UnaryPhaseEstimation.BlockEncoding", 0) {
                 block(targets);
                 EndEstimateCaching();
             }
         }
         // A generated adjoint would end the cache region before applying the block.
         adjoint (...) {
-            if BeginEstimateCaching(cacheName, 1) {
+            if BeginEstimateCaching("UnaryPhaseEstimation.BlockEncoding", 1) {
                 Adjoint block(targets);
                 EndEstimateCaching();
             }
@@ -41,10 +38,8 @@ namespace QDKChemistry.Utils.UnaryPhaseEstimation {
     }
 
     /// Cache only the logical cost of `block`. Native traces still visit every invocation.
-    internal function MakeCachedBlockEncodingOp(
-        cacheName : String, block : Qubit[] => Unit is Adj
-    ) : (Qubit[] => Unit is Adj) {
-        ApplyCachedBlockEncoding(cacheName, block, _)
+    function MakeCachedBlockEncodingOp(block : Qubit[] => Unit is Adj) : (Qubit[] => Unit is Adj) {
+        ApplyCachedBlockEncoding(block, _)
     }
 
     /// Applies `numQueries` self-inverse blocks, omitting the one reflection `phaseReg` selects.
