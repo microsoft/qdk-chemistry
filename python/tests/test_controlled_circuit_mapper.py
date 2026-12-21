@@ -22,7 +22,8 @@ from qdk_chemistry.algorithms import create
 from qdk_chemistry.algorithms.controlled_circuit_mapper.controlled_pauli_sequence_mapper import (
     ControlledPauliSequenceMapper,
 )
-from qdk_chemistry.data import LatticeGraph
+from qdk_chemistry.algorithms.state_preparation import identity_state_prep
+from qdk_chemistry.data import AlgorithmRef, LatticeGraph
 from qdk_chemistry.data.circuit import Circuit
 from qdk_chemistry.data.unitary_representation.base import UnitaryRepresentation
 from qdk_chemistry.data.unitary_representation.containers.pauli_product_formula import (
@@ -31,7 +32,7 @@ from qdk_chemistry.data.unitary_representation.containers.pauli_product_formula 
 )
 from qdk_chemistry.plugins.qiskit import QDK_CHEMISTRY_HAS_QISKIT
 from qdk_chemistry.utils.model_hamiltonians import create_heisenberg_hamiltonian, create_ising_hamiltonian
-from qdk_chemistry.utils.qsharp import get_qsharp_context
+from qdk_chemistry.utils.qsharp import get_qsharp_context, use_qsharp_context
 
 from .helpers import (
     apply_operation,
@@ -418,6 +419,32 @@ class TestHammingWeightPhasing:
         state = np.kron(np.ones(2) / np.sqrt(2), system)
         actual = apply_operation(circuit._qsharp_op, state, split_control=True)
         assert_states_match_up_to_global_phase(actual, controlled_product_formula_state(container, state), 1e-10)
+
+    @pytest.mark.parametrize("qpe", [False, True])
+    def test_cached_and_uncached_counts_match(self, qsharp_test_context, qsharp_uncached_test_context, qpe) -> None:
+        """Cached phased Trotter steps count the same logical resources as running every step."""
+        hamiltonian = create_ising_hamiltonian(LatticeGraph.chain(8, periodic=True), j=1.0, h=0.5)
+        trotter = {"order": 2, "num_divisions": 4, "time": 0.3}
+        counts = []
+        for context in (qsharp_test_context, qsharp_uncached_test_context):
+            with use_qsharp_context(context):
+                if qpe:
+                    circuit = create(
+                        "qpe_circuit_builder",
+                        "qdk_standard",
+                        num_bits=3,
+                        unitary_builder=AlgorithmRef("hamiltonian_unitary_builder", "trotter", **trotter),
+                        controlled_circuit_mapper=AlgorithmRef(
+                            "controlled_circuit_mapper", "pauli_sequence", use_hamming_weight_phasing=True
+                        ),
+                    ).run(identity_state_prep(8), hamiltonian)[0]
+                else:
+                    unitary = create("hamiltonian_unitary_builder", "trotter", **trotter).run(hamiltonian)
+                    mapper = create("controlled_circuit_mapper", "pauli_sequence", use_hamming_weight_phasing=True)
+                    circuit = mapper.run(unitary)
+            logical = circuit.estimate().logical_counts
+            counts.append({key: value for key, value in logical.items() if key != "rotationDepth"})
+        assert counts[0] == counts[1]
 
     @pytest.mark.parametrize("name", ["pauli_sequence", "cswap_pauli_sequence"])
     def test_phasing_needs_layer_offsets(self, name: str) -> None:
