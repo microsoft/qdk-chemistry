@@ -296,6 +296,8 @@ The input amplitudes multiply creation operators in chain order, with alpha befo
 The circuit applies the fermionic signs needed to put the modes in Jordan-Wigner order, with all alpha modes before all beta modes for spatial orbitals.
 
 For charge- and spin-adapted inputs, use left-canonical reduced tensors with the center on the last site :cite:`Hennefarth2026`.
+Select ``unitary_synthesis_block_sparse`` as shown below to exploit the reduced tensors' symmetry blocks.
+Use restricted orbitals with the same active indices in both spin channels.
 Label all three indices by particle number and total spin :math:`(N,2S)` and order the physical multiplets as empty, singly occupied and doubly occupied.
 The left boundary is the vacuum and the right boundary specifies the physical target sector, without an auxiliary spin for singlet embedding.
 Spin-resolved active counts select :math:`M_S=(N_\alpha-N_\beta)/2`; otherwise the circuit prepares :math:`M_S=S`.

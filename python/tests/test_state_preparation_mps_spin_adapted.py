@@ -15,11 +15,22 @@ import pytest
 from scipy import sparse
 
 from qdk_chemistry.algorithms import create
-from qdk_chemistry.data import Configuration, ModelOrbitals, MPSContainer, MPSSite, QubitOperator, Wavefunction
+from qdk_chemistry.data import (
+    Configuration,
+    LatticeGraph,
+    MajoranaMapping,
+    ModelOrbitals,
+    MPSContainer,
+    MPSSite,
+    Orbitals,
+    QubitOperator,
+    Wavefunction,
+)
 from qdk_chemistry.data import symmetry as sym
+from qdk_chemistry.utils.model_hamiltonians import create_hubbard_hamiltonian
 from qdk_chemistry.utils.qsharp import QSHARP_UTILS, get_qsharp_context, use_qsharp_context
 
-from .helpers import apply_operation, create_test_orbitals
+from .helpers import apply_operation, create_test_basis_set, create_test_orbitals
 from .test_state_preparation_mps import _FIXTURES, _fixture_site_tensors, _target_state, make_mps, synthesis_ref
 
 _PRECISION = 10
@@ -95,14 +106,7 @@ def _container(sites: list, orthogonality_center: int | None = None, counts=None
     labels = [label for blocks in sites for block_labels, _ in blocks for label in block_labels]
     labels.extend(physical)
     product = sym.SymmetryProduct(
-        [
-            sym.axes.particle_number(max(n for n, _ in labels)),
-            sym.SymmetryAxis(
-                sym.AxisName.TotalSpin,
-                [sym.TotalSpinValue(s) for s in range(max(s for _, s in labels) + 1)],
-                False,
-            ),
-        ]
+        [sym.axes.particle_number(max(n for n, _ in labels)), sym.axes.total_spin(max(s for _, s in labels))]
     )
     physical_order = [_label(*key) for key in physical]
     # Each bond holds the sectors that either neighbouring site uses, in sorted (N, 2S) order.
@@ -279,6 +283,45 @@ def test_folded_h2_singlet_has_ground_state_energy(mapper):
 
 
 @_MAPPERS
+def test_hubbard_triplet_matches_cas(mapper):
+    """The uncoupled M_S=0 triplet is an eigenstate at the independently solved M_S=1 energy."""
+    hamiltonian = create_hubbard_hamiltonian(LatticeGraph.chain(2), epsilon=-0.5, t=1.0, U=4.0)
+    energy, _ = create("multi_configuration_calculator", "macis_cas").run(hamiltonian, 2, 0)
+    matrix = create("qubit_mapper", "qdk").run(hamiltonian, MajoranaMapping.jordan_wigner(num_modes=4)).to_matrix()
+    sites = [[([(i, i), (1, 1), (i + 1, i + 1)], np.ones((1, 1)))] for i in range(2)]
+    state = _prepare(_container(sites, counts=(1, 1)), mapper).reshape((2,) * 4).transpose().reshape(-1)
+    # A wrong relative sign has the same expectation but couples to double occupations.
+    np.testing.assert_allclose(np.abs(state[[6, 9]]) ** 2, 0.5, atol=1e-10)
+    np.testing.assert_allclose(matrix @ state, energy * state, atol=1e-10)
+
+
+@_MAPPERS
+@pytest.mark.parametrize("counts", [(3, 0), (0, 3)])
+def test_fully_polarized_product(mapper, counts):
+    """Extremal spin projections prepare the correct spin block without a rotation lookup."""
+    sites = [[([(i, i), (1, 1), (i + 1, i + 1)], np.ones((1, 1)))] for i in range(3)]
+    circuit = create("state_prep", "matrix_product_state", unitary_synthesis=synthesis_ref(mapper)).run(
+        Wavefunction(_container(sites, counts=counts, order=(1, 0, 2)))
+    )
+    state = apply_operation(circuit._qsharp_op, np.eye(1, 64).ravel())
+    assert abs(state[0b111000 if counts[0] else 0b000111]) ** 2 == pytest.approx(1.0)
+    # The physical estimator requires at least one magic state or measurement.
+    factory = circuit._qsharp_factory
+    resources = get_qsharp_context().logical_counts(factory.program, *factory.parameter.values())
+    assert resources["cczCount"] == resources["ccixCount"] == resources["rotationCount"] == 0
+
+
+@_MAPPERS
+def test_reduced_mps_exports_qir(mapper):
+    """The spin-uncoupling circuit compiles to QIR for a reversed orbital order."""
+    sites, _ = _h2_sites()
+    circuit = create("state_prep", "matrix_product_state", unitary_synthesis=synthesis_ref(mapper)).run(
+        Wavefunction(_container(sites, order=(1, 0)))
+    )
+    assert str(circuit.get_qir())
+
+
+@_MAPPERS
 def test_matches_dense_matrix_product_state(mapper):
     """The spin-adapted circuit and the dense circuit on the determinant form prepare the same state."""
     # Three sites suffice to exercise all four fusion channels.
@@ -355,6 +398,25 @@ def test_input_validation(options, match):
         create("state_prep", "matrix_product_state").run(
             Wavefunction(_container(_random_sites(*_RANDOM["doublet"]), **options))
         )
+
+
+@_MAPPERS
+def test_rejects_mismatched_spin_orbitals(mapper):
+    """A spin doublet requires the same ordered active spatial orbitals in both spin channels."""
+    sites = _container(_h2_sites()[0]).sites()
+    swapped = Orbitals(np.eye(2), np.eye(2)[::-1].copy(), None, None, None, create_test_basis_set(2))
+    mismatched = Orbitals(
+        np.eye(3),
+        None,
+        None,
+        create_test_basis_set(3),
+        sym.spin_index_set(3, [0, 1], [1, 2], equivalent=False),
+        sym.spin_index_set(3, [], [], equivalent=False),
+    )
+    for orbitals in (swapped, mismatched):
+        container = MPSContainer(sites, orbitals, orthogonality_center=1)
+        with pytest.raises(ValueError, match="common alpha and beta"):
+            _prepare(container, mapper)
 
 
 @_MAPPERS

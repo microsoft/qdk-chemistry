@@ -15,6 +15,7 @@ namespace QDKChemistry.Utils.MPSStatePrep {
     import Std.Arrays.Reversed;
     import Std.Arrays.Sorted;
     import Std.Arrays.Subarray;
+    import Std.Canon.ApplyToEachA;
     import Std.Convert.IntAsDouble;
     import Std.Diagnostics.Fact;
     import Std.Math.ArcCos;
@@ -193,33 +194,36 @@ namespace QDKChemistry.Utils.MPSStatePrep {
         ApplyMPSFermionicOrderSigns(siteToOrbitalOrder, state);
     }
 
-    /// Prepares the MPS on the first `numStateQubits` qubits, leaving any later ones untouched.
-    internal operation PrepareMPSOnState(
-        numStateQubits : Int,
-        rotationBitPrecision : Int,
-        prepare : (Qubit[], Qubit[]) => Unit is Adj,
-        state : Qubit[]
-    ) : Unit is Adj {
-        use phaseGradient = Qubit[rotationBitPrecision];
-        within {
-            PreparePhaseGradientState(phaseGradient);
-        } apply {
-            prepare(state[...numStateQubits - 1], phaseGradient);
-        }
-    }
-
-    /// Applies `prepare` to `[state | phaseGradient]` with a caller-prepared phase gradient.
+    /// Prepares the state prefix, optionally using a caller-prepared trailing phase gradient.
     internal operation PrepareMPSOnRegister(
         numStateQubits : Int,
+        twoProjection : Int,
         rotationBitPrecision : Int,
+        sharedGradient : Bool,
         prepare : (Qubit[], Qubit[]) => Unit is Adj,
         qs : Qubit[]
     ) : Unit is Adj {
         Fact(
-            Length(qs) == numStateQubits + rotationBitPrecision,
-            "The register must hold the MPS state followed by the phase gradient."
+            sharedGradient ? Length(qs) == numStateQubits + rotationBitPrecision | Length(qs) >= numStateQubits,
+            "The register must hold the MPS state and any requested shared phase gradient."
         );
-        prepare(qs[...numStateQubits - 1], qs[numStateQubits...]);
+        let state = qs[...numStateQubits - 1];
+        // At |2M| = number of spatial orbitals, every orbital is singly occupied
+        // with the same spin. The site permutation contributes only a global sign.
+        if 2 * twoProjection == numStateQubits {
+            ApplyToEachA(X, state[...twoProjection - 1]);
+        } elif -2 * twoProjection == numStateQubits {
+            ApplyToEachA(X, state[-twoProjection...]);
+        } elif sharedGradient {
+            prepare(state, qs[numStateQubits...]);
+        } else {
+            use phaseGradient = Qubit[rotationBitPrecision];
+            within {
+                PreparePhaseGradientState(phaseGradient);
+            } apply {
+                prepare(state, phaseGradient);
+            }
+        }
     }
 
     /// Parameters of a composable MPS sequential state preparation with dense site isometries.
@@ -243,14 +247,16 @@ namespace QDKChemistry.Utils.MPSStatePrep {
             ApplyDenseIsometry, state, params.numBondQubits, params.spinBits, params.twoProjection, params.maxSwapBits, phaseGradient);
     }
 
-    /// Returns `MPSSequential` on the state register, with its own phase gradient; see `PrepareMPSOnState`.
+    /// Returns `MPSSequential` on the state register, with its own phase gradient.
     function MakeMPSSequentialOp(params : MPSSequentialParams) : Qubit[] => Unit is Adj {
-        PrepareMPSOnState(params.numQubitsPerSite * params.numSites, params.rotationBitPrecision, MPSSequential(params, _, _), _)
+        PrepareMPSOnRegister(params.numQubitsPerSite * params.numSites, params.twoProjection,
+            params.rotationBitPrecision, false, MPSSequential(params, _, _), _)
     }
 
     /// Returns `MPSSequential` on `[state | phaseGradient]`; see `PrepareMPSOnRegister`.
     function MakeMPSSequentialOpWithPhaseGradient(params : MPSSequentialParams) : Qubit[] => Unit is Adj {
-        PrepareMPSOnRegister(params.numQubitsPerSite * params.numSites, params.rotationBitPrecision, MPSSequential(params, _, _), _)
+        PrepareMPSOnRegister(params.numQubitsPerSite * params.numSites, params.twoProjection,
+            params.rotationBitPrecision, true, MPSSequential(params, _, _), _)
     }
 
     /// Circuit entry point for `MPSSequential`, leaving the state on the allocated qubits.
@@ -280,14 +286,16 @@ namespace QDKChemistry.Utils.MPSStatePrep {
             ApplySparseIsometry, state, params.numBondQubits, params.spinBits, params.twoProjection, params.maxSwapBits, phaseGradient);
     }
 
-    /// Returns `MPSSparse` on the state register, with its own phase gradient; see `PrepareMPSOnState`.
+    /// Returns `MPSSparse` on the state register, with its own phase gradient.
     function MakeMPSSparseOp(params : MPSSparseParams) : Qubit[] => Unit is Adj {
-        PrepareMPSOnState(params.numQubitsPerSite * params.numSites, params.rotationBitPrecision, MPSSparse(params, _, _), _)
+        PrepareMPSOnRegister(params.numQubitsPerSite * params.numSites, params.twoProjection,
+            params.rotationBitPrecision, false, MPSSparse(params, _, _), _)
     }
 
     /// Returns `MPSSparse` on `[state | phaseGradient]`; see `PrepareMPSOnRegister`.
     function MakeMPSSparseOpWithPhaseGradient(params : MPSSparseParams) : Qubit[] => Unit is Adj {
-        PrepareMPSOnRegister(params.numQubitsPerSite * params.numSites, params.rotationBitPrecision, MPSSparse(params, _, _), _)
+        PrepareMPSOnRegister(params.numQubitsPerSite * params.numSites, params.twoProjection,
+            params.rotationBitPrecision, true, MPSSparse(params, _, _), _)
     }
 
     /// Circuit entry point for `MPSSparse`, leaving the state on the allocated qubits.

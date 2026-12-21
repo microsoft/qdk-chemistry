@@ -27,6 +27,7 @@ from qdk_chemistry.data import (
     UnitaryRepresentation,
     Wavefunction,
 )
+from qdk_chemistry.data._spin_channels import spin_channel_indices
 from qdk_chemistry.data.circuit import Circuit, CircuitMetadata, QsharpFactoryData
 from qdk_chemistry.data.symmetry import (
     AxisName,
@@ -158,6 +159,12 @@ class MatrixProductStatePreparation(StatePreparation):
         spin_adapted = mps_sites[0].physical_sector_order()[0].has(AxisName.TotalSpin)
         spin_bits = two_projection = 0
         if spin_adapted:
+            orbitals = mps.get_orbitals()
+            active = orbitals.active_indices()
+            if not orbitals.is_restricted() or not np.array_equal(
+                spin_channel_indices(active, axes.alpha()), spin_channel_indices(active, axes.beta())
+            ):
+                raise ValueError("Spin-adapted MPS preparation requires a common alpha and beta active orbital basis.")
             if mps.orthogonality_center() != len(mps_sites) - 1:
                 raise ValueError(
                     "Spin-adapted MPS preparation requires a left-canonical MPS with center on the last site."
