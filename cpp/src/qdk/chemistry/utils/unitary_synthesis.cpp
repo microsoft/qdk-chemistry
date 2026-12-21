@@ -168,6 +168,10 @@ dense_isometry_synthesis(const Eigen::MatrixXd& isometry,
   Eigen::MatrixXd ucr_angles = Eigen::MatrixXd::Zero(num_csds, chi);
   std::vector<Eigen::MatrixXd> u1(num_csds, Eigen::MatrixXd(chi, chi)),
       u2 = u1, vt(num_csds);
+  const auto needs_rotation = [chi](double alpha, double beta, double gamma) {
+    return std::min(alpha, beta) >= 1.0e-24 &&
+           std::abs(gamma) > 1.0e-15 * chi * std::sqrt(alpha * beta);
+  };
   for (Eigen::Index j = 0; j < num_csds; ++j) {
     // CSD [A; B] V = diag(U1, U2) [C; S] by one-sided Jacobi on A, then on the
     // columns of B with S <= C (Van Loan, Numer. Math. 46, 479), which keeps
@@ -175,14 +179,20 @@ dense_isometry_synthesis(const Eigen::MatrixXd& isometry,
     Eigen::MatrixXd& m = inputs[j];
     const Eigen::Index width = m.cols();
     Eigen::MatrixXd v(width, width);
-    // For wide inputs the SVD saves Jacobi sweeps. Skip it if the columns
-    // are already orthogonal: sorting singular values can add permutations.
+    // A global SVD can mix independent groups or sort noise-level columns.
+    // Seed only when Jacobi would rotate every pair in the top half.
     bool use_svd = width >= 32;
     if (use_svd) {
-      v.setZero();
       blas::syrk(blas::Layout::ColMajor, blas::Uplo::Upper, blas::Op::Trans,
                  width, chi, 1.0, m.data(), 2 * chi, 0.0, v.data(), width);
-      use_svd = !v.isDiagonal();
+      for (Eigen::Index k = 1; use_svd && k < width; ++k) {
+        for (Eigen::Index i = 0; i < k; ++i) {
+          if (!needs_rotation(v(i, i), v(k, k), v(i, k))) {
+            use_svd = false;
+            break;
+          }
+        }
+      }
     }
     if (use_svd) {
       // Start Jacobi near convergence: the right singular vectors of the
@@ -220,10 +230,7 @@ dense_isometry_synthesis(const Eigen::MatrixXd& isometry,
             const auto b = m.col(active[k]).segment(offset, chi);
             const double alpha = a.squaredNorm(), beta = b.squaredNorm();
             const double gamma = a.dot(b);
-            if (std::min(alpha, beta) < 1.0e-24 ||
-                !(std::abs(gamma) > 1.0e-15 * chi * std::sqrt(alpha * beta))) {
-              continue;
-            }
+            if (!needs_rotation(alpha, beta, gamma)) continue;
             rotated = 1;
             const double zeta = (beta - alpha) / (2.0 * gamma);
             const double t = std::copysign(1.0, zeta) /
