@@ -1040,6 +1040,28 @@ class TestSelectFullFidelity:
         bell = qsharp_test_context.logical_counts(select, {**data, "bellParitySpinSwap": True}, 0, 0, True, [])
         assert bell["numQubits"] == default["numQubits"]
 
+    def test_paired_givens_access_order(self, qsharp_test_context):
+        """Check the ordered CNOTs, including a shared bit, a missing angle, and an unpaired final vector."""
+        data = self._select_data(3, 4, num_bases=2, one_hot=True, one_hot_pairs=True)
+        unit = math.tau / 16
+        data["oneHotAngles"] = [[unit], [unit, 2 * unit], [0.0, 2 * unit], [unit, 0.0], [unit, unit]]
+        steps = qsharp_test_context.code.QDKChemistry.Utils.SOSSAWalk.PairedSteps(data, 2)
+
+        # Even and odd indices target ctrl and u, respectively. Reordering them can change LRU traffic.
+        assert steps[0] == [([0, 1, 2, 5], [0]), ([], []), ([], [])]
+        assert steps[1] == [([5], []), ([0, 3], []), ([], [])]
+
+    @pytest.mark.parametrize("lookup_method", ["select", "skew_tree"])
+    def test_paired_givens_odd_tail(self, qsharp_test_context, lookup_method):
+        """The last, unpaired SF row must rotate the same state as an unpaired one-hot SELECT."""
+        data = self._select_data(2, 4, num_bases=3, lookup_method=lookup_method, one_hot=True)
+        data["oneHotAngles"][-1] = [math.pi / 4]
+        angles = np.random.default_rng(7).uniform(0.3, 2.8, size=8).tolist()
+        expected = self._run_select(qsharp_test_context, data, 2, 2, True, angles)
+        data["oneHotPairedVectors"] = True
+        actual = self._run_select(qsharp_test_context, data, 2, 2, True, angles)
+        assert abs(np.vdot(expected, actual)) == pytest.approx(1.0, abs=1e-9)
+
     def test_one_hot_vector_pairing_reduces_peak_width(self, qsharp_test_context):
         """Check paired-vector qubit savings and compressed-word Toffoli counts."""
         select = qsharp_test_context.code.QDKChemistry.TestUtils.SOSSAWalkTests.TestSelectOnSystemState

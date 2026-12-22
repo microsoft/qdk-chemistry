@@ -15,7 +15,6 @@
 
 namespace QDKChemistry.Utils.SOSSAWalk {
 
-    import Std.Arrays.Any;
     import Std.Arrays.Filtered;
     import Std.Arrays.Flattened;
     import Std.Arrays.ForEach;
@@ -406,6 +405,20 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         systemReg : Qubit[],
         phaseGradientReg : Qubit[],
     ) : Unit is Adj + Ctl {
+        let steps = usePhaseGradient ? PairedSteps(params, params.numOrbitals - 1) | [];
+        SelectWithSteps(params, steps, usePhaseGradient, outerReg, innerReg, spinReg, systemReg, phaseGradientReg);
+    }
+
+    internal operation SelectWithSteps(
+        params : SelectParams,
+        steps : (Int[], Int[])[][],
+        usePhaseGradient : Bool,
+        outerReg : Qubit[],
+        innerReg : Qubit[],
+        spinReg : Qubit[],
+        systemReg : Qubit[],
+        phaseGradientReg : Qubit[],
+    ) : Unit is Adj + Ctl {
         let N = params.numOrbitals;
         let numSF = params.numRanks * params.numCopies;
         let Xo = N + numSF;
@@ -448,8 +461,9 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         // Givens rotations: basis change to localize amplitude on qubit 0, around the Majorana operator.
         let rotatedMajorana : (Unit => Unit is Adj + Ctl) = () => {
             if usePhaseGradient {
-                WithGivensRotationsQROM(
+                WithGivensSteps(
                     params,
+                    steps,
                     N,
                     numBp1,
                     numRotAngles,
@@ -983,6 +997,28 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         bEqBQubit : Qubit[],
         action : (Unit => Unit is Adj + Ctl),
     ) : Unit is Adj + Ctl {
+        WithGivensSteps(
+            params, PairedSteps(params, numRotAngles), N, numBp1, numRotAngles,
+            isSF, xoReg, bReg, rBits, sysRegDown, sysRegUp, phaseGradientReg, bEqBQubit, action
+        );
+    }
+
+    internal operation WithGivensSteps(
+        params : SelectParams,
+        steps : (Int[], Int[])[][],
+        N : Int,
+        numBp1 : Int,
+        numRotAngles : Int,
+        isSF : Qubit,
+        xoReg : Qubit[],
+        bReg : Qubit[],
+        rBits : Qubit[],
+        sysRegDown : Qubit[],
+        sysRegUp : Qubit[],
+        phaseGradientReg : Qubit[],
+        bEqBQubit : Qubit[],
+        action : (Unit => Unit is Adj + Ctl),
+    ) : Unit is Adj + Ctl {
         let bRot = params.rotationBitPrecision;
         // Range reduction to [0, π) makes the full-angle word's top bit zero.
         let wordBits = bRot - 1;
@@ -1035,13 +1071,6 @@ namespace QDKChemistry.Utils.SOSSAWalk {
                         CNOT(oneHot[numSlots + numSelect], flag);
                     }
                     for j in numRotAngles - 1..-1..0 {
-                        let words = MappedOverRange(
-                            v -> {
-                                let angles = params.oneHotAngles[v];
-                                IntAsBoolArray(QuantizeGivensAngle(j < Length(angles) ? angles[j] | 0.0, bRot), wordBits)
-                            },
-                            0..numVectors - 1
-                        );
                         if paired {
                             let (p, c) = (j, j + 1);
                             ApplyPairedOneHotGivensStep(
@@ -1050,11 +1079,11 @@ namespace QDKChemistry.Utils.SOSSAWalk {
                                 sysRegDown,
                                 oneHot[0..numSlots - 1],
                                 oneHot[numSlots],
-                                MappedOverRange(q -> words[2 * q], 0..numSlots - 1),
-                                MappedOverRange(q -> 2 * q + 1 < numVectors ? words[2 * q + 1] | [false, size = wordBits], 0..numSlots - 1),
+                                steps[j],
                                 phaseGradientReg
                             );
                         } else {
+                            let words = OneHotWords(params, j);
                             use word = Qubit[wordBits];
                             within {
                                 for v in 0..numVectors - 1 {
@@ -1305,6 +1334,38 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         }
     }
 
+    internal function OneHotWords(params : SelectParams, j : Int) : Bool[][] {
+        let bRot = params.rotationBitPrecision;
+        return MappedOverRange(v -> {
+            let angles = params.oneHotAngles[v];
+            IntAsBoolArray(QuantizeGivensAngle(j < Length(angles) ? angles[j] | 0.0, bRot), bRot - 1)
+        }, IndexRange(params.oneHotAngles));
+    }
+
+    /// For each angle and bit, encode a CNOT from pair q to ctrl as 2q and to u as 2q+1.
+    /// The second list gives the pairs that also toggle the result after the AND.
+    internal function PairedSteps(params : SelectParams, count : Int) : (Int[], Int[])[][] {
+        if not params.oneHotPairedVectors or IsEmpty(params.oneHotDQIndex) {
+            return [];
+        }
+        return MappedOverRange(j -> {
+            let words = OneHotWords(params, j);
+            MappedOverRange(k -> {
+                mutable active = [];
+                mutable both = [];
+                for q in 0..(Length(words) + 1) / 2 - 1 {
+                    let first = words[2 * q][k];
+                    let second = 2 * q + 1 < Length(words) and words[2 * q + 1][k];
+                    // Preserve the original per-pair access order: ctrl before u.
+                    if second { set active += [2 * q]; }
+                    if first { set active += [2 * q + 1]; }
+                    if first and second { set both += [q]; }
+                }
+                (active, both)
+            }, 0..params.rotationBitPrecision - 2)
+        }, 0..count - 1);
+    }
+
     /// One controlled-adder Givens step whose full-angle word comes from a paired one-hot register: bit k
     /// enters the gradient as (c ⊕ u ⊕ x1)(u ⊕ x0) ⊕ x01 with u = c·s (:cite:`Shirobokov2026` Eq. 23), where
     /// x0, x1 and x01 are the parities of the `oneHotPairs` qubits whose first, second or both words set it,
@@ -1315,8 +1376,7 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         sysRegDown : Qubit[],
         oneHotPairs : Qubit[],
         second : Qubit,
-        firstWords : Bool[][],
-        secondWords : Bool[][],
+        step : (Int[], Int[])[],
         phaseGradientReg : Qubit[],
     ) : Unit is Adj {
         let n = Length(phaseGradientReg);
@@ -1329,25 +1389,20 @@ namespace QDKChemistry.Utils.SOSSAWalk {
             use t = Qubit[n];
             within {
                 AND(ctrl, second, u);
-                for k in 0..n - 1 {
-                    if Any(word -> k < Length(word) and word[k], firstWords + secondWords) {
+                let targets = [ctrl, u];
+                for k in 0..MinI(n, Length(step)) - 1 {
+                    let (active, both) = step[k];
+                    if not IsEmpty(active) {
                         within {
                             CNOT(u, ctrl);
-                            for q in IndexRange(oneHotPairs) {
-                                if secondWords[q][k] {
-                                    CNOT(oneHotPairs[q], ctrl);
-                                }
-                                if firstWords[q][k] {
-                                    CNOT(oneHotPairs[q], u);
-                                }
+                            for i in active {
+                                CNOT(oneHotPairs[i / 2], targets[i % 2]);
                             }
                         } apply {
                             AND(u, ctrl, t[k]);
                         }
-                        for q in IndexRange(oneHotPairs) {
-                            if firstWords[q][k] and secondWords[q][k] {
-                                CNOT(oneHotPairs[q], t[k]);
-                            }
+                        for q in both {
+                            CNOT(oneHotPairs[q], t[k]);
                         }
                     }
                 }
@@ -1687,11 +1742,14 @@ namespace QDKChemistry.Utils.SOSSAWalk {
     /// Expects `params.OneBodyRotationAngles` and `params.TwoBodyRotationAngles` pre-compressed
     /// into `[0, π)` so each full-angle word fits in `rotationBitPrecision - 1` bits. Standalone
     /// DQ rows can carry an outer-row-dependent sign that cancels inside `B = U† · Ref_B · U`.
+    /// Paired one-hot SELECT retains an ordered CNOT schedule shared by all calls and their adjoints.
+    /// Only the angle data is preprocessed; unlookup measurements and corrections still run on every call.
     function MakeSelectPhaseGradient(
         params : SelectParams
     ) : (Qubit[], Qubit[], Qubit[], Qubit[], Qubit[]) => Unit is Adj + Ctl {
+        let steps = PairedSteps(params, params.numOrbitals - 1);
         (outerReg, innerReg, spinReg, systemReg, phaseGradientReg) => {
-            SelectImpl(params, true, outerReg, innerReg, spinReg, systemReg, phaseGradientReg);
+            SelectWithSteps(params, steps, true, outerReg, innerReg, spinReg, systemReg, phaseGradientReg);
         }
     }
 
