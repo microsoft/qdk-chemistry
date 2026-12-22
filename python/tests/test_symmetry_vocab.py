@@ -94,6 +94,33 @@ class TestParticleNumberValue:
         assert product.axis(sym.AxisName.ParticleNumber).equivalent() is False
 
 
+class TestTotalSpinValue:
+    """Tests for total-spin multiplets and composite sector labels."""
+
+    def test_axis_value_and_factory(self):
+        """Total spin includes every doubled spin up to the maximum, without sharing projections."""
+        axis = sym.axes.total_spin(3)
+        assert axis.name() == sym.AxisName.TotalSpin
+        assert not axis.equivalent()
+        assert [label.value() for label in axis.labels()] == [0, 1, 2, 3]
+        assert axis.admits(sym.axes.total_spin_value(1))
+        assert not axis.admits(sym.TotalSpinValue(4))
+        assert not axis.admits(sym.axes.alpha())
+        assert [label.value() for label in sym.axes.total_spin(0).labels()] == [0]
+
+    def test_composite_label_and_product(self):
+        """Equal multiplets address the same charge-spin sector, distinct from a spin projection."""
+        spin = sym.TotalSpinValue(1)
+        same = sym.axes.total_spin_value(1)
+        assert {spin: 1}[same] == 1
+        assert spin != sym.SpinValue(1)
+        charge = sym.axes.particle_number_value(3)
+        label = sym.SymmetryLabel([charge, spin])
+        assert {label: 7}[sym.SymmetryLabel([same, charge])] == 7
+        product = sym.SymmetryProduct([sym.axes.particle_number(3), sym.axes.total_spin(3)])
+        assert product.axis(sym.AxisName.TotalSpin).admits(label.get(sym.AxisName.TotalSpin))
+
+
 class TestSymmetryAxis:
     """Tests for SymmetryAxis construction and queries."""
 

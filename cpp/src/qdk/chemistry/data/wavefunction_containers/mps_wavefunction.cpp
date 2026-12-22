@@ -99,6 +99,17 @@ bool label_describes_state(const SymmetryLabel& label,
           return false;
         }
         break;
+      case AxisName::TotalSpin:
+        // Only 'u' represents the singly occupied doublet.
+        if (state.bits_per_mode() != 2) {
+          return false;
+        }
+        if (const auto [alpha, beta] = state.get_n_electrons();
+            beta > alpha ||
+            !value->equals(TotalSpinValue(alpha > beta ? 1U : 0U))) {
+          return false;
+        }
+        break;
     }
   }
   return true;
@@ -215,11 +226,20 @@ MPSSite::MPSSite(TensorPtr tensor, SectorOrders sector_orders,
 }
 
 void MPSSite::_validate() const {
-  std::visit(
+  const bool reduced = std::visit(
       [&](const auto& tensor) {
+        const bool has_total_spin =
+            tensor.symmetries()[1]->has_axis(AxisName::TotalSpin);
         for (std::size_t slot = 0; slot < 3; ++slot) {
           if (total_extent(tensor.extents()[slot]) == 0) {
             throw std::invalid_argument("MPS index spaces must be nonempty.");
+          }
+          const auto& symmetry = *tensor.symmetries()[slot];
+          if (symmetry.has_axis(AxisName::TotalSpin) != has_total_spin ||
+              (has_total_spin && symmetry.has_axis(AxisName::Spin))) {
+            throw std::invalid_argument(
+                "Reduced MPS sites require total spin on all three slots "
+                "and no spin projection.");
           }
           for (const auto& axis : tensor.symmetries()[slot]->axes()) {
             if (axis.equivalent()) {
@@ -243,6 +263,7 @@ void MPSSite::_validate() const {
             throw std::invalid_argument("MPS tensor entries must be finite.");
           }
         }
+        return has_total_spin;
       },
       *_tensor);
 
@@ -267,9 +288,12 @@ void MPSSite::_validate() const {
             "MPS physical states may occupy only their first mode.");
       }
     }
-    const auto value = state.get_mode_state(0);
+    const auto value =
+        reduced ? state.total_occupation() : state.get_mode_state(0);
     if (value >= seen.size() || seen[value]) {
-      throw std::invalid_argument("MPS physical states must be distinct.");
+      throw std::invalid_argument(
+          reduced ? "MPS physical multiplets must be distinct."
+                  : "MPS physical states must be distinct.");
     }
     seen[value] = true;
   }
