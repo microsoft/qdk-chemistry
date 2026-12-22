@@ -288,7 +288,11 @@ Matrix product state
 :class:`~qdk_chemistry.algorithms.state_preparation.matrix_product_state.MatrixProductStatePreparation` prepares a real, right-canonical :class:`~qdk_chemistry.data.MPSContainer` with its orthogonality center at site zero.
 Pass the container wrapped in a :class:`~qdk_chemistry.data.Wavefunction` to ``run``.
 The circuit loads the first site and applies an isometry for each remaining site :cite:`Berry2025,Rupprecht2026`.
-The last sites hold the virtual bond until those sites are prepared, so a reflection can undo the preparation without discarding the bond.
+The last sites hold the virtual bond until those sites are prepared.
+
+The Q# operation supports forward preparation only.
+Use iterative or unary phase estimation with this circuit.
+Standard phase estimation and amplitude amplification require an adjoint and cannot use it.
 
 Use the same physical basis at every site: ``('0', '1')`` for spinless modes or ``('0', 'u', 'd', '2')`` for spatial orbitals.
 The input amplitudes multiply creation operators in chain order, with alpha before beta on a doubly occupied site.
@@ -307,7 +311,7 @@ For tensors with symmetry blocks, select ``unitary_synthesis_block_sparse``:
 Both methods require an adaptive target profile.
 ``rotation_bit_precision`` sets the angle precision in bits (1 through 30, default 10).
 At one bit the rotations cannot transfer amplitude between basis states.
-With ``allocate_phase_gradient=False``, the caller must supply a prepared phase gradient of that width after the state register and exclude it from reflections about zero.
+With ``allocate_phase_gradient=False``, the caller must supply a prepared phase gradient of that width after the state register.
 
 Related classes
 ---------------

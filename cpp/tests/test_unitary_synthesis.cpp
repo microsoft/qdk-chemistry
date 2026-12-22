@@ -223,6 +223,39 @@ TEST_F(UnitarySynthesisTest, ReconstructsDenseIsometries) {
   expect_dense_synthesis(
       pad_isometry(random_orthogonal(2 * 3, 20).leftCols(3), 2, 4), 4);
 
+  // Already separated columns only need the ancillary rotations. Sorting
+  // their unequal lengths would introduce a permutation and its inverse.
+  Eigen::MatrixXd separated = Eigen::MatrixXd::Zero(64, 32);
+  for (Eigen::Index k = 0; k < 32; ++k) {
+    separated(k, k) = k % 2 == 0 ? 0.6 : 0.8;
+    separated(k + 32, k) = k % 2 == 0 ? 0.8 : 0.6;
+  }
+  expect_dense_synthesis(separated, 32);
+  const auto synthesis = dense_isometry_synthesis(separated, 32);
+  for (const auto& layer : std::get<1>(synthesis)) {
+    EXPECT_EQ(layer.rows(), 0);
+  }
+  // Mixing within independent pairs must not introduce rotations between them.
+  for (Eigen::Index k = 0; k < 32; k += 2) {
+    separated.applyOnTheRight(k, k + 1,
+                              Eigen::JacobiRotation<double>(0.8, 0.6));
+  }
+  expect_dense_synthesis(separated, 32);
+  const auto paired = dense_isometry_synthesis(separated, 32, true);
+  for (Eigen::Index k = 0; k < 32; k += 2) {
+    EXPECT_NEAR(std::get<3>(paired).block(k, k, 2, 2).squaredNorm(), 2.0,
+                1e-12);
+  }
+
+  // Numerical noise in an otherwise empty upper block needs no input rotation.
+  Eigen::MatrixXd lower = Eigen::MatrixXd::Constant(64, 32, 1e-14);
+  lower.bottomRows(32).setIdentity();
+  expect_dense_synthesis(lower, 32);
+  EXPECT_TRUE(
+      std::get<3>(dense_isometry_synthesis(lower, 32)).isIdentity(1e-12));
+
+  expect_dense_synthesis(random_orthogonal(96, 87).leftCols(32), 48);
+
   seed = 90;
   for (const Eigen::Index added : {1, 2, 4}) {
     SCOPED_TRACE(::testing::Message() << "within tolerance, added " << added);

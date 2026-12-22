@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from scipy import sparse
@@ -15,7 +15,6 @@ from scipy import sparse
 from qdk_chemistry.algorithms.circuit_mapper.unitary_synthesis_mapper import (
     BlockSparseUnitarySynthesisMapper,
     DenseUnitarySynthesisMapper,
-    UnitarySynthesisMapper,
 )
 from qdk_chemistry.data import (
     AlgorithmRef,
@@ -31,6 +30,9 @@ from qdk_chemistry.data.circuit import Circuit, CircuitMetadata, QsharpFactoryDa
 from qdk_chemistry.utils.qsharp import QSHARP_UTILS
 
 from .state_preparation import StatePreparation
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 __all__: list[str] = ["MatrixProductStatePreparation"]
 
@@ -68,7 +70,7 @@ class MatrixProductStatePreparationSettings(Settings):
             "unitary_synthesis_dense or unitary_synthesis_block_sparse circuit mapper that synthesizes "
             "every site isometry. Its num_input_qubits is set to the bond register width, its "
             "rotation_bit_precision to this algorithm's, and the dense mapper's omit_right_factor to True. "
-            "Its allocate_phase_gradient is unused, as all sites share this algorithm's phase gradient.",
+            "Its allocate_phase_gradient is set to False so all sites share this algorithm's phase gradient.",
         )
         self._set_default(
             "allocate_phase_gradient",
@@ -92,6 +94,9 @@ class MatrixProductStatePreparation(StatePreparation):
     within each doubly occupied site. The circuit supplies the sign of the permutation
     into Jordan-Wigner order. For spatial orbitals (``'0', 'u', 'd', '2'``), all alpha
     modes precede all beta modes. Spinless sites (``'0', '1'``) use one qubit per mode.
+
+    The Q# operation is forward-only. Use iterative or unary phase estimation rather than
+    standard phase estimation or amplitude amplification, which require an adjoint.
     """
 
     def __init__(self):
@@ -108,7 +113,7 @@ class MatrixProductStatePreparation(StatePreparation):
         """
         return "matrix_product_state"
 
-    def _generate_preparation_data(self, mps: MPSContainer) -> tuple[str, dict[str, Any]]:
+    def _generate_preparation_data(self, mps: MPSContainer) -> tuple[dict[str, Any], list[Callable[..., Any]]]:
         """Synthesize the site isometries with the nested ``unitary_synthesis`` circuit mapper.
 
         Args:
@@ -116,8 +121,7 @@ class MatrixProductStatePreparation(StatePreparation):
                 Its validated site-to-orbital order is preserved.
 
         Returns:
-            The site synthesis method, ``"dense"`` or ``"block_sparse"``, and the fields of the Q#
-            ``MPSSequentialParams`` or ``MPSSparseParams`` struct.
+            The fields of the Q# ``MPSParams`` struct and the site operations in chain order.
 
         Raises:
             TypeError: If the ``unitary_synthesis`` setting does not refer to a dense or block-sparse
@@ -144,19 +148,20 @@ class MatrixProductStatePreparation(StatePreparation):
             raise ValueError(f"MPS state preparation requires physical basis ordering ({labels}).")
         qubits_per_site = (dimension - 1).bit_length()
         bond_bits = (mps.max_bond_dimension() - 1).bit_length()
-        mapper, method = self._create_site_mapper()
+        full_width_mapper = self._create_site_mapper(bond_bits)
 
         # Sites are synthesized from the last one so that each dense right factor V, which the
         # circuit of its site leaves out, can be absorbed into the right bond of the site before.
-        syntheses: list[dict[str, Any]] = []
+        site_ops = []
         right_factor: np.ndarray | None = None
         # A right-canonical site's left bond fits in its physical qubits plus its right bond.
         # Working backwards, grow the register from zero up to the largest bond width.
         right_bits = 0
         for index in range(len(mps_sites) - 1, 0, -1):
             left_bits = min(bond_bits, right_bits + qubits_per_site)
-            mapper.settings().update("num_input_qubits", left_bits)
-            if method == "block_sparse":
+            # run() locks the settings. Each narrower width occurs only once at the end of the chain.
+            mapper = full_width_mapper if left_bits == bond_bits else self._create_site_mapper(left_bits)
+            if isinstance(mapper, BlockSparseUnitarySynthesisMapper):
                 matrix: np.ndarray | sparse.csc_array = self._sparse_site_isometry(mps_sites[index], 1 << right_bits)
             else:
                 isometry = self._site_isometry(mps_sites[index], 1 << right_bits)
@@ -168,14 +173,13 @@ class MatrixProductStatePreparation(StatePreparation):
                 container = UnitaryMatrixContainer(matrix)
             except ValueError as error:
                 raise ValueError(f"{_DESCRIPTION} requires isometric sites; site {index} is not: {error}") from error
-            synthesis = mapper.synthesize(UnitaryRepresentation(container))
-            right_factor = synthesis.pop("rightFactor", None)
-            if left_bits == right_bits + qubits_per_site:
-                # A square synthesis has no omitted factor.
-                right_factor = None
-            syntheses.append(synthesis)
+            circuit, right_factor = mapper.run(UnitaryRepresentation(container))
+            op = circuit._qsharp_op  # noqa: SLF001
+            if op is None:
+                raise RuntimeError(f"{_DESCRIPTION} requires a Q# operation for site {index}.")
+            site_ops.append(op)
             right_bits = left_bits
-        syntheses.reverse()
+        site_ops.reverse()
 
         # With a left bond of dimension one the packed matrix is (physical, right). Dividing by the largest
         # amplitude before absorbing V keeps the check, the product and the norm independent of the overall scale.
@@ -194,15 +198,15 @@ class MatrixProductStatePreparation(StatePreparation):
         vector = padded.reshape(-1)
 
         # Site zero is the initial state, and each following site is a synthesized isometry.
-        return method, {
+        params = {
             "initialStateVec": (vector / np.linalg.norm(vector)).tolist(),
             "numSites": mps.num_sites(),
             "numQubitsPerSite": qubits_per_site,
             "siteToOrbitalOrder": mps.site_to_orbital_order(),
             "rotationBitPrecision": self._settings.get("rotation_bit_precision"),
             "numBondQubits": bond_bits,
-            "siteDecompositions": syntheses,
         }
+        return params, site_ops
 
     def _run_impl(self, wavefunction: Wavefunction) -> Circuit:
         """Return a circuit to prepare an MPS state.
@@ -227,31 +231,28 @@ class MatrixProductStatePreparation(StatePreparation):
         if container.orthogonality_center() != 0:
             raise ValueError(f"{_DESCRIPTION} requires a right-canonical MPS with center zero.")
 
-        method, params = self._generate_preparation_data(container)
-        # The MPS circuits are Adaptive-only; the default shared context targets Adaptive_RIF.
-        name = "MPSSparse" if method == "block_sparse" else "MPSSequential"
+        params, site_ops = self._generate_preparation_data(container)
         module = QSHARP_UTILS.MPSStatePrep
-        qsharp_params = getattr(module, f"{name}Params")(**params)
         if self._settings.get("allocate_phase_gradient"):
-            qsharp_op = getattr(module, f"Make{name}Op")(qsharp_params)
+            qsharp_op = module.MakeMPSOp(params, site_ops)
             num_gradient_ancillas = 0
         else:
-            # The caller owns the trailing gradient register, must leave the gradient in it, and
-            # must exclude it from any reflection about |0>.
-            qsharp_op = getattr(module, f"Make{name}OpWithPhaseGradient")(qsharp_params)
+            # The caller prepares the trailing phase gradient and keeps it for reuse.
+            qsharp_op = module.MakeMPSOpWithPhaseGradient(params, site_ops)
             num_gradient_ancillas = params["rotationBitPrecision"]
         # An exported circuit has no caller to own the gradient, so it always allocates its own.
-        program = getattr(module, f"Make{name}Circuit")
         return Circuit(
-            qsharp_factory=QsharpFactoryData(program=program, parameter={"params": params}),
+            qsharp_factory=QsharpFactoryData(
+                program=module.MakeMPSCircuit, parameter={"params": params, "siteOps": site_ops}
+            ),
             qsharp_op=qsharp_op,
             encoding="jordan-wigner",
             num_qubits=params["numQubitsPerSite"] * params["numSites"] + num_gradient_ancillas,
             metadata=CircuitMetadata(num_phase_gradient_ancillas=num_gradient_ancillas),
         )
 
-    def _create_site_mapper(self) -> tuple[UnitarySynthesisMapper, str]:
-        """Return the nested site mapper and its method.
+    def _create_site_mapper(self, input_bits: int) -> DenseUnitarySynthesisMapper | BlockSparseUnitarySynthesisMapper:
+        """Configure a nested mapper for one bond width and the shared phase gradient.
 
         Raises:
             TypeError: If the ``unitary_synthesis`` setting does not refer to a dense or block-sparse
@@ -260,17 +261,16 @@ class MatrixProductStatePreparation(StatePreparation):
         """
         mapper = self._create_nested("unitary_synthesis")
         if isinstance(mapper, DenseUnitarySynthesisMapper):
-            method = "dense"
             mapper.settings().update("omit_right_factor", True)
-        elif isinstance(mapper, BlockSparseUnitarySynthesisMapper):
-            method = "block_sparse"
-        else:
+        elif not isinstance(mapper, BlockSparseUnitarySynthesisMapper):
             raise TypeError(
                 f"{_DESCRIPTION} requires the unitary_synthesis_dense or unitary_synthesis_block_sparse "
                 f"circuit mapper, got {mapper.type_name()} '{mapper.name()}'."
             )
+        mapper.settings().update("num_input_qubits", input_bits)
+        mapper.settings().update("allocate_phase_gradient", False)
         mapper.settings().update("rotation_bit_precision", self._settings.get("rotation_bit_precision"))
-        return mapper, method
+        return mapper
 
     @staticmethod
     def _site_isometry(site: MPSSite, ancilla_dim: int) -> np.ndarray:

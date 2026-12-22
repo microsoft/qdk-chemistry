@@ -3,7 +3,7 @@
 Covers settings and input validation, agreement of the dense and block-sparse Q# circuits, a
 multi-site preparation with unequal bonds against an independent contraction, the block-sparse site
 matrix built from symmetry blocks, fermionic order signs on open-shell states, composition with
-Trotterized quantum phase estimation to recover classical eigenvalues, and resource-estimate
+iterative quantum phase estimation with Trotterized evolution, and resource-estimate
 regressions. The site isometries are
 synthesized by the ``unitary_synthesis_dense`` and ``unitary_synthesis_block_sparse`` circuit mappers, which have
 their own tests. Fixture data
@@ -28,7 +28,7 @@ import pytest
 from scipy import sparse
 
 from qdk_chemistry.algorithms import create
-from qdk_chemistry.algorithms.phase_estimation.standard_phase_estimation import StandardPhaseEstimation
+from qdk_chemistry.algorithms.phase_estimation.iterative_phase_estimation import IterativePhaseEstimation
 from qdk_chemistry.algorithms.state_preparation.matrix_product_state import MatrixProductStatePreparation
 from qdk_chemistry.data import (
     AlgorithmRef,
@@ -40,7 +40,7 @@ from qdk_chemistry.data import (
     Wavefunction,
 )
 from qdk_chemistry.data import symmetry as sym
-from qdk_chemistry.utils.qsharp import QSHARP_UTILS, use_qsharp_context
+from qdk_chemistry.utils.qsharp import use_qsharp_context
 
 from .helpers import apply_operation, create_test_basis_set, create_test_orbitals, create_test_wavefunction
 
@@ -81,12 +81,6 @@ def make_mps(
 def synthesis_ref(method: str) -> AlgorithmRef:
     """Return the ``unitary_synthesis`` setting that selects the given site synthesis method."""
     return AlgorithmRef("circuit_mapper", f"unitary_synthesis_{method}")
-
-
-def preparation_data(mps: MPSContainer) -> dict:
-    """Return the Q# MPS parameters for dense synthesis."""
-    preparer = MatrixProductStatePreparation()
-    return preparer._generate_preparation_data(mps)[1]
 
 
 def simulate_mps_preparation(wavefunction: Wavefunction, method: str) -> np.ndarray:
@@ -149,11 +143,14 @@ def test_circuit_register_holds_two_qubits_per_site(active_space):
     assert circuit.num_qubits == 4
 
 
-def test_physical_basis_with_trailing_empty_modes_is_accepted():
-    """A physical basis padded with empty modes gives the same preparation data as the default basis."""
+@_METHODS
+def test_physical_basis_with_trailing_empty_modes_is_accepted(method):
+    """A physical basis padded with empty modes gives the same state as the default basis."""
     tensors = _fixture_site_tensors("mps_h2", (0, 1))
     padded = [Configuration.from_spin_half_string(f"{state}0000") for state in ("0", "u", "d", "2")]
-    assert preparation_data(make_mps(tensors, physical_basis=padded)) == preparation_data(make_mps(tensors))
+    target = _target_state(make_mps(tensors))
+    state = simulate_mps_preparation(Wavefunction(make_mps(tensors, physical_basis=padded)), method)
+    assert abs(np.vdot(target, state)) ** 2 > 1 - _AGREEMENT_TOLERANCE
 
 
 @pytest.mark.parametrize(
@@ -216,11 +213,8 @@ def test_run_rejects_invalid_input(make_wavefunction, settings, error, message):
         preparer.run(make_wavefunction())
 
 
-# MPS state preparation composed with Trotterized QPE to recover classical eigenvalues.
-
 # Choose times that put the ground phases near the centers of bins 23 and 41.
 # The tolerances allow half a bin in energy (pi / (time * 2**num_bits)) plus Trotter bias.
-# The most frequent bin in a finite sample need not be the nearest one.
 _QPE_NUM_BITS = 7
 _QPE_PROBLEM = {
     # Per fixture: evolution_time, trotter_num_divisions, energy_tolerance.
@@ -232,8 +226,8 @@ _QPE_PROBLEM = {
 @_METHODS
 @pytest.mark.parametrize("reversed_order", [False, True], ids=["identity-order", "reversed-order"])
 @pytest.mark.parametrize("fixture_name", ["mps_h2", "mps_spin"])
-def test_mps_trotter_qpe_recovers_eigenvalue(fixture_name, reversed_order, method):
-    """Trotterized QPE on the prepared MPS recovers the ground eigenvalue of the fixture Hamiltonian."""
+def test_mps_trotter_iqpe_recovers_eigenvalue(fixture_name, reversed_order, method):
+    """Iterative QPE with Trotterized evolution recovers the ground energy of the prepared MPS."""
     order = tuple(reversed(_identity_order(fixture_name))) if reversed_order else _identity_order(fixture_name)
     mps = _fixture_mps(fixture_name, order)
     fixture = _FIXTURES[fixture_name]
@@ -245,13 +239,13 @@ def test_mps_trotter_qpe_recovers_eigenvalue(fixture_name, reversed_order, metho
     ).run(Wavefunction(mps))
     evolution_time, num_divisions, tolerance = _QPE_PROBLEM[fixture_name]
 
-    qpe = StandardPhaseEstimation(shots=21)
+    qpe = IterativePhaseEstimation(shots_per_bit=5)
     qpe.settings().set("circuit_executor", AlgorithmRef("circuit_executor", "qdk_sparse_state_simulator", seed=7))
     qpe.settings().set(
         "qpe_circuit_builder",
         AlgorithmRef(
             "qpe_circuit_builder",
-            "qdk_standard",
+            "qdk_iterative",
             num_bits=_QPE_NUM_BITS,
             controlled_circuit_mapper=AlgorithmRef("controlled_circuit_mapper", "pauli_sequence"),
             unitary_builder=AlgorithmRef(
@@ -418,48 +412,18 @@ def test_operation_leaves_later_system_qubits_untouched():
     assert np.abs(np.vdot(target, output[:, 0])) ** 2 > 1 - _AGREEMENT_TOLERANCE
 
 
-@_METHODS
-def test_amplification_reflects_about_mps(qsharp_test_context, qsharp_test_utils, method):
-    """One Grover round amplifies the marked probability from 1/4 to 1 for an exactly representable state."""
-    mps = make_mps([np.array([[[0.5, 0.5], [0.5, -0.5]]]), _IDENTITY_SITE])
-    with use_qsharp_context(qsharp_test_context):
-        circuit = create(
-            "state_prep", "matrix_product_state", unitary_synthesis=synthesis_ref(method), rotation_bit_precision=6
-        ).run(Wavefunction(mps))
-        amplified = QSHARP_UTILS.AmplitudeAmplification.MakeAmplifiedStateOp(
-            circuit._qsharp_op, qsharp_test_utils.MPSPreparationTests.TestMarkAllOnes, 1
-        )
-        output = apply_operation(amplified, np.array([1.0, 0.0, 0.0, 0.0]))
-    assert abs(output[3]) ** 2 == pytest.approx(1.0, abs=1e-12)
-
-
-@_METHODS
-def test_operation_adjoint_returns_to_zero(qsharp_test_context, qsharp_test_utils, method):
-    """Preparing an MPS with unequal bonds and a permuted order, then applying the adjoint, returns to ``|0>``."""
-    mps = make_mps(_random_right_canonical_tensors([1, 4, 3, 2, 1], 4, seed=11), site_to_orbital_order=(2, 0, 3, 1))
-    with use_qsharp_context(qsharp_test_context):
-        circuit = create(
-            "state_prep",
-            "matrix_product_state",
-            unitary_synthesis=synthesis_ref(method),
-            rotation_bit_precision=_AGREEMENT_PRECISION,
-        ).run(Wavefunction(mps))
-        round_trip = qsharp_test_utils.MPSPreparationTests.TestMakeRoundTripOp(circuit._qsharp_op)
-        output = apply_operation(round_trip, np.eye(1, 1 << circuit.num_qubits).ravel())
-    assert abs(output[0]) ** 2 > 1 - _AGREEMENT_TOLERANCE
-
-
 def test_initial_state_normalization_ignores_overall_scale():
     """Scaling site zero by any finite nonzero factor, up to the largest float, leaves the initial state unchanged."""
     spin = [np.asarray(t) for t in _fixture_site_tensors("mps_spin", _identity_order("mps_spin"))]
     # A uniform site zero at the largest float overflows if the mixing right factor is absorbed before rescaling.
     chain = _random_right_canonical_tensors([1, 4, 3, 2, 1], 4, seed=11)
     chain[0] = np.ones_like(chain[0])
+    preparer = MatrixProductStatePreparation()
     for tensors, scales in ((spin, (1e-16, 1e200)), (chain, (np.finfo(float).max,))):
-        expected = preparation_data(make_mps(tensors))["initialStateVec"]
+        expected, _ = preparer._generate_preparation_data(make_mps(tensors))
         for scale in scales:
-            scaled = preparation_data(make_mps([tensors[0] * scale, *tensors[1:]]))["initialStateVec"]
-            np.testing.assert_allclose(scaled, expected, atol=1e-14)
+            scaled, _ = preparer._generate_preparation_data(make_mps([tensors[0] * scale, *tensors[1:]]))
+            np.testing.assert_allclose(scaled["initialStateVec"], expected["initialStateVec"], atol=1e-14)
 
 
 def _two_site_tensors(amplitudes: dict[tuple[int, int], float]):
@@ -525,6 +489,15 @@ def test_resource_estimate_regression(fixture_name, method):
     counts = circuit.estimate().logical_counts
     actual = (counts["numQubits"], counts["cczCount"], counts["ccixCount"])
     assert actual == _EXPECTED_RESOURCES[(fixture_name, method)]
+
+
+@_METHODS
+def test_single_site_exports_qir(method):
+    """A one-site MPS has no site operations after the initial QROM load."""
+    circuit = create("state_prep", "matrix_product_state", unitary_synthesis=synthesis_ref(method)).run(
+        Wavefunction(make_mps([np.array([[[0.6], [0.8]]])]))
+    )
+    assert str(circuit.get_qir())
 
 
 @_METHODS

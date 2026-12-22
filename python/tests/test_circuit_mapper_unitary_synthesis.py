@@ -13,7 +13,7 @@ from scipy.stats import ortho_group
 
 from qdk_chemistry._core.utils.unitary_synthesis import block_sparse_isometry_synthesis
 from qdk_chemistry.algorithms import create
-from qdk_chemistry.data import UnitaryMatrixContainer, UnitaryRepresentation
+from qdk_chemistry.data import Circuit, UnitaryMatrixContainer, UnitaryRepresentation
 from qdk_chemistry.data.unitary_representation.containers.pauli_product_formula import (
     ExponentiatedPauliTerm,
     PauliProductFormulaContainer,
@@ -62,11 +62,11 @@ def _assert_realizes(circuit, matrix, seed: int, preimage=None) -> None:
     op = circuit._qsharp_op
     num_ancillas = circuit.metadata.num_phase_gradient_ancillas
     if num_ancillas:
-        # CircuitComposition.MakeSharedAncillaOp needs Ctl, which measurement-based synthesis lacks.
+        # CircuitComposition.MakeSharedAncillaOp requires Adj + Ctl.
         context = get_qsharp_context()
         if not hasattr(context.code, "_TestWithPhaseGradient"):
             context.eval(
-                "function _TestWithPhaseGradient(op : Qubit[] => Unit is Adj, numAncillas : Int) : Qubit[] => Unit {"
+                "function _TestWithPhaseGradient(op : Qubit[] => Unit, numAncillas : Int) : Qubit[] => Unit {"
                 " (qs) => { within {"
                 " QDKChemistry.Utils.PhaseGradient.PreparePhaseGradientState(qs[Length(qs) - numAncillas...]);"
                 " } apply { op(qs); } } }"
@@ -98,12 +98,17 @@ def _assert_realizes(circuit, matrix, seed: int, preimage=None) -> None:
         ],
         (_BLOCK_SPARSE, _block_sparse([4, 4, 3, 2, 1, 1, 1], seed=16).toarray()),
         (_BLOCK_SPARSE, ortho_group.rvs(4, random_state=8)),
-        (_BLOCK_SPARSE, sparse.csc_array(sparse.block_diag([ortho_group.rvs(4, random_state=s) for s in (1, 2)]))),
+        (
+            _BLOCK_SPARSE,
+            sparse.block_diag([sparse.coo_array(ortho_group.rvs(4, random_state=s)) for s in (1, 2)], format="csc"),
+        ),
     ],
 )
 def test_realizes_matrix(name, matrix):
     """Isometries and unitaries in dense or sparse storage are realized on the leading columns."""
-    _assert_realizes(create("circuit_mapper", name).run(_representation(matrix)), matrix, seed=matrix.shape[1])
+    circuit, right_factor = create("circuit_mapper", name).run(_representation(matrix))
+    assert right_factor is None
+    _assert_realizes(circuit, matrix, seed=matrix.shape[1])
 
 
 @pytest.mark.parametrize(
@@ -116,7 +121,8 @@ def test_realizes_matrix(name, matrix):
 )
 def test_exports_qir(name, matrix):
     """Circuits export to QIR on the default Adaptive_RIF target, so no qubit allocation depends on a measurement."""
-    assert str(create("circuit_mapper", name).run(_representation(matrix)).get_qir())
+    circuit, _ = create("circuit_mapper", name).run(_representation(matrix))
+    assert str(circuit.get_qir())
 
 
 @pytest.mark.parametrize(
@@ -125,7 +131,8 @@ def test_exports_qir(name, matrix):
 def test_explicit_input_register(name, num_input_qubits):
     """Any valid input width realizes the matrix, and the block-sparse mapper may add more than two qubits."""
     matrix = _block_sparse([4, 4, 3, 2, 1, 1, 1], seed=6)[:, :2]
-    circuit = create("circuit_mapper", name, num_input_qubits=num_input_qubits).run(_representation(matrix))
+    with pytest.warns(UserWarning, match="4-qubit synthesis to QIR"):
+        circuit, _ = create("circuit_mapper", name, num_input_qubits=num_input_qubits).run(_representation(matrix))
     assert circuit._qsharp_factory.parameter["synthesis"]["numAddedQubits"] == 4 - num_input_qubits
     _assert_realizes(circuit, matrix, seed=num_input_qubits)
 
@@ -135,7 +142,7 @@ def test_shared_phase_gradient(name):
     """Without its own gradient the operation acts on [target | gradient] and restores the gradient."""
     matrix = _block_sparse([2, 4, 1, 1], seed=11)[:, :2]
     mapper = create("circuit_mapper", name, allocate_phase_gradient=False, rotation_bit_precision=8)
-    circuit = mapper.run(_representation(matrix))
+    circuit, _ = mapper.run(_representation(matrix))
     assert circuit.metadata.num_phase_gradient_ancillas == 8
     _assert_realizes(circuit, matrix, seed=11)
 
@@ -153,32 +160,33 @@ def test_shared_phase_gradient(name):
 def test_omit_right_factor(matrix):
     """The dense circuit realizes ``M``, and without ``V`` it maps ``V a`` to ``M a``."""
     representation = _representation(matrix)
-    right_factor = create("circuit_mapper", _DENSE).synthesize(representation)["rightFactor"]
+    full, factor = create("circuit_mapper", _DENSE).run(representation)
+    assert factor is None
+    _assert_realizes(full, matrix, seed=0)
+    circuit, right_factor = create("circuit_mapper", _DENSE, omit_right_factor=True).run(representation)
+    assert right_factor is not None
     np.testing.assert_allclose(right_factor.T @ right_factor, np.eye(matrix.shape[1]), atol=1e-12)
-    _assert_realizes(create("circuit_mapper", _DENSE).run(representation), matrix, seed=0)
+    _assert_realizes(circuit, matrix, seed=1, preimage=right_factor)
+
+
+def test_no_ancilla_has_no_right_factor():
+    """When no ancilla is added there is no input-side factor to omit."""
+    matrix = ortho_group.rvs(4, random_state=5)[:, :3]
+    circuit, right_factor = create("circuit_mapper", _DENSE, omit_right_factor=True).run(_representation(matrix))
+    assert right_factor is None
+    _assert_realizes(circuit, matrix, seed=3)
+
+
+def test_cached_synthesis_preserves_right_factor(tmp_path):
+    """Caching the pair preserves the matching factor separately from the compiled circuit."""
     mapper = create("circuit_mapper", _DENSE, omit_right_factor=True)
-    assert mapper.synthesize(representation)["rightFactorGivens"] == []
-    _assert_realizes(mapper.run(representation), matrix, seed=1, preimage=right_factor)
-
-
-@pytest.mark.parametrize(
-    ("name", "settings"), [(_DENSE, {}), (_DENSE, {"omit_right_factor": True}), (_BLOCK_SPARSE, {})]
-)
-def test_adjoint_inverts(qsharp_test_context, qsharp_test_utils, name, settings):
-    """The adjoint maps ``M a`` back to the zero-padded input ``a``, or ``V a`` when ``V`` is omitted."""
-    matrix = ortho_group.rvs(8, random_state=21)[:, :2]
-    representation = _representation(matrix)
-    coefficients = np.random.default_rng(21).normal(size=2)
-    coefficients /= np.linalg.norm(coefficients)
-    preimage = create("circuit_mapper", _DENSE).synthesize(representation)["rightFactor"] if settings else np.eye(2)
-    expected = np.zeros(8)
-    expected[: len(preimage)] = preimage @ coefficients
-    reverse = _bit_reversal(3)
-    with use_qsharp_context(qsharp_test_context):
-        circuit = create("circuit_mapper", name, **settings).run(representation)
-        op = qsharp_test_utils.IsometrySynthesisTests.TestMakeAdjointOp(circuit._qsharp_op)
-        output = apply_operation(op, (matrix @ coefficients)[reverse])
-    assert abs(np.vdot(expected, output[reverse])) ** 2 > 1 - _INFIDELITY_TOLERANCE
+    unitary = _representation(ortho_group.rvs(4, random_state=15)[:, :2])
+    circuit, factor = mapper.run(unitary, cache=tmp_path)
+    restored, restored_factor = mapper.run(unitary, cache=tmp_path)
+    assert isinstance(restored, Circuit)
+    assert restored.has_external_qir
+    assert restored.content_hash() == circuit.content_hash()
+    np.testing.assert_array_equal(restored_factor, factor)
 
 
 def test_signed_permutation_needs_no_rotations():
@@ -192,7 +200,8 @@ def test_signed_permutation_needs_no_rotations():
 
 def test_identity_skips_permutations():
     """The identity skips its identity permutation lookups, leaving at most one Toffoli."""
-    counts = create("circuit_mapper", _BLOCK_SPARSE).run(_representation(np.eye(8))).estimate().logical_counts
+    circuit, _ = create("circuit_mapper", _BLOCK_SPARSE).run(_representation(np.eye(8)))
+    counts = circuit.estimate().logical_counts
     assert counts["cczCount"] + counts["ccixCount"] <= 1
 
 
@@ -220,19 +229,12 @@ def test_duplicate_entries_are_summed(duplicates):
         np.testing.assert_array_equal(actual, expected)
 
 
-@pytest.mark.parametrize(
-    "call",
-    [
-        lambda unitary: create("circuit_mapper", _DENSE).run(unitary),
-        lambda unitary: create("circuit_mapper", _DENSE).synthesize(unitary),
-        lambda unitary: create("circuit_mapper", _BLOCK_SPARSE).run(unitary),
-    ],
-    ids=["dense-run", "dense-synthesize", "block-sparse-run"],
-)
-def test_rejects_unsupported_containers(call):
+@pytest.mark.parametrize("name", [_DENSE, _BLOCK_SPARSE])
+def test_rejects_unsupported_containers(name):
     """Only unitary matrix containers can be synthesized."""
+    unitary = UnitaryRepresentation(PauliProductFormulaContainer([ExponentiatedPauliTerm({0: "X"}, 0.1)], 1, 1))
     with pytest.raises(ValueError, match="unitary_matrix"):
-        call(UnitaryRepresentation(PauliProductFormulaContainer([ExponentiatedPauliTerm({0: "X"}, 0.1)], 1, 1)))
+        create("circuit_mapper", name).run(unitary)
 
 
 @pytest.mark.parametrize(
@@ -260,12 +262,8 @@ class TestGivensNetwork:
     # 6 rotation bits resolve each angle to O(2^-6), bounding the infidelity at O(2^-12).
     _ROTATION_BITS = 6
 
-    def _run(
-        self, qsharp_test_context, qsharp_test_utils, givens, prep_angles, controls, inverse=False, bits=_ROTATION_BITS
-    ):
-        op = qsharp_test_utils.UnitarySynthesisTests.TestMakeGivensOp(
-            givens, prep_angles, list(controls), bits, inverse
-        )
+    def _run(self, qsharp_test_context, qsharp_test_utils, givens, prep_angles, controls, bits=_ROTATION_BITS):
+        op = qsharp_test_utils.UnitarySynthesisTests.TestMakeGivensOp(givens, prep_angles, list(controls), bits, -1)
         num_controls, num_target = len(controls), len(prep_angles)
         state = np.array(dump_operation_on_state(op, num_controls + num_target, context=qsharp_test_context))
         control_value = sum(1 << (num_controls - 1 - k) for k, bit in enumerate(controls) if bit)
@@ -274,38 +272,24 @@ class TestGivensNetwork:
         return state[control_value]
 
     @pytest.mark.parametrize(
-        ("givens", "prep_angles", "controls", "inverse", "bits"),
+        ("givens", "prep_angles", "controls", "bits"),
         [
             (
                 {"layerAngles": [[0.4], [0.9]], "layerShifted": [False, True], "phases": [True, False, True, False]},
                 [1.1, 0.7],
                 (),
-                False,
                 _ROTATION_BITS,
             ),
             (
                 {"layerAngles": [[0.6]], "layerShifted": [True], "phases": [False] * 4},
                 [0.8, 1.3],
                 (True,),
-                False,
                 _ROTATION_BITS,
             ),
             (
                 {"layerAngles": [[0.6]], "layerShifted": [True], "phases": [False] * 4},
                 [0.8, 1.3],
                 (False,),
-                False,
-                _ROTATION_BITS,
-            ),
-            (
-                {
-                    "layerAngles": [[0.4, 0.2], [0.9], [0.3, 0.7], [0.5]],
-                    "layerShifted": [False, True, False, True],
-                    "phases": [True, False, False, True, False, True, True, False],
-                },
-                [1.1, 0.7, 0.4],
-                (),
-                True,
                 _ROTATION_BITS,
             ),
             # 5-bit angles are exact, and 32-word layers load them through a swap network.
@@ -320,17 +304,14 @@ class TestGivensNetwork:
                 },
                 [1.1, 0.7, 0.4, 0.9, 1.3, 0.2],
                 (),
-                False,
                 5,
             ),
         ],
-        ids=["signed-two-layer", "shifted-control-on", "shifted-control-off", "adjoint", "swap-network"],
+        ids=["signed-two-layer", "shifted-control-on", "shifted-control-off", "swap-network"],
     )
-    def test_matches_reconstruction(
-        self, qsharp_test_context, qsharp_test_utils, givens, prep_angles, controls, inverse, bits
-    ):
-        """The network, or its adjoint, matches its dense reconstruction exactly when every control is set."""
-        state = self._run(qsharp_test_context, qsharp_test_utils, givens, prep_angles, controls, inverse, bits)
+    def test_matches_reconstruction(self, qsharp_test_context, qsharp_test_utils, givens, prep_angles, controls, bits):
+        """The network applies its dense reconstruction only when every control is set."""
+        state = self._run(qsharp_test_context, qsharp_test_utils, givens, prep_angles, controls, bits)
         # Reconstruct D L_{m-1} ... L_0, most significant qubit first.
         unitary = np.eye(len(givens["phases"]))
         for angles, shifted in zip(givens["layerAngles"], givens["layerShifted"], strict=True):
@@ -340,7 +321,7 @@ class TestGivensNetwork:
             unitary[upper], unitary[upper + 1] = cosine * first - sine * second, sine * first + cosine * second
         unitary *= np.where(givens["phases"], -1.0, 1.0)[:, None]
         initial = _ry_product_state(prep_angles)
-        expected = (unitary.T if inverse else unitary) @ initial if all(controls) else initial
+        expected = unitary @ initial if all(controls) else initial
         assert abs(np.vdot(expected, state)) ** 2 > 1 - 1e-3
 
     @pytest.mark.parametrize(
@@ -361,80 +342,95 @@ class TestGivensNetwork:
         initial = _ry_product_state(prep_angles)
         np.testing.assert_allclose(state, -initial if all(controls) else initial, atol=1e-10)
 
-    @pytest.mark.parametrize(("num_register", "num_controls"), [(0, 1), (2, 3), (5, 0), (5, 1), (4, 3)])
-    def test_controlled_phase_polynomial(self, qsharp_test_context, qsharp_test_utils, num_register, num_controls):
-        """Controlled and padded ``ApplyPhasePolynomial`` flip the signs of ``AND(controls) * f(x)`` exactly."""
-        tests = qsharp_test_utils.UnitarySynthesisTests
+    @pytest.mark.parametrize(
+        ("num_register", "num_controls", "rotate"),
+        [(0, 1, False), (2, 3, False), (5, 0, False), (5, 1, False), (4, 3, False), (4, 3, True)],
+    )
+    def test_controlled_signs(self, qsharp_test_context, qsharp_test_utils, num_register, num_controls, rotate):
+        """Relative signs across control branches survive both direct and deferred sign correction."""
         rng = np.random.default_rng(10 * num_register + num_controls)
         phases = [True, *rng.integers(0, 2, (1 << num_register) - 1).astype(bool).tolist()]
         num_qubits = num_register + num_controls
         initial = rng.normal(size=1 << num_qubits)
         initial /= np.linalg.norm(initial)
 
-        # Big-endian over [register | controls], with the register little-endian.
-        index = np.arange(1 << num_qubits)
-        register = sum(((index >> (num_qubits - 1 - q)) & 1) << q for q in range(num_register))
-        controls_set = (index & ((1 << num_controls) - 1)) == (1 << num_controls) - 1
-        expected = np.where(controls_set & np.asarray(phases)[register], -initial, initial)
-        for padded in (True, False):
-            op = tests.TestMakeControlledPhasePolynomialOp(phases, num_register, padded)
-            state = np.array(dump_operation_on_state(op, num_qubits, list(initial), context=qsharp_test_context))
-            np.testing.assert_allclose(state, expected, atol=1e-10)
+        expected = initial.reshape(1 << num_controls, -1).copy()
+        layers = []
+        if rotate:
+            layers = [[np.pi / 2]]
+            expected[-1, :2] = [-expected[-1, 1], expected[-1, 0]]
+        expected[-1, phases] *= -1
+        givens = {"layerAngles": layers, "layerShifted": [False] * len(layers), "phases": phases}
+        op = qsharp_test_utils.UnitarySynthesisTests.TestMakeGivensOp(
+            givens, [0.0] * num_register, [False] * num_controls, self._ROTATION_BITS, -1
+        )
+        with use_qsharp_context(qsharp_test_context):
+            state = apply_operation(op, initial)
+        if rotate:
+            assert_states_match_up_to_global_phase(state, expected.ravel(), atol=1e-10)
+        else:
+            np.testing.assert_allclose(state, expected.ravel(), atol=1e-10)
 
 
 class TestMultiplexedRy:
-    """``ApplyControlledMultiplexedRy`` loads short and full tables and erases them by measurement."""
+    """Deferred rotations on short and full angle tables."""
 
     _BITS = 6
     _ADDRESS = 7
 
     @pytest.mark.parametrize(
-        ("num_words", "num_controls", "num_outer", "max_swap_bits", "inverse"),
-        [
-            (20, 0, -1, -1, False),
-            (20, 2, -1, -1, False),
-            (20, 0, -1, 2, True),
-            (100, 1, -1, 1, False),
-            (128, 2, -1, 0, False),
-            (20, 0, 0, -1, False),
-            (20, 2, 2, -1, True),
-            (100, 2, 1, 1, False),
-            (128, 1, 1, 0, True),
-        ],
+        ("address_bits", "bits", "controls"), [(3, 3, 0), (4, 4, 0), (6, 10, 1), (6, 4, 1), (7, 15, 0)]
     )
-    def test_matches_reference(
-        self, qsharp_test_context, qsharp_test_utils, num_words, num_controls, num_outer, max_swap_bits, inverse
-    ):
-        """In-table addresses rotate by their word, negated in the adjoint, iff all inner and outer controls are set."""
+    def test_deferred_swap_width(self, qsharp_test_context, qsharp_test_utils, address_bits, bits, controls):
+        """Use the narrowest permitted load within 20% of the traced minimum, including the controlled copy."""
+        probe = qsharp_test_utils.UnitarySynthesisTests.TestMultiplexedRyResourceProbe
+        words = np.random.default_rng(792).integers(2, size=(1 << address_bits, bits)).astype(bool).tolist()
+        load = qsharp_test_utils.UnitarySynthesisTests.TestDeferredLoadResourceProbe
+        costs = []
+        for width in range(address_bits + 1):
+            counts = qsharp_test_context.logical_counts(load, words, width, controls, address_bits)
+            costs.append(counts["cczCount"] + counts["ccixCount"])
+        selector = qsharp_test_context.code.QDKChemistry.Utils.UnitarySynthesis.DeferredLoadCostAndWidth
+        for cap in (-1, 0, 1):
+            allowed = costs if cap < 0 else costs[: cap + 1]
+            threshold = 1.2 * min(allowed)
+            width = next(k for k, cost in enumerate(allowed) if cost <= threshold)
+            assert selector(len(words), bits, bool(controls), cap) == (costs[width], width)
+            counts = qsharp_test_context.logical_counts(probe, words, cap, controls, address_bits)
+            # The phase-gradient adder costs bits - 1 Toffolis independently of the lookup width.
+            assert counts["cczCount"] + counts["ccixCount"] == costs[width] + bits - 1
+
+    @pytest.mark.parametrize(
+        ("num_words", "num_controls", "max_swap_bits"),
+        [(20, 0, -1), (20, 2, -1), (100, 1, 1), (128, 2, 0)],
+    )
+    def test_matches_reference(self, qsharp_test_context, qsharp_test_utils, num_words, num_controls, max_swap_bits):
+        """One Givens layer rotates in-range pairs only when all controls are set, including the sign fixup."""
         rng = np.random.default_rng(num_words + 10 * num_controls)
         values = rng.integers(1, 1 << self._BITS, num_words)
-        words = [[bool((value >> bit) & 1) for bit in range(self._BITS)] for value in values]
+        angles = 2 * np.pi * values / (1 << self._BITS)
+        givens = {"layerAngles": [angles.tolist()], "layerShifted": [False], "phases": []}
         num_qubits = num_controls + self._ADDRESS + 1
         initial = rng.normal(size=1 << num_qubits)
         initial /= np.linalg.norm(initial)
-        op = qsharp_test_utils.UnitarySynthesisTests.TestMakeMultiplexedRyOp(
-            words, max_swap_bits, num_controls, num_outer, self._ADDRESS, inverse
+        op = qsharp_test_utils.UnitarySynthesisTests.TestMakeGivensOp(
+            givens, [0.0] * (self._ADDRESS + 1), [False] * num_controls, self._BITS, max_swap_bits
         )
         with use_qsharp_context(qsharp_test_context):
             state = apply_operation(op, initial)
 
-        # Big-endian over [controls | address | target], each register little-endian.
-        expected = initial.reshape(-1, 2).copy()
-        for index in range(1 << (num_qubits - 1)):
-            bits = [(index >> (num_qubits - 2 - q)) & 1 for q in range(num_qubits - 1)]
-            address = sum(bit << k for k, bit in enumerate(bits[num_controls:]))
-            if all(bits[:num_controls]) and address < num_words:
-                angle = (-1 if inverse else 1) * 4 * np.pi * values[address] / (1 << self._BITS)
-                cosine, sine = np.cos(angle / 2), np.sin(angle / 2)
-                expected[index] = [[cosine, -sine], [sine, cosine]] @ expected[index]
-        assert abs(np.vdot(expected.ravel(), state)) ** 2 == pytest.approx(1.0, abs=1e-10)
+        expected = initial.reshape(1 << num_controls, -1, 2).copy()
+        for pair, angle in enumerate(angles):
+            cosine, sine = np.cos(angle), np.sin(angle)
+            expected[-1, pair] = [[cosine, -sine], [sine, cosine]] @ expected[-1, pair]
+        assert_states_match_up_to_global_phase(state, expected.ravel(), atol=1e-10)
 
     @pytest.mark.parametrize(
-        ("num_address", "num_words", "num_controls", "deferred", "guard_wins"),
-        [(3, 2, 1, False, True), (4, 8, 0, False, True), (4, 8, 2, True, True), (3, 1, 2, True, False)],
+        ("num_address", "num_words", "num_controls", "guard_wins"),
+        [(3, 2, 1, True), (4, 8, 0, True), (4, 8, 2, True), (3, 1, 2, False)],
     )
     def test_guards_short_tables_only_when_cheaper(
-        self, qsharp_test_context, qsharp_test_utils, num_address, num_words, num_controls, deferred, guard_wins
+        self, qsharp_test_context, qsharp_test_utils, num_address, num_words, num_controls, guard_wins
     ):
         """A short table costs fewer Toffolis than zero-padded where the address guard pays off, else the same."""
         probe = qsharp_test_utils.UnitarySynthesisTests.TestMultiplexedRyResourceProbe
@@ -442,7 +438,7 @@ class TestMultiplexedRy:
         padded = words + [[False] * 4] * ((1 << num_address) - num_words)
         short_cost, padded_cost = (
             sum(
-                qsharp_test_context.logical_counts(probe, table, -1, num_controls, num_address, deferred)[key]
+                qsharp_test_context.logical_counts(probe, table, -1, num_controls, num_address)[key]
                 for key in ("cczCount", "ccixCount")
             )
             for table in (words, padded)
@@ -463,13 +459,13 @@ class TestAddConstant:
         assert list(results) == [(value + sign * constant) % (1 << width) for value in range(1 << width)]
 
 
-class TestPermutationViaQROAM:
-    """``PermutationViaQROAM`` permutes basis states coherently."""
+class TestDeferredPermutation:
+    """The deferred permutation and its sign correction preserve coherence."""
 
     @pytest.mark.parametrize(
         ("num_bits", "max_swap_bits"), [(1, -1), (2, -1), (3, -1), (4, -1), (7, -1), (7, 1), (7, 0)]
     )
-    @pytest.mark.parametrize("inverse", [False, True], ids=["forward", "adjoint"])
+    @pytest.mark.parametrize("inverse", [False, True], ids=["forward", "inverse"])
     def test_permutes_superposition(self, qsharp_test_context, qsharp_test_utils, num_bits, max_swap_bits, inverse):
         """The lookup, swap and measurement-based unlookup apply the permutation, or its inverse, exactly."""
         rng = np.random.default_rng(num_bits)
@@ -485,7 +481,7 @@ class TestPermutationViaQROAM:
             else:
                 expected[permutation] = amplitudes
 
-            op = qsharp_test_utils.IsometrySynthesisTests.TestMakePermutationOp(
+            op = qsharp_test_utils.UnitarySynthesisTests.TestMakePermutationOp(
                 permutation, angles, max_swap_bits, inverse
             )
             state = np.array(dump_operation_on_state(op, num_bits, context=qsharp_test_context))[reverse]

@@ -13,7 +13,6 @@ from .unitary_synthesis_mapper import (
     BlockSparseUnitarySynthesisMapper,
     DenseUnitarySynthesisMapper,
     DenseUnitarySynthesisMapperSettings,
-    UnitarySynthesisMapper,
     UnitarySynthesisMapperSettings,
 )
 
@@ -28,6 +27,5 @@ __all__ = [
     "PauliSequenceMapperSettings",
     "SOSSAMapper",
     "SOSSAMapperSettings",
-    "UnitarySynthesisMapper",
     "UnitarySynthesisMapperSettings",
 ]
