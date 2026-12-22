@@ -37,6 +37,12 @@ target_include_directories(test_main PUBLIC
   $<BUILD_INTERFACE:${QDK_SCF_TEST_DIR}>
   $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src>
 )
+# The GCC macro-location limit described for the chemistry target in
+# cpp/CMakeLists.txt: gtest builds variable and label names from __LINE__, so
+# test files that include libint2 do not compile with GCC without this flag.
+target_compile_options(test_main PUBLIC
+  $<$<COMPILE_LANG_AND_ID:CXX,GNU>:-ftrack-macro-expansion=0>
+)
 
 # Manage reference data for SCF tests
 # SCF Specific test logic

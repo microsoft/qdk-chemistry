@@ -21,7 +21,7 @@ steps:
   displayName: Restore/save ExaChem install cache
   inputs:
     key: >-
-      "linux-exachem-${{ parameters.march }}-v1" | "${{ parameters.dockerImage }}" |
+      "linux-exachem-${{ parameters.march }}-v2" | "${{ parameters.dockerImage }}" |
       cpp/manifest/qdk-chemistry/cgmanifest.json |
       external/macis/manifest/cgmanifest.json |
       .pipelines/install-scripts/common.sh |
@@ -37,8 +37,10 @@ steps:
 
 - script: |
     echo "Building ExaChem (Linux $QDK_UARCH, BLIS+LibFLAME)..."
+    # Cap concurrency to avoid exhausting runner memory.
     docker run --rm \
       --platform linux/amd64 \
+      -e JOBS=40 \
       -v "$QDK_AGENT_BUILD_DIRECTORY:/workspace:rshared" \
       -w /workspace/qdk-chemistry \
       "$QDK_BUILD_IMAGE" \

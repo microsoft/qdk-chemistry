@@ -324,7 +324,7 @@ These dependencies are automatically downloaded and built by the CMake build sys
 | Dependency | Description | Tested Versions | Source Location | Ubuntu / Debian | Redhat | Windows |
 |------------|-------------|--------------------|-----------------|-----------------|---------|-----------------|
 | nlohmann/json | A C++ library for JSON manipulation | v3.12.0 | [source](https://github.com/nlohmann/json) | `apt install nlohmann-json3-dev` | `dnf install json-devel` | `nlohmann-json` |
-| Libint2 | A C++ library for molecular integral evaluation | v2.13.1 | [source](https://github.com/evaleev/libint) | N/A | N/A | N/A |
+| Libint2 | A C++ library for molecular integral evaluation | v2.14.1 | [source](https://github.com/evaleev/libint) | N/A | N/A | N/A |
 | Libecpint | A C++ library for molecular integrals involving [effective core potentials](https://en.wikipedia.org/wiki/Pseudopotential) | v1.0.7 | [source](https://github.com/robashaw/libecpint) | `apt install libecpint-dev` | N/A | N/A |
 | GauXC | A C++ library for molecular integrals on numerical grids | v1.0 | [source](https://github.com/wavefunction91/gauxc) | N/A | N/A | N/A |
 | MACIS | A C++ library for configuration interaction methods | N/A | [source](https://github.com/wavefunction91/macis) | N/A | N/A | N/A |
@@ -407,7 +407,7 @@ pytest tests/
 cd ..
 ```
 
-**NOTE:** Building this Python package may require significant memory, since the C++ library build uses all available threads by default and some compilation units, especially Libint2 under MSVC, require several GiB of RAM. As a conservative default, reserve at least 8 GiB of available memory per compile job. Set `CMAKE_BUILD_PARALLEL_LEVEL=1` when that cannot be guaranteed:
+**NOTE:** Building this Python package may require significant memory, since the C++ library build uses all available threads by default and some compilation units, especially Libint2 under MSVC, require several GiB of RAM. As a conservative default, reserve at least 8 GiB of available memory per compile job, and 24 GiB with MSVC. Set `CMAKE_BUILD_PARALLEL_LEVEL=1` when that cannot be guaranteed:
 
 ```bash
 # Linux / macOS

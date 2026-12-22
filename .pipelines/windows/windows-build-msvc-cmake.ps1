@@ -70,12 +70,12 @@ $hostArchRaw = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } 
 $HostArch = if ($hostArchRaw -eq "ARM64") { "arm64" } else { "x64" }
 $VcvarsArg = if ($HostArch -eq $Arch) { $Arch } else { "${HostArch}_${Arch}" }
 
-# qdk TUs including libint2 engine.impl.h peak at several GB under MSVC; cap
-# concurrency by available RAM (~6 GB/job) to avoid C1060 (compiler out of heap
+# qdk TUs including libint2 engine.impl.h need more than 8 GB each under MSVC; cap
+# concurrency by available RAM (~24 GB/job) to avoid C1060 (compiler out of heap
 # space), not just CPU count.
 $cpu = [Math]::Max(1, [System.Environment]::ProcessorCount - 2)
 $ramGB = [math]::Floor((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
-$NCPUS = [Math]::Min($cpu, [Math]::Max(1, [math]::Floor($ramGB / 6)))
+$NCPUS = [Math]::Min($cpu, [Math]::Max(1, [math]::Floor($ramGB / 24)))
 
 $linkMode = if ($DynamicDeps) { "dynamic" } else { "static" }
 Write-Host "============================================" -ForegroundColor Cyan

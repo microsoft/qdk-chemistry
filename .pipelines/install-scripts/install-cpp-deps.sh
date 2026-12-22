@@ -228,12 +228,13 @@ bash "${INSTALL_SCRIPTS}/install-lapackpp.sh" "$INSTALL_PREFIX" "$LAPACKPP_COMMI
 echo "=== Installing libint2 ==="
 LIBINT_TARBALL=$(download_and_verify "$CGMANIFEST" "Libint") || exit 1
 if [[ "$MAC_BUILD" == "ON" ]]; then
-    tar xzf "$LIBINT_TARBALL"
+    tar xf "$LIBINT_TARBALL"
 else
-    tar xzf "$LIBINT_TARBALL" --warning=no-unknown-keyword
+    tar xf "$LIBINT_TARBALL" --warning=no-unknown-keyword
 fi
-# The libint release tarball name may include a suffix (e.g., "-mpqc4"), but it typically extracts to a plain "libint-<version>" directory.
-# Find the actual extracted directory (excluding macOS metadata files starting with ._)
+# The tarball extracts to a single top-level libint-* directory whose name varies between releases
+# (libint-2.14.1-mpqc4 for 2.14.1), so find it instead of deriving it from the version
+# (excluding macOS metadata files starting with ._)
 LIBINT_DIR=$(ls -d libint-*/ 2>/dev/null | grep -v '^\._' | head -1 | tr -d '/')
 if [[ -z "$LIBINT_DIR" || ! -d "$LIBINT_DIR" ]]; then
     echo "Error: Could not find libint directory after extraction"
