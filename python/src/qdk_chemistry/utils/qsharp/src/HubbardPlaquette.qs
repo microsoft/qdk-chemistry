@@ -8,7 +8,7 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
     import QDKChemistry.Utils.HammingWeightPhasing.HammingWeightBatchSize;
     import QDKChemistry.Utils.HammingWeightPhasing.HammingWeightPhase;
     import QDKChemistry.Utils.HammingWeightPhasing.PrepareCatalyst;
-    import QDKChemistry.Utils.Loop.EstimateCachingEnabled;
+    import QDKChemistry.Utils.Loop.ResourceEstimateLoop;
     import Std.Arrays.Flattened;
     import Std.Arrays.Mapped;
     import Std.Arrays.Subarray;
@@ -16,8 +16,6 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
     import Std.Diagnostics.Fact;
     import Std.Math.BitSizeI;
     import Std.Math.PI;
-    import Std.ResourceEstimation.IsResourceEstimating;
-    import Std.ResourceEstimation.RepeatEstimates;
 
     /// # Summary
     /// Parameters of a repeated plaquette evolution.
@@ -185,13 +183,10 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
     /// The mode at each position before routing.
     /// ## target
     /// The mode at each position after routing.
-    /// ## listSwaps
-    /// Whether to list the swaps, or only count them.
     ///
     /// # Output
-    /// The swap count and, if `listSwaps`, the swaps in order of application, each as the lower position
-    /// `p` of the pair `(p, p + 1)`.
-    function RoutingSwaps(current : Int[], target : Int[], listSwaps : Bool) : (Int, Int[]) {
+    /// The swaps in order of application, each as the lower position `p` of the pair `(p, p + 1)`.
+    function RoutingSwaps(current : Int[], target : Int[]) : Int[] {
         let count = Length(current);
         Fact(Length(target) == count, "RoutingSwaps needs two orders of the same modes.");
         mutable targetPosition = [0, size = count];
@@ -205,64 +200,32 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
             set order w/= position <- targetPosition[current[position]];
         }
 
-        // Every adjacent swap removes one inversion, so the swap count is the inversion count.
-        // A Fenwick tree finds it in O(count log count), keeping the O(count^2) sort out of
-        // resource estimation. Walking right to left, each element meets the already-inserted
-        // elements to its right; those smaller than it are the inversions it takes part in.
-        mutable tree = [0, size = count + 1];
-        mutable inversions = 0;
-        for index in count - 1..-1..0 {
-            mutable lower = order[index];
-            while lower > 0 {
-                set inversions += tree[lower];
-                set lower -= (lower &&& -lower);
-            }
-            mutable node = order[index] + 1;
-            while node <= count {
-                set tree w/= node <- tree[node] + 1;
-                set node += (node &&& -node);
-            }
-        }
-
-        // Odd-even transposition sort: disjoint adjacent swaps in each round.
+        // Odd-even transposition sort: disjoint adjacent swaps in each round. The order is sorted
+        // once an even and an odd round in a row swap nothing.
         mutable swaps = [];
-        if listSwaps {
-            for round in 0..count - 1 {
-                for position in round % 2..2..count - 2 {
-                    if order[position] > order[position + 1] {
-                        let held = order[position];
-                        set order w/= position <- order[position + 1];
-                        set order w/= position + 1 <- held;
-                        set swaps += [position];
-                    }
+        mutable round = 0;
+        mutable quietRounds = 0;
+        while quietRounds < 2 {
+            let swapped = Length(swaps);
+            for position in round % 2..2..count - 2 {
+                if order[position] > order[position + 1] {
+                    let held = order[position];
+                    set order w/= position <- order[position + 1];
+                    set order w/= position + 1 <- held;
+                    set swaps += [position];
                 }
             }
-            Fact(Length(swaps) == inversions, "The routing swap count must match the swaps.");
+            set quietRounds = Length(swaps) == swapped ? quietRounds + 1 | 0;
+            set round += 1;
         }
-        return (inversions, swaps);
+        return swaps;
     }
 
-    /// Applies the fermionic swaps that rearrange the modes from the `current` order to the `target` order.
-    internal operation RouteModes(current : Int[], target : Int[], systems : Qubit[]) : Unit is Adj {
-        let countOnly = IsResourceEstimating() and EstimateCachingEnabled();
-        let (swapCount, swaps) = RoutingSwaps(current, target, not countOnly);
-        if countOnly {
-            // Every routing swap is the same Clifford pair on a different pair of modes, so the
-            // estimator only needs how many there are. Emitting one and repeating its cost keeps
-            // the O(sites^1.5) gates out of the trace.
-            if swapCount > 0 {
-                within {
-                    RepeatEstimates(swapCount);
-                } apply {
-                    SWAP(systems[0], systems[1]);
-                    CZ(systems[0], systems[1]);
-                }
-            }
-        } else {
-            for position in swaps {
-                SWAP(systems[position], systems[position + 1]);
-                CZ(systems[position], systems[position + 1]);
-            }
+    /// Applies the adjacent fermionic swaps returned by `RoutingSwaps` in order.
+    internal operation RouteModes(swaps : Int[], systems : Qubit[]) : Unit is Adj {
+        for position in swaps {
+            SWAP(systems[position], systems[position + 1]);
+            CZ(systems[position], systems[position + 1]);
         }
     }
 
@@ -270,12 +233,12 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
     /// One hopping tiling: every plaquette's fswap, ffft, then its momentum-basis phase.
     ///
     /// # Description
-    /// The modes arrive in `order`, listing the mode at each position, and leave in it. A nonempty
-    /// catalyst must be prepared at `-kappa / 2`, the angle of the momentum-basis tower.
+    /// `route` takes the modes from pink order to this tiling and is undone after phasing.
+    /// A nonempty catalyst must be prepared at `-kappa / 2`, the angle of the momentum-basis tower.
     internal operation HoppingLayer(
         kappa : Double,
-        blocks : Int[][],
-        order : Int[],
+        blockCount : Int,
+        route : Int[],
         systems : Qubit[],
         useHammingWeightPhasing : Bool,
         maxBatchSize : Int,
@@ -283,10 +246,10 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
     ) : Unit is Adj + Ctl {
         // A zero angle or an empty tiling skips the routing, basis change and adders, which would
         // be paid for nothing.
-        if kappa != 0.0 and Length(blocks) > 0 {
+        if kappa != 0.0 and blockCount > 0 {
             within {
-                RouteModes(order, TilingOrder(blocks, Length(systems)), systems);
-                for index in 0..Length(blocks) - 1 {
+                RouteModes(route, systems);
+                for index in 0..blockCount - 1 {
                     let base = 4 * index;
                     TwoModeFFFT(base + 1, base + 0, systems);
                     TwoModeFFFT(base + 2, base + 3, systems);
@@ -296,7 +259,7 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
                 // middle pair of every plaquette: exp(i angle XX) exp(i angle YY) on each pair.
                 HoppingPhases(
                     kappa / 2.0,
-                    StridedGroups(Length(blocks), 2, 4, 1, systems[1...]),
+                    StridedGroups(blockCount, 2, 4, 1, systems[1...]),
                     useHammingWeightPhasing,
                     maxBatchSize,
                     catalyst
@@ -348,38 +311,27 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
         }
     }
 
-    /// One PIG body, I^(1/2) G I^(1/2), followed by the given pink layer, on modes in `order`.
+    /// One PIG body, I^(1/2) G I^(1/2), followed by the given pink layer, on modes in pink order.
     /// The gold layer phases through the `hopping` catalyst and the pink layer through
     /// `pinkCatalyst`, each prepared for its angle by the caller.
-    internal operation PlaquetteStepWithPinkAngle(
+    internal operation PlaquetteStep(
         params : HubbardPlaquetteParams,
-        pinkAngle : Double,
-        order : Int[],
+        pinkCount : Int,
+        goldCount : Int,
+        goldRoute : Int[],
         systems : Qubit[],
         interaction : Qubit[],
         hopping : Qubit[],
+        pinkAngle : Double,
         pinkCatalyst : Qubit[]
     ) : Unit is Adj + Ctl {
         let sites = params.width * params.height;
-        let pink = PlaquetteSection(params.width, params.height, true);
-        let gold = PlaquetteSection(params.width, params.height, false);
         let useHwp = params.useHammingWeightPhasing;
         let cap = params.maxBatchSize;
         InteractionLayer(params.interactionAngle / 2.0, sites, systems, useHwp, cap, interaction);
-        HoppingLayer(params.hoppingAngle, gold, order, systems, useHwp, cap, hopping);
+        HoppingLayer(params.hoppingAngle, goldCount, goldRoute, systems, useHwp, cap, hopping);
         InteractionLayer(params.interactionAngle / 2.0, sites, systems, useHwp, cap, interaction);
-        HoppingLayer(pinkAngle, pink, order, systems, useHwp, cap, pinkCatalyst);
-    }
-
-    /// One interior second-order Trotter body, I^(1/2) G I^(1/2) P, on modes in `order`.
-    internal operation PlaquetteStep(
-        params : HubbardPlaquetteParams,
-        order : Int[],
-        systems : Qubit[],
-        interaction : Qubit[],
-        hopping : Qubit[]
-    ) : Unit is Adj + Ctl {
-        PlaquetteStepWithPinkAngle(params, params.hoppingAngle, order, systems, interaction, hopping, hopping);
+        HoppingLayer(pinkAngle, pinkCount, [], systems, useHwp, cap, pinkCatalyst);
     }
 
     /// # Summary
@@ -427,47 +379,34 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
             use interaction = Qubit[interactionPlaces];
             use hopping = Qubit[hoppingPlaces];
             let doubled = hoppingPlaces > 0 ? hopping[1...] | [];
-            let identity = IdentityOrder(Length(systems));
-            // A hopping-free model has no plaquette to keep local, so it skips the routing.
-            let order = params.hoppingAngle != 0.0 ? TilingOrder(pink, Length(systems)) | identity;
+            let hops = params.hoppingAngle != 0.0;
+            let pinkOrder = hops ? TilingOrder(pink, Length(systems)) | [];
+            let entryRoute = hops ? RoutingSwaps(IdentityOrder(Length(systems)), pinkOrder) | [];
+            let goldRoute = hops and Length(gold) > 0
+                ? RoutingSwaps(pinkOrder, TilingOrder(gold, Length(systems)))
+                | [];
+            let step = PlaquetteStep(
+                params, Length(pink), Length(gold), goldRoute, systems, interaction, doubled, _, _
+            );
             within {
                 PrepareCatalyst(params.interactionAngle / 2.0, interaction);
                 PrepareCatalyst(-params.hoppingAngle / 4.0, hopping);
-                RouteModes(identity, order, systems);
+                RouteModes(entryRoute, systems);
             } apply {
                 HoppingLayer(
                     params.hoppingAngle / 2.0,
-                    pink,
-                    order,
+                    Length(pink),
+                    [],
                     systems,
                     params.useHammingWeightPhasing,
                     cap,
                     hopping
                 );
 
-                if params.repetitions > 1 {
-                    if IsResourceEstimating() and EstimateCachingEnabled() {
-                        within {
-                            RepeatEstimates(params.repetitions - 1);
-                        } apply {
-                            PlaquetteStep(params, order, systems, interaction, doubled);
-                        }
-                    } else {
-                        for _ in 1..params.repetitions - 1 {
-                            PlaquetteStep(params, order, systems, interaction, doubled);
-                        }
-                    }
-                }
+                // Repeat the interior step, including its sampled measurement corrections.
+                ResourceEstimateLoop(params.repetitions - 1, 0, _ => step(params.hoppingAngle, doubled));
 
-                PlaquetteStepWithPinkAngle(
-                    params,
-                    params.hoppingAngle / 2.0,
-                    order,
-                    systems,
-                    interaction,
-                    doubled,
-                    hopping
-                );
+                step(params.hoppingAngle / 2.0, hopping);
             }
             if catalyzed {
                 // Every interaction tower left out e^{-i·(interactionAngle/2)·sites} and every

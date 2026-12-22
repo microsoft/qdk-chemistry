@@ -332,7 +332,7 @@ class TestPlaquetteCircuit:
         # Replay the swaps: into pink order once, then from pink order to gold order.
         routed = list(range(2 * sites))
         for start, target in ((list(routed), pink_order), (pink_order, gold_order)):
-            _, swaps = QSHARP_UTILS.HubbardPlaquette.RoutingSwaps(start, target, True)
+            swaps = QSHARP_UTILS.HubbardPlaquette.RoutingSwaps(start, target)
             for position in swaps:
                 assert 0 <= position < 2 * sites - 1
                 routed[position], routed[position + 1] = routed[position + 1], routed[position]
@@ -481,8 +481,8 @@ class TestPauliProductFormulaOutput:
 # every tower into one rotation and Toffolis.
 _COUNT_KEYS = ("numQubits", "rotationCount", "rotationDepth", "tCount", "cczCount", "ccixCount", "measurementCount")
 _BENCHMARK_COUNTS = {
-    2: (34, 131632, 131433, 697995, 1177641, 0, 1177651),
-    4: (78, 24549, 24274, 758427, 592250, 0, 592260),
+    2: (34, 131632, 131503, 697995, 1177641, 0, 1177651),
+    4: (78, 24549, 24359, 758427, 592250, 0, 592260),
 }
 
 #: Logical counts treat a rotation by a multiple of pi/4 as a Clifford or T gate, and floating-point
@@ -512,7 +512,7 @@ class TestBenchmarkResources:
     """Pin the logical cost the 2D Hubbard estimation notebook reports."""
 
     def test_cached_and_explicit_step_counts_match(self, qsharp_test_context, qsharp_uncached_test_context):
-        """Caching routing and interior steps preserves stable logical and native gate counts."""
+        """Caching interior steps preserves stable logical and native gate counts."""
         ids = pytest.importorskip("qdk.qre.instruction_ids")
         container = HubbardPlaquetteContainer(
             width=2,
@@ -525,14 +525,14 @@ class TestBenchmarkResources:
 
         logical_counts = []
         traces = []
-        for context, expected_repetitions in ((qsharp_test_context, {1, 2, 4}), (qsharp_uncached_test_context, {1})):
+        for context, expected_repetitions in ((qsharp_test_context, {1, 2}), (qsharp_uncached_test_context, {1})):
             with use_qsharp_context(context):
                 circuit = create("controlled_circuit_mapper", "hubbard_plaquette", control_indices=[0]).run(formula)
             logical = circuit.estimate().logical_counts
             trace = native_trace(circuit)
             gates = trace.gate_counts
 
-            # flatten() hides the two interior steps and the four-swap routes compressed by RepeatEstimates.
+            # flatten() hides the two interior steps compressed by RepeatEstimates.
             block = json.loads(trace.to_json())["block"]
             repetitions = {block["repetitions"]} | {
                 op["BlockOperation"]["repetitions"] for op in block["operations"] if "BlockOperation" in op
@@ -551,12 +551,11 @@ class TestBenchmarkResources:
         assert logical_counts[0] == logical_counts[1]
         cached, uncached = traces
         assert [gate for gate, _ in cached] == [gate for gate, _ in uncached]
-        # Caching counts every routing swap on the first two modes, while the uncached trace applies the
-        # actual adjacent swaps into pink order and then their reverse.
+        # Both traces apply the actual adjacent swaps into pink order and then their reverse.
         sites = container.width * container.height
         pink = QSHARP_UTILS.HubbardPlaquette.PlaquetteSection(container.width, container.height, True)
         pink_order = QSHARP_UTILS.HubbardPlaquette.TilingOrder(pink, 2 * sites)
-        _, route_positions = QSHARP_UTILS.HubbardPlaquette.RoutingSwaps(list(range(2 * sites)), pink_order, True)
+        route_positions = QSHARP_UTILS.HubbardPlaquette.RoutingSwaps(list(range(2 * sites)), pink_order)
         route_swaps = [qubits for gate, qubits in uncached if gate == ids.SWAP]
         route_origin = min(qubit for pair in route_swaps for qubit in pair) - min(route_positions)
         expected_route = [
@@ -564,15 +563,32 @@ class TestBenchmarkResources:
             for position in route_positions + route_positions[::-1]
         ]
         assert route_swaps == expected_route
-        cached_swaps = [qubits for gate, qubits in cached if gate == ids.SWAP]
-        assert len(cached_swaps) == len(route_swaps)
-        assert len({tuple(pair) for pair in cached_swaps}) == 1
+        assert [qubits for gate, qubits in cached if gate == ids.SWAP] == expected_route
+        # Replaying the interior step reuses its scratch qubits; running it again swaps three pairs of them.
+        relabeled = {
+            (p, q)
+            for (_, ps), (_, qs) in zip(cached, uncached, strict=True)
+            for p, q in zip(ps, qs, strict=True)
+            if p != q
+        }
+        assert relabeled == {(16, 18), (18, 16), (19, 21), (21, 19), (22, 24), (24, 22)}
 
     def test_estimate_caching_flag_controls_loop_expansion(self, qsharp_test_context, qsharp_uncached_test_context):
         """The logical counter evaluates every iteration when estimate caching is disabled."""
         for context, expected_evaluations in ((qsharp_test_context, 2), (qsharp_uncached_test_context, 4)):
             operation = context.code.QDKChemistry.TestUtils.LoopTests.TestLoopIterationEvaluationCount
             context.logical_counts(operation, 4, 1, expected_evaluations)
+
+    def test_single_step_rotation_depth_ignores_caching(self, qsharp_test_context, qsharp_uncached_test_context):
+        """One step repeats nothing, so cached routing must give the routed circuit's rotation depth."""
+        container = HubbardPlaquetteContainer(width=4, height=4, interaction_angle=0.15, hopping_angle=0.2, step_reps=1)
+        formula = UnitaryRepresentation(container=container)
+        depths = []
+        for context in (qsharp_test_context, qsharp_uncached_test_context):
+            with use_qsharp_context(context):
+                circuit = create("controlled_circuit_mapper", "hubbard_plaquette", control_indices=[0]).run(formula)
+            depths.append(circuit.estimate().logical_counts["rotationDepth"])
+        assert depths[0] == depths[1]
 
     @pytest.mark.parametrize("size", [2, 4])
     def test_counts_match_the_pins(self, size):
