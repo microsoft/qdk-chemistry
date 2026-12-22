@@ -34,14 +34,12 @@ from .state_preparation import StatePreparation
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-__all__: list[str] = ["MatrixProductStatePreparation"]
-
-_DESCRIPTION = "MPS state preparation"
+__all__: list[str] = ["MatrixProductStatePreparation", "MatrixProductStatePreparationSettings"]
 
 # Supported physical bases by the number of physical states per site. A site with two states
 # is one spinless mode on one qubit; a site with four states is one spatial orbital on two
 # qubits, its alpha and beta modes. Each state is compared by its encoding and first mode,
-# since MPS sites may pad their states with empty modes.
+# since MPS sites may pad their states with empty modes and list them in any order.
 _PHYSICAL_BASIS_LABELS = {2: ("0", "1"), 4: ("0", "u", "d", "2")}
 _PHYSICAL_BASES = {
     2: [(1, Configuration.from_bitstring(state).get_mode_state(0)) for state in _PHYSICAL_BASIS_LABELS[2]],
@@ -60,6 +58,7 @@ class MatrixProductStatePreparationSettings(Settings):
             "int",
             10,
             "Number of phase gradient qubits used to encode each rotation angle, from 1 to 30. "
+            "With b bits the maximum rounding error is 2π/2^b radians per Ry. "
             "With one bit, Ry can only apply I or -I and cannot transfer amplitude between basis states.",
             (1, 30),
         )
@@ -68,8 +67,9 @@ class MatrixProductStatePreparationSettings(Settings):
             "algorithm_ref",
             AlgorithmRef("circuit_mapper", "unitary_synthesis_dense"),
             "unitary_synthesis_dense or unitary_synthesis_block_sparse circuit mapper that synthesizes "
-            "every site isometry. Its num_input_qubits is set to the bond register width, its "
-            "rotation_bit_precision to this algorithm's, and the dense mapper's omit_right_factor to True. "
+            "every site isometry. Its num_input_qubits is set per site (the bond register width, "
+            "fewer for the last sites), its rotation_bit_precision to this algorithm's, and the dense "
+            "mapper's omit_right_factor to True. "
             "Its allocate_phase_gradient is set to False so all sites share this algorithm's phase gradient.",
         )
         self._set_default(
@@ -89,11 +89,14 @@ class MatrixProductStatePreparation(StatePreparation):
     left bond, held in the bond register, to its physical state and right bond. The nested
     ``unitary_synthesis`` circuit mapper synthesizes each isometry.
 
-    The input must be a real, right-canonical MPS with orthogonality center zero.
+    The input must be a real, right-canonical MPS. Its orthogonality center, if set, must be zero.
+    Each site may list its physical states in any order.
     Its amplitudes multiply creation operators in chain order, with alpha before beta
     within each doubly occupied site. The circuit supplies the sign of the permutation
     into Jordan-Wigner order. For spatial orbitals (``'0', 'u', 'd', '2'``), all alpha
-    modes precede all beta modes. Spinless sites (``'0', '1'``) use one qubit per mode.
+    modes precede all beta modes. Sites with the basis ``('0', '1')`` are spinless fermionic
+    modes on one qubit each. A qubit spin chain has no such signs, so prepare it in identity
+    site order, where the circuit applies none.
 
     The Q# operation is forward-only. Use iterative or unary phase estimation rather than
     standard phase estimation or amplitude amplification, which require an adjoint.
@@ -131,7 +134,7 @@ class MatrixProductStatePreparation(StatePreparation):
 
         """
         if mps.is_complex():
-            raise ValueError(f"{_DESCRIPTION} currently supports only real-valued MPS tensors.")
+            raise ValueError("MPS state preparation currently supports only real-valued MPS tensors.")
         mps_sites = mps.sites()
         dimensions = {site.physical_dimension() for site in mps_sites}
         if len(dimensions) > 1:
@@ -139,13 +142,14 @@ class MatrixProductStatePreparation(StatePreparation):
         (dimension,) = dimensions
         if dimension not in _PHYSICAL_BASES:
             raise ValueError("MPS state preparation requires two or four physical states per site.")
-        if any(
-            [(state.bits_per_mode(), state.get_mode_state(0)) for state in site.physical_basis()]
-            != _PHYSICAL_BASES[dimension]
-            for site in mps_sites
-        ):
-            labels = ", ".join(f"'{label}'" for label in _PHYSICAL_BASIS_LABELS[dimension])
-            raise ValueError(f"MPS state preparation requires physical basis ordering ({labels}).")
+        # physical_orders[site][p] is the index of supported state p in the site's physical basis.
+        physical_orders = []
+        for site in mps_sites:
+            states = [(state.bits_per_mode(), state.get_mode_state(0)) for state in site.physical_basis()]
+            if any(state not in states for state in _PHYSICAL_BASES[dimension]):
+                labels = ", ".join(f"'{label}'" for label in _PHYSICAL_BASIS_LABELS[dimension])
+                raise ValueError(f"MPS state preparation requires the physical basis ({labels}) in any order.")
+            physical_orders.append([states.index(state) for state in _PHYSICAL_BASES[dimension]])
         qubits_per_site = (dimension - 1).bit_length()
         bond_bits = (mps.max_bond_dimension() - 1).bit_length()
         full_width_mapper = self._create_site_mapper(bond_bits)
@@ -162,9 +166,11 @@ class MatrixProductStatePreparation(StatePreparation):
             # run() locks the settings. Each narrower width occurs only once at the end of the chain.
             mapper = full_width_mapper if left_bits == bond_bits else self._create_site_mapper(left_bits)
             if isinstance(mapper, BlockSparseUnitarySynthesisMapper):
-                matrix: np.ndarray | sparse.csc_array = self._sparse_site_isometry(mps_sites[index], 1 << right_bits)
+                matrix: np.ndarray | sparse.csc_array = self._sparse_site_isometry(
+                    mps_sites[index], 1 << right_bits, physical_orders[index]
+                )
             else:
-                isometry = self._site_isometry(mps_sites[index], 1 << right_bits)
+                isometry = self._site_isometry(mps_sites[index], 1 << right_bits, physical_orders[index])
                 if right_factor is not None:
                     bond = right_factor.shape[0]
                     isometry[:, :bond] = right_factor @ isometry[:, :bond]
@@ -172,18 +178,20 @@ class MatrixProductStatePreparation(StatePreparation):
             try:
                 container = UnitaryMatrixContainer(matrix)
             except ValueError as error:
-                raise ValueError(f"{_DESCRIPTION} requires isometric sites; site {index} is not: {error}") from error
+                raise ValueError(
+                    f"MPS state preparation requires isometric sites; site {index} is not: {error}"
+                ) from error
             circuit, right_factor = mapper.run(UnitaryRepresentation(container))
             op = circuit._qsharp_op  # noqa: SLF001
             if op is None:
-                raise RuntimeError(f"{_DESCRIPTION} requires a Q# operation for site {index}.")
+                raise RuntimeError(f"MPS state preparation requires a Q# operation for site {index}.")
             site_ops.append(op)
             right_bits = left_bits
         site_ops.reverse()
 
         # With a left bond of dimension one the packed matrix is (physical, right). Dividing by the largest
         # amplitude before absorbing V keeps the check, the product and the norm independent of the overall scale.
-        first_site = np.asarray(mps_sites[0].to_dense())
+        first_site = np.asarray(mps_sites[0].to_dense())[physical_orders[0]]
         scale = np.max(np.abs(first_site))
         if not np.isfinite(scale) or scale == 0:
             raise ValueError("MPS initial state must contain finite amplitudes with nonzero norm.")
@@ -220,16 +228,19 @@ class MatrixProductStatePreparation(StatePreparation):
         Raises:
             TypeError: If wavefunction is not an MPSContainer instance, or the ``unitary_synthesis``
                 setting does not refer to a dense or block-sparse unitary synthesis mapper.
-            ValueError: If the MPS is complex, not right-canonical with orthogonality
-                center zero, or does not use one of the ``('0', '1')`` and ``('0', 'u', 'd', '2')``
-                physical bases on every site.
+            ValueError: If the MPS is complex, has a nonzero orthogonality center, has a
+                non-isometric site after site zero, or does not use one of the ``('0', '1')`` and
+                ``('0', 'u', 'd', '2')`` physical bases, in any order, on every site.
 
         """
         container = wavefunction.get_container()
         if not isinstance(container, MPSContainer):
             raise TypeError(f"MatrixProductStatePreparation requires an MPSContainer, got {type(container)}.")
-        if container.orthogonality_center() != 0:
-            raise ValueError(f"{_DESCRIPTION} requires a right-canonical MPS with center zero.")
+        # The center is optional and unverified, so only a set center must be zero. The isometry check
+        # enforces right-canonical sites.
+        center = container.orthogonality_center()
+        if center is not None and center != 0:
+            raise ValueError(f"MPS state preparation requires a right-canonical MPS with center zero, got {center}.")
 
         params, site_ops = self._generate_preparation_data(container)
         module = QSHARP_UTILS.MPSStatePrep
@@ -264,7 +275,7 @@ class MatrixProductStatePreparation(StatePreparation):
             mapper.settings().update("omit_right_factor", True)
         elif not isinstance(mapper, BlockSparseUnitarySynthesisMapper):
             raise TypeError(
-                f"{_DESCRIPTION} requires the unitary_synthesis_dense or unitary_synthesis_block_sparse "
+                "MPS state preparation requires the unitary_synthesis_dense or unitary_synthesis_block_sparse "
                 f"circuit mapper, got {mapper.type_name()} '{mapper.name()}'."
             )
         mapper.settings().update("num_input_qubits", input_bits)
@@ -273,20 +284,21 @@ class MatrixProductStatePreparation(StatePreparation):
         return mapper
 
     @staticmethod
-    def _site_isometry(site: MPSSite, ancilla_dim: int) -> np.ndarray:
+    def _site_isometry(site: MPSSite, ancilla_dim: int, physical_order: list[int]) -> np.ndarray:
         """Return ``isometry[p, b, a]`` = A^p_{ab}, zero-padded to ``ancilla_dim`` right bond states.
 
         Reshaped to ``(physical * ancilla_dim, left)``, row ``p * ancilla_dim + b`` is site
         qubit state ``p`` and bond register state ``b``, and column ``a`` is the left bond state.
+        ``physical_order[p]`` is the index of supported state ``p`` in the site's physical basis.
         """
         left, physical, right = site.shape()
         tensor = np.asarray(site.to_dense()).reshape(left, physical, right)
         isometry = np.zeros((physical, ancilla_dim, left))
-        isometry[:, :right] = tensor.transpose(1, 2, 0)
+        isometry[:, :right] = tensor.transpose(1, 2, 0)[physical_order]
         return isometry
 
     @staticmethod
-    def _sparse_site_isometry(site: MPSSite, ancilla_dim: int) -> sparse.csc_array:
+    def _sparse_site_isometry(site: MPSSite, ancilla_dim: int, physical_order: list[int]) -> sparse.csc_array:
         """Return :meth:`_site_isometry` reshaped to ``(physical * ancilla_dim, left)`` as a sparse matrix.
 
         The symmetry blocks of the site are scattered straight into the matrix, so neither the dense
@@ -298,13 +310,15 @@ class MatrixProductStatePreparation(StatePreparation):
         for order, slot_extents in zip(site.sector_orders(), extents, strict=True):
             starts = np.cumsum([0] + [slot_extents[label] for label in order[:-1]])
             offsets.append(dict(zip(order, starts.tolist(), strict=True)))
+        qubit_state = np.argsort(physical_order)
         rows, columns, values = [np.empty(0, dtype=int)], [np.empty(0, dtype=int)], [np.empty(0)]
         for labels, block in tensor.blocks():
             shape = tuple(extents[slot][label] for slot, label in enumerate(labels))
             values_3d = np.asarray(block).reshape(shape)
             left, physical, right = np.nonzero(values_3d)
             left_label, physical_label, right_label = labels
-            rows.append((offsets[1][physical_label] + physical) * ancilla_dim + offsets[2][right_label] + right)
+            physical_state = qubit_state[offsets[1][physical_label] + physical]
+            rows.append(physical_state * ancilla_dim + offsets[2][right_label] + right)
             columns.append(offsets[0][left_label] + left)
             values.append(values_3d[left, physical, right])
         return sparse.csc_array(

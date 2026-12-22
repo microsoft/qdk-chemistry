@@ -144,12 +144,25 @@ def test_circuit_register_holds_two_qubits_per_site(active_space):
 
 
 @_METHODS
-def test_physical_basis_with_trailing_empty_modes_is_accepted(method):
-    """A physical basis padded with empty modes gives the same state as the default basis."""
-    tensors = _fixture_site_tensors("mps_h2", (0, 1))
-    padded = [Configuration.from_spin_half_string(f"{state}0000") for state in ("0", "u", "d", "2")]
+@pytest.mark.parametrize(
+    ("basis", "orthogonality_center"),
+    [
+        pytest.param(("00000", "u0000", "d0000", "20000"), 0, id="padded-basis"),
+        pytest.param(("u", "d", "0", "2"), 0, id="reordered-basis"),
+        pytest.param(("0", "u", "d", "2"), None, id="unset-orthogonality-center"),
+    ],
+)
+def test_equivalent_mps_inputs_prepare_same_state(method, basis, orthogonality_center):
+    """A padded or reordered physical basis, or an unset orthogonality center, gives the default-basis state."""
+    tensors = [np.asarray(tensor) for tensor in _fixture_site_tensors("mps_h2", (0, 1))]
     target = _target_state(make_mps(tensors))
-    state = simulate_mps_preparation(Wavefunction(make_mps(tensors, physical_basis=padded)), method)
+    order = [("0", "u", "d", "2").index(state[0]) for state in basis]
+    mps = make_mps(
+        [tensor[:, order] for tensor in tensors],
+        orthogonality_center=orthogonality_center,
+        physical_basis=[Configuration.from_spin_half_string(state) for state in basis],
+    )
+    state = simulate_mps_preparation(Wavefunction(mps), method)
     assert abs(np.vdot(target, state)) ** 2 > 1 - _AGREEMENT_TOLERANCE
 
 
@@ -166,22 +179,22 @@ def test_physical_basis_with_trailing_empty_modes_is_accepted(method):
         pytest.param(
             lambda: Wavefunction(
                 make_mps(
-                    _fixture_site_tensors("mps_h2", (0, 1)),
-                    physical_basis=[Configuration.from_spin_half_string(s) for s in ("u", "0", "d", "2")],
+                    [_INITIAL_SITE, _IDENTITY_SITE],
+                    physical_basis=[Configuration.from_spin_half_string(s) for s in ("0", "u")],
                 )
             ),
             {},
             ValueError,
-            "requires physical basis ordering",
-            id="reordered-physical-basis",
+            r"requires the physical basis \('0', '1'\) in any order",
+            id="unsupported-physical-basis",
         ),
         pytest.param(create_test_wavefunction, {}, TypeError, "requires an MPSContainer", id="non-mps-wavefunction"),
         pytest.param(
-            lambda: Wavefunction(make_mps([_INITIAL_SITE, _IDENTITY_SITE], orthogonality_center=None)),
+            lambda: Wavefunction(make_mps([_INITIAL_SITE, _IDENTITY_SITE], orthogonality_center=1)),
             {},
             ValueError,
-            "right-canonical MPS with center zero",
-            id="unknown-orthogonality-center",
+            "right-canonical MPS with center zero, got 1",
+            id="nonzero-orthogonality-center",
         ),
         pytest.param(
             lambda: Wavefunction(make_mps([_INITIAL_SITE.astype(complex), _IDENTITY_SITE.astype(complex)])),
@@ -298,10 +311,14 @@ def test_sparse_site_isometry_scatters_symmetry_blocks():
         physical_basis,
     )
     ancilla_dim = 4
+    # The site lists ('u', 'd', '0', '2'), so supported states ('0', 'u', 'd', '2') sit at indices (2, 0, 1, 3).
+    physical_order = [2, 0, 1, 3]
 
-    matrix = MatrixProductStatePreparation._sparse_site_isometry(site, ancilla_dim)
+    matrix = MatrixProductStatePreparation._sparse_site_isometry(site, ancilla_dim, physical_order)
 
-    expected = MatrixProductStatePreparation._site_isometry(site, ancilla_dim).reshape(-1, site.left_bond_dimension())
+    expected = MatrixProductStatePreparation._site_isometry(site, ancilla_dim, physical_order).reshape(
+        -1, site.left_bond_dimension()
+    )
     assert isinstance(matrix, sparse.csc_array)
     assert matrix.nnz == np.count_nonzero(expected) == sum(block.size for _, block in blocks)
     assert np.array_equal(matrix.toarray(), expected)
@@ -348,9 +365,16 @@ def _target_state(mps: MPSContainer) -> np.ndarray:
 
 
 @_METHODS
-def test_multi_site_mps_matches_contraction(method):
-    """A three-qubit bond overlaps only one qubit of the penultimate site in a permuted chain."""
-    mps = make_mps(_random_right_canonical_tensors([1, 3, 5, 2, 1], 4, seed=11), site_to_orbital_order=(2, 0, 3, 1))
+@pytest.mark.parametrize(
+    ("bond_dims", "physical"),
+    [pytest.param([1, 3, 5, 2, 1], 4, id="spatial-orbitals"), pytest.param([1, 2, 4, 2, 1], 2, id="spinless")],
+)
+def test_multi_site_mps_matches_contraction(method, bond_dims, physical):
+    """A permuted chain prepares its signed contraction, including spinless sites with several occupied modes.
+
+    With spatial orbitals, a three-qubit bond overlaps only one qubit of the penultimate site.
+    """
+    mps = make_mps(_random_right_canonical_tensors(bond_dims, physical, seed=11), site_to_orbital_order=(2, 0, 3, 1))
     target = _target_state(mps)
     state = simulate_mps_preparation(Wavefunction(mps), method)
     assert np.abs(np.vdot(target, state)) ** 2 > 1 - _AGREEMENT_TOLERANCE
