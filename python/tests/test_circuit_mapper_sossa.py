@@ -1047,14 +1047,18 @@ class TestSelectFullFidelity:
         data["oneHotAngles"] = [[unit], [unit, 2 * unit], [0.0, 2 * unit], [unit, 0.0], [unit, unit]]
         steps = qsharp_test_context.code.QDKChemistry.Utils.SOSSAWalk.PairedSteps(data, 2)
 
-        # Even and odd indices target ctrl and u, respectively. Reordering them can change LRU traffic.
+        # At angle 0, bit 0, pair 0 sets both words (0, 1), pair 1 sets only its second (2),
+        # and the unpaired vector sets only its first (5). Only pair 0 contributes after the AND.
         assert steps[0] == [([0, 1, 2, 5], [0]), ([], []), ([], [])]
+        # At angle 1, vector 0 has no entry. Its zero padding keeps vector 1 in the second slot.
         assert steps[1] == [([5], []), ([0, 3], []), ([], [])]
 
     @pytest.mark.parametrize("lookup_method", ["select", "skew_tree"])
     def test_paired_givens_odd_tail(self, qsharp_test_context, lookup_method):
         """The last, unpaired SF row must rotate the same state as an unpaired one-hot SELECT."""
         data = self._select_data(2, 4, num_bases=3, lookup_method=lookup_method, one_hot=True)
+        # Two DQ vectors precede three SF vectors. Address (2, 2) selects the fifth vector;
+        # give it a nonzero rotation so dropping the odd tail changes the output state.
         data["oneHotAngles"][-1] = [math.pi / 4]
         angles = np.random.default_rng(7).uniform(0.3, 2.8, size=8).tolist()
         expected = self._run_select(qsharp_test_context, data, 2, 2, True, angles)
