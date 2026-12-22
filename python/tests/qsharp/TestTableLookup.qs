@@ -5,7 +5,7 @@
 /// Test-only drivers for the cache-aware table lookup.
 namespace QDKChemistry.TestUtils.TableLookupTests {
 
-    import Std.Core.Length;
+    import Std.Canon.ApplyToEach;
     import Std.Diagnostics.Fact;
     import Std.Measurement.MResetEachZ;
 
@@ -22,10 +22,21 @@ namespace QDKChemistry.TestUtils.TableLookupTests {
         ]
     }
 
+    operation TestApplyLookup(
+        local : Bool, inverse : Bool, controls : Qubit[], address : Qubit[], target : Qubit[]
+    ) : Unit {
+        let selectOp = local ? QDKChemistry.Utils.TableLookup.Select | Std.TableLookup.Select;
+        let op = inverse ? Adjoint selectOp | selectOp;
+        if Length(controls) == 0 {
+            op(TestData(), address, target);
+        } else {
+            Controlled op(controls, (TestData(), address, target));
+        }
+    }
+
     operation TestLookupSimulation(local : Bool, controlsOn : Bool[], addressOn : Bool[]) : Result[] {
         Fact(Length(controlsOn) <= 3, "at most three controls are supported by this test");
         Fact(Length(addressOn) == 3, "this test requires three address bits");
-        let data = TestData();
         use controls = Qubit[Length(controlsOn)];
         use address = Qubit[Length(addressOn)];
         use target = Qubit[2];
@@ -39,50 +50,37 @@ namespace QDKChemistry.TestUtils.TableLookupTests {
                 X(address[i]);
             }
         }
-        if Length(controls) == 0 {
-            if local {
-                QDKChemistry.Utils.TableLookup.Select(data, address, target);
-            } else {
-                Std.TableLookup.Select(data, address, target);
-            }
-        } elif local {
-            Controlled QDKChemistry.Utils.TableLookup.Select(controls, (data, address, target));
-        } else {
-            Controlled Std.TableLookup.Select(controls, (data, address, target));
-        }
+        TestApplyLookup(local, false, controls, address, target);
         MResetEachZ(controls + address + target)
     }
 
-    operation TestLookupResourceProbe(local : Bool, numControls : Int) : Unit {
-        Fact(numControls >= 0 and numControls <= 3, "at most three controls are supported by this test");
-        let data = TestData();
-        use controls = Qubit[numControls];
-        use address = Qubit[3];
-        use target = Qubit[2];
-        if numControls == 0 {
-            if local {
-                QDKChemistry.Utils.TableLookup.Select(data, address, target);
-            } else {
-                Std.TableLookup.Select(data, address, target);
+    function TestMakeSuperposedLookup(local : Bool, numControls : Int, inverse : Bool) : (Qubit[] => Unit) {
+        qs => {
+            let controls = qs[0..numControls - 1];
+            let address = qs[numControls..numControls + 2];
+            let target = qs[numControls + 3...];
+            ApplyToEach(H, controls + address);
+            if inverse {
+                // Measurement-based unlookup requires a target holding the addressed word.
+                TestApplyLookup(false, false, controls, address, target);
             }
-        } elif local {
-            Controlled QDKChemistry.Utils.TableLookup.Select(controls, (data, address, target));
-        } else {
-            Controlled Std.TableLookup.Select(controls, (data, address, target));
+            TestApplyLookup(local, inverse, controls, address, target);
         }
     }
 
+    operation TestLookupResourceProbe(local : Bool, numControls : Int, inverse : Bool) : Unit {
+        Fact(numControls >= 0 and numControls <= 3, "at most three controls are supported by this test");
+        use controls = Qubit[numControls];
+        use address = Qubit[3];
+        use target = Qubit[2];
+        TestApplyLookup(local, inverse, controls, address, target);
+    }
+
     operation TestPlainThenControlledLookup(local : Bool) : Unit {
-        let data = TestData();
         use control = Qubit();
         use address = Qubit[3];
         use target = Qubit[2];
-        if local {
-            QDKChemistry.Utils.TableLookup.Select(data, address, target);
-            Controlled QDKChemistry.Utils.TableLookup.Select([control], (data, address, target));
-        } else {
-            Std.TableLookup.Select(data, address, target);
-            Controlled Std.TableLookup.Select([control], (data, address, target));
-        }
+        TestApplyLookup(local, false, [], address, target);
+        TestApplyLookup(local, false, [control], address, target);
     }
 }
