@@ -152,15 +152,21 @@ The four helpers in :mod:`qdk_chemistry.utils.qsharp` that manage this are:
    ``estimate_caching=False`` to make the logical counter and trace backend execute repeated QDK Chemistry
    operations in circuit order instead of reusing their estimates. This can make estimates substantially
    slower for circuits with many repeats. The flag does not control caching inside the Q# standard library.
-   For example, in QDK 1.35, ``Std.TableLookup.Select`` can still reuse estimates during automatic placement.
+   For example, in QDK 1.35, ``Std.TableLookup.Select`` can still reuse estimates in the logical counter
+   during automatic placement. The native trace backend always executes cached blocks.
 
-   For memory/compute placement that depends on ordered qubit accesses, also enable the native trace backend
-   on the QRE application before passing it to QRE. ``Circuit.get_qre_application()`` leaves this disabled:
+   For memory/compute placement that depends on ordered qubit accesses, enable the native trace backend on
+   the QRE application and add ``DynamicMemoryCompute`` to the trace query. The native trace ignores a
+   builder's ``compute_capacity``; ``compute_capacity_percentage`` sets the fraction of logical qubits kept
+   in compute. The ISA query must also provide a memory code, such as ``TwoDimensionalYokedSurfaceCode``:
 
    .. code-block:: python
 
+     from qdk.qre import PSSPC, DynamicMemoryCompute, LatticeSurgery
+
      application = circuit.get_qre_application()
      application.use_trace_backend = True
+     trace_query = DynamicMemoryCompute.q(compute_capacity_percentage=0.5) * PSSPC.q() * LatticeSurgery.q()
 
 :func:`~qdk_chemistry.utils.qsharp.set_qsharp_context`
    Installs a caller-supplied context process-wide. Pass ``None`` to reset to the default context.
