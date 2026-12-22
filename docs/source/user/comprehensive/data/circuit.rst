@@ -149,10 +149,10 @@ The four helpers in :mod:`qdk_chemistry.utils.qsharp` that manage this are:
 :func:`~qdk_chemistry.utils.qsharp.create_qsharp_context`
    Creates a fresh context preloaded with the chemistry utilities. Forwards ``target_profile`` and any
    other ``qdk.Context`` keyword arguments; use it when you need a non-default configuration. Pass
-   ``estimate_caching=False`` to stop resource estimation from reusing the cost of repeated operations
-   (estimate caches and ``RepeatEstimates``), so the logical counter and the trace backend count every
-   operation in the order the simulated circuit applies it. This can make estimates substantially slower
-   for circuits with many repeats.
+   ``estimate_caching=False`` to make the logical counter and trace backend execute repeated QDK Chemistry
+   operations in circuit order instead of reusing their estimates. This can make estimates substantially
+   slower for circuits with many repeats. The flag does not control caching inside the Q# standard library.
+   For example, in QDK 1.35, ``Std.TableLookup.Select`` can still reuse estimates during automatic placement.
 
    For memory/compute placement that depends on ordered qubit accesses, also enable the native trace backend
    on the QRE application before passing it to QRE. ``Circuit.get_qre_application()`` leaves this disabled:

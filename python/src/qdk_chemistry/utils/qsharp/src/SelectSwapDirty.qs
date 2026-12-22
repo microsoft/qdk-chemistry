@@ -18,12 +18,12 @@ namespace QDKChemistry.Utils.SelectSwapDirty {
     import Std.Math.Ceiling;
     import Std.Math.Lg;
     import Std.Math.MaxI;
+    import Std.TableLookup.Select;
     import QDKChemistry.Utils.SelectSwap.AliasToAddressSpace;
     import QDKChemistry.Utils.SelectSwap.DimensionsForSelect;
     import QDKChemistry.Utils.SelectSwap.SwapDataOutputs;
     import QDKChemistry.Utils.SelectSwap.MaxSelectableSwapBits;
     import QDKChemistry.Utils.SelectSwap.MeasurementUnlookupCost;
-    import QDKChemistry.Utils.TableLookup.Select;
 
     /// Toffoli cost of one borrowed `SelectSwap2D` load and its uncompute: Berry et al.'s
     /// `2*ceil(d/K) + 4*b*(K-1)` forward pass, plus one measurement erasure of the target.

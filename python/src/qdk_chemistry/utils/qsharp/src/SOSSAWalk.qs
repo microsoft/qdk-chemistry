@@ -43,6 +43,7 @@ namespace QDKChemistry.Utils.SOSSAWalk {
     import Std.Measurement.MResetX;
     import Std.ResourceEstimation.SingleVariant;
     import Std.StatePreparation.PreparePureStateD;
+    import Std.TableLookup.Select;
     import QDKChemistry.Utils.AliasSampling.ConditionalAliasSamplingPrepareOneHot, QDKChemistry.Utils.AliasSampling.ConditionalAliasSamplingPrepareWithFreeRider, QDKChemistry.Utils.AliasSampling.ConditionalAliasSwapBits;
     import QDKChemistry.Utils.Loop.BeginEstimateCaching, QDKChemistry.Utils.Loop.EndEstimateCaching;
     import QDKChemistry.Utils.PhaseGradient.PreparePhaseGradientState;
@@ -52,7 +53,6 @@ namespace QDKChemistry.Utils.SOSSAWalk {
     import QDKChemistry.Utils.SelectSwapDirty.ComputeOptimalDirtySwapBits, QDKChemistry.Utils.SelectSwapDirty.SelectSwapDirty;
     import QDKChemistry.Utils.SelectSwapDirty.SelectSwapDirtyCost1D, QDKChemistry.Utils.SelectSwapDirty.SelectSwapDirtyCost2D;
     import QDKChemistry.Utils.SkewTree.SkewTreeBoxSize, QDKChemistry.Utils.SkewTree.SkewTreeLookup, QDKChemistry.Utils.SkewTree.SkewTreeOutputTable;
-    import QDKChemistry.Utils.TableLookup.Select;
     import QDKChemistry.Utils.UnaryIteration.AddressQubits, QDKChemistry.Utils.UnaryIteration.ExactAnd;
 
     // ═══════════════════════════════════════════════════════════════════════════

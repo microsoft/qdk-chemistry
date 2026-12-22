@@ -98,10 +98,10 @@ def create_qsharp_context(
     :param language_features: Optional list of experimental Q# language feature flags.
     :param qdk_config: Optional configuration values exposed to Q# code via
         ``Std.Core.ConfigValue`` (values must be ``int``, ``float``, ``str``, or ``bool``).
-    :param estimate_caching: Whether resource estimation may reuse the cost of repeated Q#
-        operations instead of counting each one. If ``None``, use the corresponding ``qdk_config``
-        value or default to ``True``. ``False`` disables every estimate cache and repeat in the
-        chemistry utilities, including table lookups, for both the logical counter and trace backend.
+    :param estimate_caching: Whether QDK Chemistry may reuse estimates for repeated operations.
+        If ``None``, use the corresponding ``qdk_config`` value or default to ``True``.
+        ``False`` disables estimate caches and repeats in the chemistry utilities, not in
+        Q# standard library operations such as ``Std.TableLookup.Select``.
 
     ``project_root`` is intentionally not exposed: it is fixed to the vendored Q# utility
     project so the chemistry utilities are always available on the returned context.
