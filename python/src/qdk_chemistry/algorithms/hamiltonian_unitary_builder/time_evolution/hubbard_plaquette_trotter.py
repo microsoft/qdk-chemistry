@@ -64,7 +64,7 @@ def _hopping_layers(kappa: float, blocks: list[list[int]], order: list[int]) -> 
     if kappa == 0.0 or not blocks:
         return []
     target = QSHARP_UTILS.HubbardPlaquette.TilingOrder(blocks, len(order))
-    basis = _fswap_layers(QSHARP_UTILS.HubbardPlaquette.RoutingSwaps(order, target, True)[1])
+    basis = _fswap_layers(QSHARP_UTILS.HubbardPlaquette.RoutingSwaps(order, target))
     # TwoModeFFFT(4i + 1, 4i) and TwoModeFFFT(4i + 2, 4i + 3) are exp(i h X_lo Y_hi) exp(-i h Y_lo X_hi), h = -+pi/8.
     halves = {low: (0.125 if low % 4 else -0.125) * math.pi for low in range(0, 4 * len(blocks), 2)}
     basis.append([ExponentiatedPauliTerm({low: "X", low + 1: "Y"}, -half) for low, half in halves.items()])
@@ -105,7 +105,7 @@ def _plaquette_product_formula(
     identity = list(range(2 * sites))
     # As in Q#, a hopping-free model skips the routing into pink order.
     order = QSHARP_UTILS.HubbardPlaquette.TilingOrder(pink, 2 * sites) if hopping_angle != 0.0 else identity
-    route = _fswap_layers(QSHARP_UTILS.HubbardPlaquette.RoutingSwaps(identity, order, True)[1])
+    route = _fswap_layers(QSHARP_UTILS.HubbardPlaquette.RoutingSwaps(identity, order))
     half_interaction = (
         [[ExponentiatedPauliTerm({s: "Z", s + sites: "Z"}, 0.5 * interaction_angle) for s in range(sites)]]
         if interaction_angle != 0.0
