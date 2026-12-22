@@ -26,8 +26,6 @@ from qdk_chemistry.data import (
     DrivenQubitHamiltonian,
     FlatPartition,
     QubitOperator,
-    UnitaryMatrixContainer,
-    UnitaryRepresentation,
 )
 from qdk_chemistry.plugins.qiskit import QDK_CHEMISTRY_HAS_QISKIT_AER, QDK_CHEMISTRY_HAS_QISKIT_IBM_RUNTIME
 
@@ -35,19 +33,6 @@ from qdk_chemistry.plugins.qiskit import QDK_CHEMISTRY_HAS_QISKIT_AER, QDK_CHEMI
 def _constant_drive(_t: float) -> float:
     """Drive function that always returns 1.0."""
     return 1.0
-
-
-def test_euler_requires_complete_synthesis():
-    """An evolution step may consume a synthesis pair only when its circuit includes all factors."""
-    evolution = UnitaryRepresentation(UnitaryMatrixContainer(np.eye(4)[:, :2]))
-    builder = EulerEvolutionCircuitBuilder()
-    builder.settings().set("circuit_mapper", AlgorithmRef("circuit_mapper", "unitary_synthesis_block_sparse"))
-    assert isinstance(builder._map_to_circuit(evolution), Circuit)
-    builder.settings().set(
-        "circuit_mapper", AlgorithmRef("circuit_mapper", "unitary_synthesis_dense", omit_right_factor=True)
-    )
-    with pytest.raises(ValueError, match="omit_right_factor=False"):
-        builder._map_to_circuit(evolution)
 
 
 def test_prepend_state_prep_circuit_composes_qsharp_operations(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -87,8 +87,9 @@ class DenseUnitarySynthesisMapperSettings(UnitarySynthesisMapperSettings):
 
 
 class DenseUnitarySynthesisMapper(CircuitMapper):
-    """Isometry synthesis by cosine-sine decompositions :cite:`Berry2025,Rupprecht2026` that adds at most two qubits.
+    """Forward-only isometry synthesis by cosine-sine decompositions :cite:`Berry2025,Rupprecht2026`.
 
+    The circuit adds at most two qubits.
     ``run()`` returns ``(circuit, V)`` with the unpadded input-side factor, or ``(circuit, None)`` if none was omitted.
     """
 
@@ -125,7 +126,7 @@ class DenseUnitarySynthesisMapper(CircuitMapper):
 
 
 class BlockSparseUnitarySynthesisMapper(CircuitMapper):
-    """Isometry synthesis as QROAM permutations around a block-diagonal orthogonal matrix :cite:`Rupprecht2026`.
+    """Forward-only synthesis by QROAM permutations around a block-diagonal orthogonal matrix :cite:`Rupprecht2026`.
 
     ``run()`` returns ``(circuit, None)`` because this decomposition has no input-side factor to omit.
     """

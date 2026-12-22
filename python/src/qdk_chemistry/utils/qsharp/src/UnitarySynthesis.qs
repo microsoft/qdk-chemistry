@@ -38,17 +38,10 @@ namespace QDKChemistry.Utils.UnitarySynthesis {
     import QDKChemistry.Utils.PhaseGradient.QuantizeRyAngle;
     import QDKChemistry.Utils.PhaseGradient.QuantizeRyAngles;
     import QDKChemistry.Utils.PhaseGradient.RyViaPhaseGradient;
-    import QDKChemistry.Utils.SelectSwap.ApplyBranchPhaseFixup;
-    import QDKChemistry.Utils.SelectSwap.ComputeOptimalLambda2D;
-    import QDKChemistry.Utils.SelectSwap.ComputeOptimalSwapBits;
     import QDKChemistry.Utils.SelectSwap.CreatePaddedData;
     import QDKChemistry.Utils.SelectSwap.MaxSelectableSwapBits;
     import QDKChemistry.Utils.SelectSwap.MeasurementUnlookupCost;
     import QDKChemistry.Utils.SelectSwap.NarrowestNearOptimalWidth;
-    import QDKChemistry.Utils.SelectSwap.SelectSwap2D;
-    import QDKChemistry.Utils.SelectSwap.SelectSwapAliased;
-    import QDKChemistry.Utils.SelectSwap.SelectSwapCost2D;
-    import QDKChemistry.Utils.SelectSwap.SelectSwapForwardCost;
     import QDKChemistry.Utils.SelectSwap.SwapDataOutputs;
     import QDKChemistry.Utils.SelectSwap.SwapNetworkPermutation;
     import QDKChemistry.Utils.UnaryIteration.AddressQubits;
@@ -120,57 +113,19 @@ namespace QDKChemistry.Utils.UnitarySynthesis {
         (costs[width], width)
     }
 
-    /// Whether `numData` words under `numControls` controls take fewer Toffolis to load behind an `address < numData`
-    /// flag than zero-padded to all `2^addressBits` addresses, with each branch costed as the multiplexed Ry runs it,
-    /// erasure included unless `deferred`.
-    function UseAddressGuard(numData : Int, addressBits : Int, numBits : Int, maxSwapBits : Int, numControls : Int, deferred : Bool) : Bool {
+    /// Whether a deferred load guarded by `address < numData` costs fewer Toffolis than a zero-padded load.
+    function UseAddressGuard(numData : Int, addressBits : Int, numBits : Int, maxSwapBits : Int, numControls : Int) : Bool {
         let full = 1 <<< addressBits;
         if numData >= full {
             return false;
         }
         // Toffolis of an X with m controls, as Q# decomposes it.
         let gateCost = m -> MaxI(0, 2 * m - 3);
-        let cost = guarded -> {
-            let numWords = guarded ? numData | full;
-            let loadControls = guarded or numControls > 0 ? 1 | 0;
-            // The flag is computed and uncomputed: a comparator on the address bits above the bound's trailing
-            // zeros with the controls on its action, or the AND of several controls.
-            let flagCost = 2 * (guarded ? addressBits - TrailingZeroCountI(numData) - 1 + gateCost(numControls + 1) | gateCost(numControls));
-            if deferred {
-                let (loadCost, _) = DeferredLoadCostAndWidth(numWords, numBits, loadControls == 1, maxSwapBits);
-                flagCost + loadCost
-            } elif loadControls == 0 {
-                SelectSwapCost2D(ComputeOptimalLambda2D(1, full, numBits, true, maxSwapBits), 1, full, numBits, true)
-            } else {
-                flagCost + SelectSwapForwardCost(ComputeOptimalSwapBits(numWords, numBits, maxSwapBits), numWords, numBits) + MeasurementUnlookupCost(1 + AddressQubits(numWords))
-            }
-        };
-        cost(true) < cost(false)
-    }
-
-    /// Loads `data[address]` into the clean `target` when `flag` is |1⟩, with an adjoint that
-    /// erases it by measurement.
-    operation LoadAngleWord(
-        data : Bool[][],
-        maxSwapBits : Int,
-        address : Qubit[],
-        flag : Qubit,
-        target : Qubit[]
-    ) : Unit is Adj {
-        body (...) {
-            let swapBits = ComputeOptimalSwapBits(Length(data), Length(target), maxSwapBits);
-            if swapBits == 0 {
-                Controlled Select([flag], (data, address, target));
-            } else {
-                // Only the copy out is controlled; the scratch load is erased by measurement.
-                Controlled SelectSwapAliased([flag], (swapBits, data, address, target));
-            }
-        }
-        adjoint (...) {
-            let measured = ResultArrayAsBoolArray(ForEach(MResetX, target));
-            // The load reads only the address prefix that enumerates `data`.
-            ApplyBranchPhaseFixup(measured, data, true, [flag] + address[...AddressQubits(Length(data)) - 1]);
-        }
+        let (guarded, _) = DeferredLoadCostAndWidth(numData, numBits, true, maxSwapBits);
+        let (padded, _) = DeferredLoadCostAndWidth(full, numBits, numControls > 0, maxSwapBits);
+        // Compute and uncompute either the guarded comparator or just the AND of the controls.
+        let comparator = addressBits - TrailingZeroCountI(numData) - 1 + gateCost(numControls + 1);
+        guarded + 2 * comparator < padded + 2 * gateCost(numControls)
     }
 
     /// Sets `flag` to the AND of `controls` and, when `guarded`, of `address < bound`.
@@ -183,49 +138,6 @@ namespace QDKChemistry.Utils.UnitarySynthesis {
             }
         } else {
             Controlled X(controls, flag);
-        }
-    }
-
-    /// Applies Ry(4π·data[a]/2^b) to `targetQubit` for each state |a⟩ of the little-endian `address` when every
-    /// qubit of `controls` is |1⟩, with the identity past `Length(data)` and a clean b-qubit `angleReg`.
-    operation ApplyControlledMultiplexedRy(
-        data : Bool[][],
-        maxSwapBits : Int,
-        address : Qubit[],
-        controls : Qubit[],
-        targetQubit : Qubit,
-        phaseGradient : Qubit[],
-        angleReg : Qubit[]
-    ) : Unit is Adj + Ctl {
-        body (...) {
-            if not IsEmpty(data) {
-                let numBits = Length(angleReg);
-                let guarded = UseAddressGuard(Length(data), Length(address), numBits, maxSwapBits, Length(controls), false);
-                let table = guarded ? data | Padded(-(1 <<< Length(address)), [false, size = numBits], data);
-                let needsFlag = guarded or Length(controls) > 1;
-                use flag = Qubit[needsFlag ? 1 | 0];
-                within {
-                    if needsFlag {
-                        ComputeLoadFlag(controls, guarded, Length(table), address, flag[0]);
-                    }
-                    if not guarded and IsEmpty(controls) {
-                        let swapBits = ComputeOptimalLambda2D(1, Length(table), numBits, true, maxSwapBits);
-                        SelectSwap2D([table], swapBits, true, [], address, [], angleReg);
-                    } else {
-                        LoadAngleWord(table, maxSwapBits, address, needsFlag ? flag[0] | controls[0], angleReg);
-                    }
-                } apply {
-                    RyViaPhaseGradient(targetQubit, angleReg, phaseGradient);
-                }
-            }
-        }
-        adjoint auto;
-        // External controls join the lookup controls, as the phase-gradient adder takes exactly one control.
-        controlled (ctls, ...) {
-            ApplyControlledMultiplexedRy(data, maxSwapBits, address, ctls + controls, targetQubit, phaseGradient, angleReg);
-        }
-        controlled adjoint (ctls, ...) {
-            Adjoint ApplyControlledMultiplexedRy(data, maxSwapBits, address, ctls + controls, targetQubit, phaseGradient, angleReg);
         }
     }
 
@@ -300,8 +212,8 @@ namespace QDKChemistry.Utils.UnitarySynthesis {
         }
     }
 
-    /// `ApplyControlledMultiplexedRy` that measures out its loads without phase fixups and returns their signs,
-    /// indexed by a + 2^{Length(address)}·AND(controls) for address state a, with no AND term without controls.
+    /// Applies Ry(4π·data[a]/2^b) when all controls are set and the little-endian address a is in range.
+    /// Returns the erasure signs indexed by a + 2^{Length(address)}·AND(controls), omitting the AND term without controls.
     internal operation ApplyMultiplexedRyDeferred(
         data : Bool[][],
         maxSwapBits : Int,
@@ -317,7 +229,7 @@ namespace QDKChemistry.Utils.UnitarySynthesis {
             [false, size = numSlices <<< addressBits]
         } else {
             let numBits = Length(angleReg);
-            let guarded = UseAddressGuard(Length(data), addressBits, numBits, maxSwapBits, Length(controls), true);
+            let guarded = UseAddressGuard(Length(data), addressBits, numBits, maxSwapBits, Length(controls));
             let table = guarded ? data | Padded(-(1 <<< addressBits), [false, size = numBits], data);
             let (_, swapBits) = DeferredLoadCostAndWidth(Length(table), numBits, guarded or not IsEmpty(controls), maxSwapBits);
             // A flag holds the load condition unless that is a single control or always true.
@@ -343,13 +255,12 @@ namespace QDKChemistry.Utils.UnitarySynthesis {
         }
     }
 
-    /// Applies the layers of `givens`, or their adjoints in reverse order when `reverse`, to a register whose
+    /// Applies the layers of `givens` to a register whose
     /// state carries the pending `signs`, and returns them with the measured-out loads and D added.
     /// Signs are indexed by t + 2^n·AND(controls) for the value t of `Reversed(target)`, with no AND term
     /// without controls.
     internal operation ApplyGivensLayersDeferred(
         givens : QuantizedGivensDecomposition,
-        reverse : Bool,
         controls : Qubit[],
         target : Qubit[],
         phaseGradient : Qubit[],
@@ -358,21 +269,16 @@ namespace QDKChemistry.Utils.UnitarySynthesis {
     ) : Bool[] {
         let n = Length(target);
         let numStates = 1 <<< n;
-        let numLayers = Length(givens.layers);
-        Fact(Length(givens.layerShifted) == numLayers, "Givens data needs one shift flag per layer.");
+        Fact(Length(givens.layerShifted) == Length(givens.layers), "Givens data needs one shift flag per layer.");
         Fact(IsEmpty(givens.phases) or Length(givens.phases) == numStates, "Givens phase data needs one entry per basis state of the target register.");
         Fact(n > 0 or All(layer -> IsEmpty(layer), givens.layers), "Givens rotation layers need a nonempty target register.");
         Fact(Length(signs) == (IsEmpty(controls) ? numStates | 2 * numStates), "Pending signs need one entry per target state and AND(controls).");
         // The layers and D act on the slice where every control is set, the top `numStates` entries.
         let allOn = Length(signs) - numStates;
-        let phaseSigns = IsEmpty(givens.phases) ? [false, size = Length(signs)] | MappedOverRange(state -> state >= allOn and givens.phases[state - allOn], IndexRange(signs));
-        // D is diagonal, so it is added to the pending signs instead of applied.
-        mutable updated = reverse ? XorSigns(signs, phaseSigns) | signs;
-        for step in 0..numLayers - 1 {
-            let layerIndex = reverse ? numLayers - 1 - step | step;
-            let layer = givens.layers[layerIndex];
+        mutable updated = signs;
+        for (layer, shifted) in Zipped(givens.layers, givens.layerShifted) {
             if not IsEmpty(layer) {
-                let shift = givens.layerShifted[layerIndex] ? 1 | 0;
+                let shift = shifted ? 1 | 0;
                 // Layers differ only in data, so the cache key holds every width that sets a layer's cost.
                 let cacheName = $"GivensLayer_c{Length(controls)}_g{Length(phaseGradient)}_a{Length(angleReg)}_d{Length(layer)}_s{givens.maxSwapBits}";
                 if BeginEstimateCaching(cacheName, 2 * n + shift) {
@@ -382,7 +288,7 @@ namespace QDKChemistry.Utils.UnitarySynthesis {
                         pair -> {
                             let lowSign = pending[allOn + (2 * pair + shift) % numStates];
                             let highSign = pending[allOn + (2 * pair + 1 + shift) % numStates];
-                            let negate = reverse != (lowSign != highSign);
+                            let negate = lowSign != highSign;
                             mutable word : Bool[] = [];
                             mutable lowerBitSet = false;
                             for bit in layer[pair] {
@@ -394,11 +300,11 @@ namespace QDKChemistry.Utils.UnitarySynthesis {
                         IndexRange(layer)
                     );
                     // Decrementing maps the shifted pairs (1, 2), (3, 4), … onto (0, 1), (2, 3), ….
-                    if shift == 1 {
+                    if shifted {
                         AddConstant(-1, Reversed(target));
                     }
                     let erased = ApplyMultiplexedRyDeferred(words, givens.maxSwapBits, Reversed(Most(target)), controls, Tail(target), phaseGradient, angleReg);
-                    if shift == 1 {
+                    if shifted {
                         Adjoint AddConstant(-1, Reversed(target));
                     }
                     // The erasure signs are indexed in the decremented frame.
@@ -410,7 +316,12 @@ namespace QDKChemistry.Utils.UnitarySynthesis {
                 }
             }
         }
-        reverse ? updated | XorSigns(updated, phaseSigns)
+        // D acts only on the slice where all controls are set.
+        if IsEmpty(givens.phases) {
+            updated
+        } else {
+            XorSigns(updated, [false, size = allOn] + givens.phases)
+        }
     }
 
     /// Applies the real unitary of `givens`, controlled on `controls`, to the most-significant-first
@@ -419,23 +330,6 @@ namespace QDKChemistry.Utils.UnitarySynthesis {
     /// The layers' measured-out loads are fixed together with D by one sign lookup.
     operation ApplyRealUnitaryViaGivens(
         givens : QuantizedGivensDecomposition,
-        controls : Qubit[],
-        target : Qubit[],
-        phaseGradient : Qubit[],
-        angleReg : Qubit[]
-    ) : Unit is Adj {
-        body (...) {
-            ApplyRealUnitaryViaGivensInDirection(givens, false, controls, target, phaseGradient, angleReg);
-        }
-        adjoint (...) {
-            ApplyRealUnitaryViaGivensInDirection(givens, true, controls, target, phaseGradient, angleReg);
-        }
-    }
-
-    /// Applies `ApplyRealUnitaryViaGivens`, or its adjoint when `reverse`.
-    internal operation ApplyRealUnitaryViaGivensInDirection(
-        givens : QuantizedGivensDecomposition,
-        reverse : Bool,
         controls : Qubit[],
         target : Qubit[],
         phaseGradient : Qubit[],
@@ -474,7 +368,7 @@ namespace QDKChemistry.Utils.UnitarySynthesis {
             }
         }
         let numSigns = (IsEmpty(controls) ? 1 | 2) <<< n;
-        let signs = ApplyGivensLayersDeferred(givens, reverse, controls, target, phaseGradient, angleReg, [false, size = numSigns]);
+        let signs = ApplyGivensLayersDeferred(givens, controls, target, phaseGradient, angleReg, [false, size = numSigns]);
         if numControls > 1 {
             use flag = Qubit();
             within {

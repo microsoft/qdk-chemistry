@@ -5,21 +5,36 @@
 namespace QDKChemistry.TestUtils.UnitarySynthesisTests {
     import Std.Arrays.IndexRange;
     import Std.Math.MaxI;
+    import QDKChemistry.Utils.IsometrySynthesis.ApplyPermutationDeferred;
+    import QDKChemistry.Utils.IsometrySynthesis.PermutationData;
     import QDKChemistry.Utils.PhaseGradient.PreparePhaseGradientState;
-    import QDKChemistry.Utils.UnitarySynthesis.ApplyControlledMultiplexedRy;
     import QDKChemistry.Utils.UnitarySynthesis.ApplyMultiplexedRyDeferred;
     import QDKChemistry.Utils.UnitarySynthesis.ApplyRealUnitaryViaGivens;
+    import QDKChemistry.Utils.UnitarySynthesis.ApplySignTable;
     import QDKChemistry.Utils.UnitarySynthesis.GivensDecomposition;
     import QDKChemistry.Utils.UnitarySynthesis.LoadWordDeferred;
     import QDKChemistry.Utils.UnitarySynthesis.QuantizeGivensDecomposition;
 
-    /// Returns an operation on [controls | target] that sets the controls, prepares Ry(prepAngles) and applies `givens` or its adjoint.
+    /// Returns an operation that prepares Ry(prepAngles) and applies |i⟩ → |permutation[i]⟩, or its inverse.
+    function TestMakePermutationOp(permutation : Int[], prepAngles : Double[], maxSwapBits : Int, inverse : Bool) : Qubit[] => Unit {
+        (qs) => {
+            for k in IndexRange(prepAngles) {
+                Ry(prepAngles[k], qs[k]);
+            }
+            let (forwardData, inverseData) = PermutationData(permutation, Length(qs));
+            let (data, undo) = inverse ? (inverseData, forwardData) | (forwardData, inverseData);
+            let signs = ApplyPermutationDeferred(data, undo, maxSwapBits, qs, [false, size = Length(permutation)]);
+            ApplySignTable(signs, qs);
+        }
+    }
+
+    /// Sets the controls, prepares Ry(prepAngles) and applies `givens` on [controls | target].
     function TestMakeGivensOp(
         givens : GivensDecomposition,
         prepAngles : Double[],
         controlBits : Bool[],
         rotationBits : Int,
-        inverse : Bool,
+        maxSwapBits : Int,
     ) : Qubit[] => Unit {
         (qs) => {
             let numControls = Length(controlBits);
@@ -36,52 +51,11 @@ namespace QDKChemistry.TestUtils.UnitarySynthesisTests {
             let numAddresses = 1 <<< MaxI(0, Length(target) - 1);
             use phaseGradient = Qubit[rotationBits];
             use angleReg = Qubit[rotationBits];
-            let quantized = QuantizeGivensDecomposition(givens, numAddresses, rotationBits, -1);
+            let quantized = QuantizeGivensDecomposition(givens, numAddresses, rotationBits, maxSwapBits);
             within {
                 PreparePhaseGradientState(phaseGradient);
             } apply {
-                if inverse {
-                    Adjoint ApplyRealUnitaryViaGivens(quantized, controls, target, phaseGradient, angleReg);
-                } else {
-                    ApplyRealUnitaryViaGivens(quantized, controls, target, phaseGradient, angleReg);
-                }
-            }
-        }
-    }
-
-    /// Returns `ApplyControlledMultiplexedRy`, or its adjoint, of `words` on [controls | address | target] with its own
-    /// phase gradient, passing the first `numOuter` controls through the `Controlled` functor unless `numOuter` < 0.
-    function TestMakeMultiplexedRyOp(
-        words : Bool[][],
-        maxSwapBits : Int,
-        numControls : Int,
-        numOuter : Int,
-        numAddress : Int,
-        inverse : Bool
-    ) : Qubit[] => Unit {
-        (qs) => {
-            let bits = Length(words[0]);
-            let split = MaxI(0, numOuter);
-            let (outer, inner) = (qs[...split - 1], qs[split..numControls - 1]);
-            let address = qs[numControls..numControls + numAddress - 1];
-            let target = qs[numControls + numAddress];
-            use phaseGradient = Qubit[bits];
-            use angleReg = Qubit[bits];
-            within {
-                PreparePhaseGradientState(phaseGradient);
-            } apply {
-                let args = (words, maxSwapBits, address, inner, target, phaseGradient, angleReg);
-                if numOuter < 0 {
-                    if inverse {
-                        Adjoint ApplyControlledMultiplexedRy(args);
-                    } else {
-                        ApplyControlledMultiplexedRy(args);
-                    }
-                } elif inverse {
-                    Controlled Adjoint ApplyControlledMultiplexedRy(outer, args);
-                } else {
-                    Controlled ApplyControlledMultiplexedRy(outer, args);
-                }
+                ApplyRealUnitaryViaGivens(quantized, controls, target, phaseGradient, angleReg);
             }
         }
     }
@@ -93,16 +67,11 @@ namespace QDKChemistry.TestUtils.UnitarySynthesisTests {
         ResetAll(target);
     }
 
-    /// Applies `ApplyControlledMultiplexedRy` of `words`, or its deferred-erasure variant, on fresh qubits for resource
-    /// counting.
-    operation TestMultiplexedRyResourceProbe(words : Bool[][], maxSwapBits : Int, numControls : Int, numAddress : Int, deferred : Bool) : Unit {
+    /// Trace a deferred rotation without the final sign correction.
+    operation TestMultiplexedRyResourceProbe(words : Bool[][], maxSwapBits : Int, numControls : Int, numAddress : Int) : Unit {
         let bits = Length(words[0]);
         use (address, controls, target) = (Qubit[numAddress], Qubit[numControls], Qubit());
         use (phaseGradient, angleReg) = (Qubit[bits], Qubit[bits]);
-        if deferred {
-            let _ = ApplyMultiplexedRyDeferred(words, maxSwapBits, address, controls, target, phaseGradient, angleReg);
-        } else {
-            ApplyControlledMultiplexedRy(words, maxSwapBits, address, controls, target, phaseGradient, angleReg);
-        }
+        let _ = ApplyMultiplexedRyDeferred(words, maxSwapBits, address, controls, target, phaseGradient, angleReg);
     }
 }

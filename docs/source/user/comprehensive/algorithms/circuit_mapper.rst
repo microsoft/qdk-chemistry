@@ -335,6 +335,8 @@ Unitary synthesis for explicit matrices
 The ``unitary_synthesis_dense`` and ``unitary_synthesis_block_sparse`` implementations of ``circuit_mapper`` synthesize an uncontrolled circuit from a real orthogonal matrix or isometry :math:`M`.
 Wrap the matrix in a :class:`~qdk_chemistry.data.UnitaryMatrixContainer` and pass that container to :class:`~qdk_chemistry.data.UnitaryRepresentation`.
 Both return a pair: ``circuit, right_factor = mapper.run(unitary)``.
+The Q# operations are forward-only (``Qubit[] => Unit``).
+They cannot be used where an adjoint is required, such as standard QPE state preparation, amplitude amplification, or Euler circuit composition.
 
 .. rubric:: Omitting the right factor
 
