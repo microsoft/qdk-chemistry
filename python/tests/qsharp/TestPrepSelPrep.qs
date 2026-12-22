@@ -30,7 +30,7 @@ namespace QDKChemistry.TestUtils.PrepSelPrepTests {
         Rz(0.25, systems[0]);
     }
 
-    operation BudgetedSelectStep(systems : Qubit[]) : Unit is Adj + Ctl {
+    operation TestBudgetedSelectStep(systems : Qubit[]) : Unit is Adj + Ctl {
         TestBudgetedSelect([], systems);
     }
 
@@ -41,7 +41,7 @@ namespace QDKChemistry.TestUtils.PrepSelPrepTests {
     ) : Unit {
         use control = Qubit();
         use systems = Qubit[1];
-        let repeated = MakeRepeatedOp("TestBudgetedSelectRepeat", BudgetedSelectStep, power);
+        let repeated = MakeRepeatedOp("TestBudgetedSelectRepeat", TestBudgetedSelectStep, power);
         StartCountingOperation(Rz);
         if isControlled {
             Controlled repeated([control], systems);

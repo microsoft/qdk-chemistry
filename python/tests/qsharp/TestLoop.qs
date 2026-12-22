@@ -176,7 +176,7 @@ namespace QDKChemistry.TestUtils.LoopTests {
         }
     }
 
-    operation CountedLoopStep(qs : Qubit[]) : Unit is Adj + Ctl {
+    operation TestCountedLoopStep(qs : Qubit[]) : Unit is Adj + Ctl {
         X(qs[0]);
     }
 
@@ -184,9 +184,9 @@ namespace QDKChemistry.TestUtils.LoopTests {
         repetitions : Int, warmup : Int, expectedEvaluations : Int
     ) : Unit {
         use qs = Qubit[1];
-        StartCountingOperation(CountedLoopStep);
-        ResourceEstimateLoop(repetitions, warmup, _ => CountedLoopStep(qs));
-        let evaluations = StopCountingOperation(CountedLoopStep);
+        StartCountingOperation(TestCountedLoopStep);
+        ResourceEstimateLoop(repetitions, warmup, _ => TestCountedLoopStep(qs));
+        let evaluations = StopCountingOperation(TestCountedLoopStep);
         Fact(
             evaluations == expectedEvaluations,
             $"Expected {expectedEvaluations} loop evaluations, observed {evaluations}."
