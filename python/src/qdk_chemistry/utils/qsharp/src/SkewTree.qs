@@ -70,6 +70,34 @@ namespace QDKChemistry.Utils.SkewTree {
         )
     }
 
+    /// Transform one parity bit per address. Adaptive_RIF cannot recursively
+    /// transform measurement-dependent values, so use fixed butterfly stages.
+    internal function TransformParities(values : Bool[], numAddressBits : Int) : Bool[] {
+        mutable result = values;
+        for bit in 0..numAddressBits - 1 {
+            let stride = 1 <<< bit;
+            for start in stride..2 * stride..Length(values) - 1 {
+                for i in start..start + stride - 1 {
+                    set result w/= i <- result[i] != result[i - stride];
+                }
+            }
+        }
+        result
+    }
+
+    /// As in SkewTreeOutputTable, mask coefficients, not output addresses.
+    internal function SkewTreePhaseTable(parities : Bool[], fields : (Int, Int)[], numAddressBits : Int) : Bool[] {
+        let size = 1 <<< numAddressBits;
+        let padded = parities + [false, size = size - Length(parities)];
+        mutable coefficients = TransformParities(padded, numAddressBits);
+        for i in 0..size - 1 {
+            if not InSkewBox(i, Length(parities), fields) {
+                set coefficients w/= i <- false;
+            }
+        }
+        TransformParities(coefficients, numAddressBits)
+    }
+
     /// XORs `data[address]` into `target` for every address inside the box.
     ///
     /// Singly controlled it costs one AND per box node beyond the root, as many Toffolis as

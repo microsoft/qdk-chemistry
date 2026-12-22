@@ -53,7 +53,7 @@ namespace QDKChemistry.Utils.SOSSAWalk {
     import QDKChemistry.Utils.SelectSwap.ComputeOptimalSwapBits, QDKChemistry.Utils.SelectSwap.SelectSwapAliased;
     import QDKChemistry.Utils.SelectSwapDirty.ComputeOptimalDirtySwapBits, QDKChemistry.Utils.SelectSwapDirty.SelectSwapDirty;
     import QDKChemistry.Utils.SelectSwapDirty.SelectSwapDirtyCost1D, QDKChemistry.Utils.SelectSwapDirty.SelectSwapDirtyCost2D;
-    import QDKChemistry.Utils.SkewTree.SkewTreeBoxSize, QDKChemistry.Utils.SkewTree.SkewTreeLookup, QDKChemistry.Utils.SkewTree.SkewTreeOutputTable;
+    import QDKChemistry.Utils.SkewTree.SkewTreeBoxSize, QDKChemistry.Utils.SkewTree.SkewTreeLookup, QDKChemistry.Utils.SkewTree.SkewTreePhaseTable;
     import QDKChemistry.Utils.UnaryIteration.AddressQubits, QDKChemistry.Utils.UnaryIteration.ExactAnd;
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -899,6 +899,22 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         }
     }
 
+    /// Parity is linear over XOR, so the skew tree can transform one bit per row
+    /// instead of the entire rotation word. Zipped ignores any extra measured bits.
+    internal function RotationWordPhases(
+        measured : Bool[], data : Bool[][], skew : Bool, fields : (Int, Int)[], numAddressBits : Int
+    ) : Bool[] {
+        mutable phases : Bool[] = [];
+        for word in data {
+            mutable parity = false;
+            for (m, bit) in Zipped(measured, word) {
+                set parity = parity != (m and bit);
+            }
+            set phases += [parity];
+        }
+        if skew { SkewTreePhaseTable(phases, fields, numAddressBits) } else { phases }
+    }
+
     /// Repairs the phase that measuring the branch-selected angle word in the X basis leaves behind.
     /// Each branch contributes the parity of its own word, so the two fixups are independent.
     internal operation ApplyRotationWordFixup(
@@ -913,18 +929,10 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         dqAddress : Qubit[],
         isSF : Qubit,
     ) : Unit {
-        let sfTable = if useSkewTree and sfSwapBits == 0 {
-            SkewTreeOutputTable(sfData, sfFields, Length(sfAddress))
-        } else {
-            sfData
-        };
-        ApplyBranchPhaseFixup(measured, sfTable, true, [isSF] + sfAddress);
-        let dqTable = if useSkewTree and dqSwapBits == 0 {
-            SkewTreeOutputTable(dqData, [], Length(dqAddress))
-        } else {
-            dqData
-        };
-        ApplyBranchPhaseFixup(measured, dqTable, false, [isSF] + dqAddress);
+        let sfPhases = RotationWordPhases(measured, sfData, useSkewTree and sfSwapBits == 0, sfFields, Length(sfAddress));
+        ApplyBranchPhaseFixup(sfPhases, true, [isSF] + sfAddress);
+        let dqPhases = RotationWordPhases(measured, dqData, useSkewTree and dqSwapBits == 0, [], Length(dqAddress));
+        ApplyBranchPhaseFixup(dqPhases, false, [isSF] + dqAddress);
     }
 
     /// One branch's forward load, controlled on `isSF`.

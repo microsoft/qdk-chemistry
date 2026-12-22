@@ -580,6 +580,22 @@ def _skew_tree_shape(fields, num_rows, width, seed):
     return data, num_bits, box
 
 
+@pytest.mark.parametrize(
+    ("fields", "num_rows", "width"),
+    [*_SKEW_TREE_SHAPES, ([(1, 0)], 1, 2)],
+    ids=[*_SKEW_TREE_SHAPE_IDS, "empty_box"],
+)
+def test_skew_tree_rotation_phases_match_full_words(qsharp_test_context, fields, num_rows, width):
+    """Compare every address, including padding, for every measurement of a shared wider register."""
+    data, num_bits, _ = _skew_tree_shape(fields, num_rows, width, seed=num_rows)
+    utils = qsharp_test_context.code.QDKChemistry.Utils
+    words = utils.SkewTree.SkewTreeOutputTable(data, fields, num_bits)
+    for mask in range(1 << (width + 1)):
+        measured = [bool(mask & (1 << i)) for i in range(width + 1)]
+        expected = [(_word(word) & mask).bit_count() % 2 == 1 for word in words]
+        assert utils.SOSSAWalk.RotationWordPhases(measured, data, True, fields, num_bits) == expected
+
+
 @pytest.mark.parametrize("num_controls", [0, 1, 2])
 @pytest.mark.parametrize(("fields", "num_rows", "width"), _SKEW_TREE_SHAPES, ids=_SKEW_TREE_SHAPE_IDS)
 def test_skew_tree_loads_every_in_box_address(
