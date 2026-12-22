@@ -385,7 +385,27 @@ namespace QDKChemistry.Utils.AliasSampling {
             bitsPrecision,
             nIndexBits
         );
+        PrepareFromAliasTable(
+            table3D, nCoeffs, bitsPrecision, numSwapBits, conditionalRegister, indexRegister,
+            uniformRegister, flagQubit, qromOutput, freeRiderRegister, dirty
+        );
+    }
 
+    /// Apply a padded table using the actual registers to choose the swap width.
+    internal operation PrepareFromAliasTable(
+        table3D : Bool[][][],
+        nCoeffs : Int,
+        bitsPrecision : Int,
+        numSwapBits : Int,
+        conditionalRegister : Qubit[],
+        indexRegister : Qubit[],
+        uniformRegister : Qubit[],
+        flagQubit : Qubit,
+        qromOutput : Qubit[],
+        freeRiderRegister : Qubit[],
+        dirty : Qubit[],
+    ) : Unit is Adj {
+        let nIndexBits = Length(indexRegister);
         PreparePhaseSafeUniformSuperposition(nCoeffs, indexRegister);
         ApplyToEachCA(H, uniformRegister);
 
@@ -419,6 +439,17 @@ namespace QDKChemistry.Utils.AliasSampling {
         Z(signOrigQubit);
     }
 
+    /// One-hot lookup only needs the words reached by the uniform superposition.
+    internal function BuildOneHotAliasTable(
+        coefficients : Double[][],
+        bitsPrecision : Int,
+        nIndexBits : Int,
+    ) : Bool[][][] {
+        let nCoeffs = Length(coefficients[0]);
+        let table = BuildConditionalAliasTable3D(coefficients, [], bitsPrecision, nIndexBits);
+        Mapped(row -> row[0..nCoeffs - 1], table)
+    }
+
     /// Conditional alias sampling PREPARE whose lookup reads the condition from a one-hot register.
     ///
     /// Prepares the same state as `ConditionalAliasSamplingPrepareWithFreeRider` without free-rider data,
@@ -434,14 +465,25 @@ namespace QDKChemistry.Utils.AliasSampling {
         flagQubit : Qubit,
         qromOutput : Qubit[],
     ) : Unit is Adj {
-        let nIndexBits = Length(indexRegister);
-        let nCoeffs = Length(coefficients[0]);
-        let table3D = BuildConditionalAliasTable3D(coefficients, [], bitsPrecision, nIndexBits);
+        let table = BuildOneHotAliasTable(coefficients, bitsPrecision, Length(indexRegister));
+        PrepareOneHotFromAliasTable(
+            table, bitsPrecision, oneHotRegister, indexRegister, uniformRegister, flagQubit, qromOutput
+        );
+    }
 
-        PreparePhaseSafeUniformSuperposition(nCoeffs, indexRegister);
+    internal operation PrepareOneHotFromAliasTable(
+        table : Bool[][][],
+        bitsPrecision : Int,
+        oneHotRegister : Qubit[],
+        indexRegister : Qubit[],
+        uniformRegister : Qubit[],
+        flagQubit : Qubit,
+        qromOutput : Qubit[],
+    ) : Unit is Adj {
+        let nIndexBits = Length(indexRegister);
+        PreparePhaseSafeUniformSuperposition(Length(table[0]), indexRegister);
         ApplyToEachCA(H, uniformRegister);
-        // Only the first nCoeffs words can carry amplitude; the uniform superposition leaves the rest empty.
-        OneHotTableLookup(Mapped(row -> row[0..nCoeffs - 1], table3D), oneHotRegister, indexRegister, qromOutput);
+        OneHotTableLookup(table, oneHotRegister, indexRegister, qromOutput);
 
         let keepCoeffLoaded = qromOutput[0..bitsPrecision - 1];
         let altIndexReg = qromOutput[bitsPrecision..bitsPrecision + nIndexBits - 1];

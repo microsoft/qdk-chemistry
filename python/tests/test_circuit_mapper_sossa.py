@@ -237,6 +237,17 @@ class TestOuterPrep:
 class TestInnerPrep:
     """Tests for SOSSAMapper._build_inner_prep."""
 
+    @pytest.mark.parametrize("one_hot", [False, True], ids=["inline_free_rider", "one_hot"])
+    @pytest.mark.parametrize(
+        "coefficients",
+        [[[0.0], [-1.0]], [[-1.0, 0.5, 0.25], [0.0, 0.0, 0.0]]],
+        ids=["single", "padded"],
+    )
+    def test_inner_alias_reuse(self, qsharp_test_utils, coefficients, one_hot):
+        """Reusing the table must preserve signs, zero rows, padding, and the condition register."""
+        for _ in range(_ROUND_TRIP_TRIALS):
+            assert qsharp_test_utils.SOSSAWalkTests.TestInnerAliasReuse(coefficients, one_hot)
+
     @pytest.mark.parametrize("algorithm", ["controlled_alias_sampling", "direct"])
     def test_build_inner_prep_fidelity(self, qsharp_test_context, qsharp_test_utils, algorithm):
         """Check inner PREPARE probabilities and zero padding."""
