@@ -683,12 +683,20 @@ def test_the_builder_reflects_the_ancilla_tail_the_mapper_declared():
     assert circuit._qsharp_factory.parameter["numAncillas"] == declared - hamiltonian.num_qubits
 
 
-@pytest.mark.parametrize("compute_capacity", [-1, 2])
-def test_the_builder_passes_compute_capacity_to_qsharp(compute_capacity):
-    """The Python setting must reach the Q# factory unchanged."""
-    circuit = _run_builder(QdkUnaryQpeCircuitBuilder(num_queries=3, compute_capacity=compute_capacity))[0]
+@pytest.mark.parametrize(
+    ("compute_capacity", "cached", "warns"), [(-1, True, False), (2, True, True), (2, False, False)]
+)
+def test_the_builder_passes_compute_capacity_to_qsharp(
+    compute_capacity, cached, warns, *, qsharp_test_context, qsharp_uncached_test_context, monkeypatch
+):
+    """Forward the capacity unchanged and warn only when placement can reuse cached costs."""
+    warnings: list[str] = []
+    monkeypatch.setattr(unary_phase_estimation_builder.Logger, "warn", warnings.append)
+    with use_qsharp_context(qsharp_test_context if cached else qsharp_uncached_test_context):
+        circuit = _run_builder(QdkUnaryQpeCircuitBuilder(num_queries=3, compute_capacity=compute_capacity))[0]
 
     assert circuit._qsharp_factory.parameter["computeCapacity"] == compute_capacity
+    assert any("estimate_caching=False" in message for message in warnings) is warns
 
 
 @pytest.mark.skipif(not _HAS_QRE, reason="qdk.qre not available")
