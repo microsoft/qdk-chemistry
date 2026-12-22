@@ -79,6 +79,7 @@ namespace QDKChemistry.TestUtils.UnaryPhaseEstimationTests {
     operation TestSignedPowerScheduleMemoryTraffic(
         numQueries : Int,
         computeCapacity : Int,
+        approximateCaching : Bool,
         useFactory : Bool
     ) : Unit {
         let applyBlockEncoding = (register) => T(register[0]);
@@ -86,7 +87,7 @@ namespace QDKChemistry.TestUtils.UnaryPhaseEstimationTests {
         if useFactory {
             let noop = QDKChemistry.Utils.PrepSelPrep.NoOpPrepare;
             let _ = MakeUnaryQPECircuit(
-                noop, applyBlockEncoding, applyReflection, noop, noop, numQueries, 1, 0, 0, false, false, computeCapacity
+                noop, applyBlockEncoding, applyReflection, noop, noop, numQueries, 1, 0, 0, false, false, computeCapacity, approximateCaching, "TestBlockEncoding"
             );
         } else {
             EnableMemoryComputeArchitecture(computeCapacity, LeastRecentlyUsed());
@@ -99,6 +100,42 @@ namespace QDKChemistry.TestUtils.UnaryPhaseEstimationTests {
             }
             ResetAll(targets);
         }
+    }
+
+    /// Runs the factory on two block encodings of one width, with one and with two T gates.
+    operation TestBlockEncodingsOfOneWidth(numQueries : Int, computeCapacity : Int) : Unit {
+        let applyReflection = (register) => Z(register[0]);
+        let noop = QDKChemistry.Utils.PrepSelPrep.NoOpPrepare;
+        let _ = MakeUnaryQPECircuit(
+            noop, (register) => T(register[0]), applyReflection, noop, noop, numQueries, 1, 0, 0, false, false, computeCapacity, true, "TestOneT"
+        );
+        let _ = MakeUnaryQPECircuit(
+            noop, (register) => { T(register[0]); T(register[0]); }, applyReflection, noop, noop, numQueries, 1, 0, 0, false, false, computeCapacity, true, "TestTwoT"
+        );
+    }
+
+    /// A self-inverse stand-in for a block encoding that measures two qubits and applies Clifford corrections.
+    operation TestMeasuringBlock(register : Qubit[]) : Unit is Adj {
+        body ... {
+            T(register[0]);
+            for _ in 1..2 {
+                use helper = Qubit();
+                H(helper);
+                if MResetZ(helper) == One {
+                    Z(register[0]);
+                }
+            }
+        }
+        adjoint self;
+    }
+
+    /// Runs the factory on `TestMeasuringBlock`.
+    operation TestMeasuringBlockEncoding(numQueries : Int, computeCapacity : Int, approximateCaching : Bool) : Unit {
+        let applyReflection = (register) => Z(register[0]);
+        let noop = QDKChemistry.Utils.PrepSelPrep.NoOpPrepare;
+        let _ = MakeUnaryQPECircuit(
+            noop, TestMeasuringBlock, applyReflection, noop, noop, numQueries, 1, 0, 0, false, false, computeCapacity, approximateCaching, "TestMeasuringBlockEncoding"
+        );
     }
 
     /// Runs `MakeUnaryQPECircuit` on a synthetic one-qubit walk with an exact eigenphase.
@@ -119,7 +156,9 @@ namespace QDKChemistry.TestUtils.UnaryPhaseEstimationTests {
             0,
             false,
             false,
-            -1
+            -1,
+            false,
+            "TestBlockEncoding"
         );
     }
 }
