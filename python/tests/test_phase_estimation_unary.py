@@ -143,14 +143,15 @@ class TestBlockEncodingAgnosticSchedule:
 
         assert optimized == direct
 
+    @pytest.mark.parametrize("approximate_caching", [False, True])
     @pytest.mark.parametrize("compute_capacity", [4, 6])
     def test_placement_preserves_unary_tree_memory_traffic(
-        self, qsharp_test_context, qsharp_test_utils, compute_capacity
+        self, qsharp_test_context, qsharp_test_utils, compute_capacity, approximate_caching
     ):
         """Placement must interleave the signed-power slots with the unary tree traversal."""
         operation = qsharp_test_utils.UnaryPhaseEstimationTests.TestSignedPowerScheduleMemoryTraffic
-        actual = qsharp_test_context.logical_counts(operation, 100, compute_capacity, True)
-        direct = qsharp_test_context.logical_counts(operation, 100, compute_capacity, False)
+        actual = qsharp_test_context.logical_counts(operation, 100, compute_capacity, approximate_caching, True)
+        direct = qsharp_test_context.logical_counts(operation, 100, compute_capacity, approximate_caching, False)
 
         assert direct["readFromMemoryCount"] > 0
         assert direct["writeToMemoryCount"] > 0
@@ -163,6 +164,16 @@ class TestBlockEncodingAgnosticSchedule:
         unplaced = qsharp_test_context.logical_counts(operation, 5, -1)
 
         assert placed["tCount"] == unplaced["tCount"]
+
+    def test_replay_of_a_measuring_block_encoding_is_opt_in(self, qsharp_test_context, qsharp_test_utils):
+        """Only approximate caching replays a block encoding that measures more than one qubit."""
+        operation = qsharp_test_utils.UnaryPhaseEstimationTests.TestMeasuringBlockEncoding
+        exact = qsharp_test_context.logical_counts(operation, 5, 4, False)
+        approximate = qsharp_test_context.logical_counts(operation, 5, 4, True)
+
+        assert "approximateReplayCount" not in exact
+        assert approximate["approximateReplayCount"] == 4
+        assert approximate["tCount"] == exact["tCount"]
 
     @pytest.mark.parametrize(
         ("num_queries", "address_value"),
@@ -682,10 +693,13 @@ def test_the_builder_passes_compute_capacity_to_qsharp(compute_capacity):
     assert circuit._qsharp_factory.parameter["computeCapacity"] == compute_capacity
 
 
-@pytest.mark.parametrize("compute_capacity", [-1, 2])
-def test_the_circuit_lowers_to_qir(compute_capacity):
-    """The circuit must lower to QIR whether or not memory placement is requested."""
-    circuit = _run_builder(QdkUnaryQpeCircuitBuilder(num_queries=3, compute_capacity=compute_capacity))[0]
+@pytest.mark.parametrize(("compute_capacity", "approximate_estimate_caching"), [(-1, False), (2, False), (2, True)])
+def test_the_circuit_lowers_to_qir(compute_capacity, approximate_estimate_caching):
+    """The circuit must lower to QIR whether or not memory placement and estimate caching are requested."""
+    builder = QdkUnaryQpeCircuitBuilder(
+        num_queries=3, compute_capacity=compute_capacity, approximate_estimate_caching=approximate_estimate_caching
+    )
+    circuit = _run_builder(builder)[0]
 
     assert "__quantum__qis__" in str(circuit.get_qir())
 

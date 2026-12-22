@@ -433,8 +433,10 @@ not required.
      - int
      - Positive logical-qubit capacity for memory/compute placement, or ``-1`` to leave the placement model disabled. Default: ``-1``.
        With placement enabled, the estimator visits each query in order to account for memory accesses between unary-tree leaves.
-       It executes the block encoding in the first query and replays its operations in the others, so operations selected by a
-       measurement inside the block encoding repeat those of the first query.
+   * - ``approximate_estimate_caching``
+     - bool
+     - With ``compute_capacity`` set, let the resource estimator execute the block encoding in the first query and replay its operations in the others.
+       Operations selected by measurements inside the block encoding then repeat those of the first query, so rotation depth and memory transfers are approximate. Default: ``False``.
 
 The mapper's declared width includes its caller-supplied work register,
 not just the index dimensions stored in the unitary description.

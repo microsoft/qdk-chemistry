@@ -83,6 +83,14 @@ class QdkUnaryQpeCircuitBuilderSettings(QpeCircuitBuilderSettings):
             "For memory compute layout, maximum number of compute qubits. "
             "Set to -1 to keep all logical qubits in compute.",
         )
+        self._set_default(
+            "approximate_estimate_caching",
+            "bool",
+            False,
+            "With compute_capacity set, let the resource estimator reuse the first execution of the "
+            "block encoding for the other queries instead of executing it in each. Rotation depth "
+            "and memory transfers are then approximate.",
+        )
         self.set("unitary_builder", AlgorithmRef("hamiltonian_unitary_builder", "lcu", quantum_walk=True))
 
 
@@ -113,6 +121,7 @@ class QdkUnaryQpeCircuitBuilder(QpeCircuitBuilder):
         unitary_builder: AlgorithmRef | None = None,
         circuit_mapper: AlgorithmRef | None = None,
         compute_capacity: int = -1,
+        approximate_estimate_caching: bool = False,
     ) -> None:
         """Initialize the unary-iteration QPE circuit builder.
 
@@ -121,6 +130,8 @@ class QdkUnaryQpeCircuitBuilder(QpeCircuitBuilder):
             unitary_builder: Optional algorithm reference for the unitary builder.
             circuit_mapper: Optional algorithm reference for the block-encoding circuit mapper.
             compute_capacity: Number of compute qubits in memory compute layout; -1 disables placement.
+            approximate_estimate_caching: With ``compute_capacity`` set, let the resource estimator reuse the
+                first execution of the block encoding for the other queries; estimates are then approximate.
 
         """
         Logger.trace_entering()
@@ -128,6 +139,7 @@ class QdkUnaryQpeCircuitBuilder(QpeCircuitBuilder):
         self._settings = QdkUnaryQpeCircuitBuilderSettings()
         self._settings.set("num_queries", num_queries)
         self._settings.set("compute_capacity", compute_capacity)
+        self._settings.set("approximate_estimate_caching", approximate_estimate_caching)
         if unitary_builder is not None:
             self._settings.set("unitary_builder", unitary_builder)
         if circuit_mapper is not None:
@@ -258,6 +270,7 @@ class QdkUnaryQpeCircuitBuilder(QpeCircuitBuilder):
             "statePrepUsesShared": state_prep_uses_shared,
             "blockEncodingUsesShared": block_encoding_uses_shared,
             "computeCapacity": compute_capacity,
+            "approximateCaching": bool(self._settings.get("approximate_estimate_caching")),
             "cacheName": f"UnaryQPEBlockEncoding_{mapper.hash(block_encoding_unitary)}",
         }
         circuit = Circuit(
