@@ -468,21 +468,7 @@ namespace QDKChemistry.Utils.AliasSampling {
     /// but `oneHotRegister[c]` (one qubit per condition, exactly one set) replaces the binary condition
     /// register, so the (keep, alt, signOrig, signAlt) word is loaded by `OneHotTableLookup` instead of a
     /// 2D QROAM (arXiv:2611.09822, App. I).
-    operation ConditionalAliasSamplingPrepareOneHot(
-        coefficients : Double[][],
-        bitsPrecision : Int,
-        oneHotRegister : Qubit[],
-        indexRegister : Qubit[],
-        uniformRegister : Qubit[],
-        flagQubit : Qubit,
-        qromOutput : Qubit[],
-    ) : Unit is Adj {
-        let table = BuildOneHotAliasTable(coefficients, bitsPrecision, Length(indexRegister));
-        PrepareOneHotFromAliasTable(
-            table, bitsPrecision, oneHotRegister, indexRegister, uniformRegister, flagQubit, qromOutput
-        );
-    }
-
+    /// Pass the trimmed rows from `BuildOneHotAliasTable` so padding does not enter the superposition.
     internal operation PrepareOneHotFromAliasTable(
         table : Bool[][][],
         bitsPrecision : Int,

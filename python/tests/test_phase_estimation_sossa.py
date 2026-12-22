@@ -14,6 +14,7 @@ and standard QPE through ControlledSOSSAMapper, which iterative QPE rejects.
 
 import json
 import math
+from contextvars import copy_context
 from pathlib import Path
 
 import numpy as np
@@ -21,6 +22,7 @@ import pytest
 
 from qdk_chemistry.algorithms import available, create
 from qdk_chemistry.algorithms.amplitude_amplification.qpe_subspace import QPESubspaceMarking
+from qdk_chemistry.algorithms.circuit_mapper.sossa_mapper import SOSSAMapper
 from qdk_chemistry.algorithms.hamiltonian_unitary_builder.block_encoding.sossa import SOSSABuilder
 from qdk_chemistry.algorithms.phase_estimation.standard_phase_estimation import StandardPhaseEstimation
 from qdk_chemistry.algorithms.phase_estimation.unary_phase_estimation import UnaryPhaseEstimation
@@ -847,6 +849,38 @@ class TestControlledSOSSAMapper:
         assert cache_name(rotation_bit_precision=6) != reference
         assert cache_name(select_algorithm="direct") != reference
         assert cache_name(other_operator=factorized_hamiltonian_to_sossa_operator(other)) != reference
+
+    @pytest.mark.parametrize("inner", ["controlled_alias_sampling", "one_hot"])
+    def test_standard_qpe_shares_oracles_only_within_one_build(self, monkeypatch, inner):
+        """Build the expensive oracles once per circuit, not once per bit or once per builder."""
+        problem = _exact_walk_phase_problem(3.0 / 8.0, prepare_consumes_gradient=False)
+        builder = create(
+            "qpe_circuit_builder",
+            "qdk_standard",
+            num_bits=3,
+            unitary_builder=AlgorithmRef("hamiltonian_unitary_builder", "sossa"),
+            controlled_circuit_mapper=AlgorithmRef("controlled_circuit_mapper", "sossa", inner_prepare_algorithm=inner),
+        )
+        build = SOSSAMapper.build_block_encoding_ops
+        builds = []
+        contexts = []
+
+        def record_build(mapper, container):
+            """Record real oracle construction without substituting a mock walk."""
+            builds.append(container.power)
+            contexts.append(copy_context())
+            return build(mapper, container)
+
+        monkeypatch.setattr(SOSSAMapper, "build_block_encoding_ops", record_build)
+        for attempt in (1, 2):
+            (circuit,) = builder.run(state_preparation=problem["state_prep"], qubit_hamiltonian=problem["operator"])
+            # Standard QPE starts at the most significant bit but still needs all three powers.
+            assert builds == [4] * attempt
+            assert len(circuit._qsharp_factory.parameter["controlledUnitary"]) == 3
+
+        # A task spawned during construction must not inherit a completed build's Q# closures.
+        contexts[0].run(builder._create_controlled_circuit, problem["operator"], 1)
+        assert builds == [4, 4, 1]
 
     def test_estimate_counts_every_walk_step_in_either_direction(self):
         """The cached estimate counts power steps of W or W†, whichever direction runs first."""

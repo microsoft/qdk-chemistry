@@ -20,8 +20,9 @@ namespace QDKChemistry.TestUtils.SOSSAWalkTests {
     import Std.Measurement.MeasureEachZ;
     import Std.StatePreparation.PreparePureStateD;
     import Std.TableLookup.Select;
-    import QDKChemistry.Utils.AliasSampling.ConditionalAliasSamplingPrepareOneHot;
+    import QDKChemistry.Utils.AliasSampling.BuildOneHotAliasTable;
     import QDKChemistry.Utils.AliasSampling.ConditionalAliasSamplingPrepareWithFreeRider;
+    import QDKChemistry.Utils.AliasSampling.PrepareOneHotFromAliasTable;
     import QDKChemistry.Utils.PhaseGradient.PreparePhaseGradientState;
     import QDKChemistry.Utils.SelectSwapDirty.SelectSwapDirtyBorrowedQubits;
     import QDKChemistry.Utils.SOSSAWalk.ApplyControlledAdderGivensStep;
@@ -78,7 +79,8 @@ namespace QDKChemistry.TestUtils.SOSSAWalkTests {
             } apply {
                 prepare(outer, inner, []);
                 if oneHot {
-                    Adjoint ConditionalAliasSamplingPrepareOneHot(coefficients, mu, extra, index, uniform, flag, output);
+                    let fresh = BuildOneHotAliasTable(coefficients, mu, n);
+                    Adjoint PrepareOneHotFromAliasTable(fresh, mu, extra, index, uniform, flag, output);
                 } else {
                     Adjoint ConditionalAliasSamplingPrepareWithFreeRider(
                         coefficients, riders, mu, 0, outer, index, uniform, flag, output, extra, []
