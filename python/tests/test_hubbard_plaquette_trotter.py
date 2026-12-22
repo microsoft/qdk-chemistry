@@ -5,6 +5,7 @@
 # Licensed under the MIT License. See LICENSE.txt in the project root for license information.
 # --------------------------------------------------------------------------------------------
 
+import json
 import math
 from collections.abc import Mapping
 
@@ -524,13 +525,19 @@ class TestBenchmarkResources:
 
         logical_counts = []
         traces = []
-        for context in (qsharp_test_context, qsharp_uncached_test_context):
+        for context, expected_repetitions in ((qsharp_test_context, {1, 2, 4}), (qsharp_uncached_test_context, {1})):
             with use_qsharp_context(context):
                 circuit = create("controlled_circuit_mapper", "hubbard_plaquette", control_indices=[0]).run(formula)
             logical = circuit.estimate().logical_counts
             trace = native_trace(circuit)
             gates = trace.gate_counts
 
+            # flatten() hides the two interior steps and the four-swap routes compressed by RepeatEstimates.
+            block = json.loads(trace.to_json())["block"]
+            repetitions = {block["repetitions"]} | {
+                op["BlockOperation"]["repetitions"] for op in block["operations"] if "BlockOperation" in op
+            }
+            assert repetitions == expected_repetitions
             assert trace.total_qubits == logical["numQubits"]
             assert gates[ids.CCX] == logical["cczCount"] + logical["ccixCount"]
             # The FFFT's quarter turns are two-qubit rotations in this trace, not RZ gates.
