@@ -154,6 +154,12 @@ namespace QDKChemistry.Utils.AliasSampling {
     /// SelectSwap2D with outerAddress=conditionalRegister, innerAddress=indexRegister.
     ///
     /// Each row encodes: keepCoeff[μ] + altIndex[nIdx] + signOrig[1] + signAlt[1] + freeRider[*].
+    ///
+    /// Before splitting off any swap bits, the binary lookup addresses a word by
+    /// `condition * 2^nIndexBits + index`.
+    /// For example, three coefficients use two index bits, so successive conditions start
+    /// four words apart. Padding makes that stride explicit and keeps the lookup width
+    /// consistent with the SOSSA cost model, even for a single coefficient on one qubit.
     function BuildConditionalAliasTable3D(
         coefficients : Double[][],
         freeRiderData : Bool[][],
@@ -185,6 +191,8 @@ namespace QDKChemistry.Utils.AliasSampling {
                         IntAsBoolArray(keepCoeff[b], bitsPrecision) + IntAsBoolArray(altIndex[b], nIndexBits) + [signBit, signAltBit] + (if nFreeRiderBits > 0 { freeRiderData[c] } else { [] })
                     ];
                 } else {
+                    // An unused address maps to itself with positive sign. Keep the condition's
+                    // free-rider bits intact, but never include this slot in the sampled distribution.
                     set innerData += [
                         IntAsBoolArray(maxKeep, bitsPrecision) + IntAsBoolArray(b, nIndexBits) + [false, false] + (if nFreeRiderBits > 0 { freeRiderData[c] } else { [] })
                     ];
@@ -391,7 +399,8 @@ namespace QDKChemistry.Utils.AliasSampling {
         );
     }
 
-    /// Apply a padded table using the actual registers to choose the swap width.
+    /// `nCoeffs` counts outcomes, not address slots. Preparing over the padded row length
+    /// would assign probability to indices that do not represent coefficients.
     internal operation PrepareFromAliasTable(
         table3D : Bool[][][],
         nCoeffs : Int,
@@ -413,6 +422,7 @@ namespace QDKChemistry.Utils.AliasSampling {
         let nCond = Length(table3D);
         let nInnerData = Length(table3D[0]);
         let m = Length(qromOutput) + Length(freeRiderRegister);
+        // The table is fixed, but the caller supplies the borrowed qubits at execution time.
         let lambda = ConditionalAliasSwapBits(nCond, nInnerData, m, numSwapBits, Length(dirty));
         SelectSwap2D(
             table3D,
@@ -439,7 +449,9 @@ namespace QDKChemistry.Utils.AliasSampling {
         Z(signOrigQubit);
     }
 
-    /// One-hot lookup only needs the words reached by the uniform superposition.
+    /// One-hot lookup iterates over the inner indices instead of flattening the conditions.
+    /// Trim each row to the reachable words: its length determines both the size of the
+    /// uniform superposition and the number of leaves visited during lookup and erasure.
     internal function BuildOneHotAliasTable(
         coefficients : Double[][],
         bitsPrecision : Int,
