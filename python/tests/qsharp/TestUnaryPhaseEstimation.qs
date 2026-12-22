@@ -86,7 +86,7 @@ namespace QDKChemistry.TestUtils.UnaryPhaseEstimationTests {
         if useFactory {
             let noop = QDKChemistry.Utils.PrepSelPrep.NoOpPrepare;
             let _ = MakeUnaryQPECircuit(
-                noop, applyBlockEncoding, applyReflection, noop, noop, numQueries, 1, 0, 0, false, false, computeCapacity
+                noop, applyBlockEncoding, applyReflection, noop, noop, numQueries, 1, 0, 0, false, false, computeCapacity, "TestBlockEncoding"
             );
         } else {
             EnableMemoryComputeArchitecture(computeCapacity, LeastRecentlyUsed());
@@ -99,6 +99,18 @@ namespace QDKChemistry.TestUtils.UnaryPhaseEstimationTests {
             }
             ResetAll(targets);
         }
+    }
+
+    /// Runs the factory on two block encodings of one width, with one and with two T gates.
+    operation TestBlockEncodingsOfOneWidth(numQueries : Int, computeCapacity : Int) : Unit {
+        let applyReflection = (register) => Z(register[0]);
+        let noop = QDKChemistry.Utils.PrepSelPrep.NoOpPrepare;
+        let _ = MakeUnaryQPECircuit(
+            noop, (register) => T(register[0]), applyReflection, noop, noop, numQueries, 1, 0, 0, false, false, computeCapacity, "TestOneT"
+        );
+        let _ = MakeUnaryQPECircuit(
+            noop, (register) => { T(register[0]); T(register[0]); }, applyReflection, noop, noop, numQueries, 1, 0, 0, false, false, computeCapacity, "TestTwoT"
+        );
     }
 
     /// Runs `MakeUnaryQPECircuit` on a synthetic one-qubit walk with an exact eigenphase.
@@ -119,7 +131,8 @@ namespace QDKChemistry.TestUtils.UnaryPhaseEstimationTests {
             0,
             false,
             false,
-            -1
+            -1,
+            "TestBlockEncoding"
         );
     }
 }

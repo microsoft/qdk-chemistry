@@ -156,6 +156,14 @@ class TestBlockEncodingAgnosticSchedule:
         assert direct["writeToMemoryCount"] > 0
         assert actual == direct
 
+    def test_cache_names_keep_block_encodings_of_one_width_apart(self, qsharp_test_context, qsharp_test_utils):
+        """Under placement each cache name must replay its own block encoding."""
+        operation = qsharp_test_utils.UnaryPhaseEstimationTests.TestBlockEncodingsOfOneWidth
+        placed = qsharp_test_context.logical_counts(operation, 5, 4)
+        unplaced = qsharp_test_context.logical_counts(operation, 5, -1)
+
+        assert placed["tCount"] == unplaced["tCount"]
+
     @pytest.mark.parametrize(
         ("num_queries", "address_value"),
         [(p, t) for p in (1, 2, 3, 5) for t in range(p + 1)],
@@ -672,6 +680,32 @@ def test_the_builder_passes_compute_capacity_to_qsharp(compute_capacity):
     circuit = _run_builder(QdkUnaryQpeCircuitBuilder(num_queries=3, compute_capacity=compute_capacity))[0]
 
     assert circuit._qsharp_factory.parameter["computeCapacity"] == compute_capacity
+
+
+@pytest.mark.parametrize("compute_capacity", [-1, 2])
+def test_the_circuit_lowers_to_qir(compute_capacity):
+    """The circuit must lower to QIR whether or not memory placement is requested."""
+    circuit = _run_builder(QdkUnaryQpeCircuitBuilder(num_queries=3, compute_capacity=compute_capacity))[0]
+
+    assert "__quantum__qis__" in str(circuit.get_qir())
+
+
+def test_the_estimate_cache_name_identifies_the_block_encoding_but_not_the_schedule():
+    """Distinct block encodings get distinct resource-estimation cache names; the query schedule keeps the name."""
+
+    def cache_name(hamiltonian=None, **settings):
+        hamiltonian = hamiltonian or _hamiltonian()
+        circuit = QdkUnaryQpeCircuitBuilder(**{"num_queries": 3, **settings}).run(
+            state_preparation=identity_state_prep(hamiltonian.num_qubits),
+            qubit_hamiltonian=hamiltonian,
+        )[0]
+        return circuit._qsharp_factory.parameter["cacheName"]
+
+    reference = cache_name()
+    assert cache_name(num_queries=5, compute_capacity=2) == reference
+    assert cache_name(QubitOperator(pauli_strings=["X", "Z"], coefficients=np.array([0.25, 0.75]))) != reference
+    multi_controlled = AlgorithmRef("circuit_mapper", "prepare_select_prepare", select_method="multi_controlled")
+    assert cache_name(circuit_mapper=multi_controlled) != reference
 
 
 @pytest.mark.skipif(not _HAS_QRE, reason="qdk.qre not available")

@@ -7,7 +7,9 @@ namespace QDKChemistry.Utils.UnaryPhaseEstimation {
     import Std.Arrays.Reversed;
     import Std.Canon.ApplyQFT;
     import Std.Diagnostics.Fact;
+    import Std.ResourceEstimation.BeginEstimateCachingWithArguments;
     import Std.ResourceEstimation.EnableMemoryComputeArchitecture;
+    import Std.ResourceEstimation.EndEstimateCaching;
     import Std.ResourceEstimation.IsResourceEstimating;
     import Std.ResourceEstimation.LeastRecentlyUsed;
     import QDKChemistry.Utils.Loop.ResourceEstimateLoopAdjoint;
@@ -34,6 +36,32 @@ namespace QDKChemistry.Utils.UnaryPhaseEstimation {
         }
         if includeBlockEncoding {
             applyBlockEncoding(allQubits);
+        }
+    }
+
+    /// Applies the block encoding to `register + sharedQubits` as a cached code fragment, so that
+    /// the resource estimator executes each direction once and replays it afterwards.
+    /// The adjoint is written out because a generated one would run `EndEstimateCaching` before
+    /// the block encoding and cache an empty estimate.
+    internal operation ApplyCachedBlockEncoding(
+        applyBlockEncoding : (Qubit[] => Unit is Adj),
+        cacheName : String,
+        sharedQubits : Qubit[],
+        register : Qubit[],
+    ) : Unit is Adj {
+        body ... {
+            let qubits = register + sharedQubits;
+            if BeginEstimateCachingWithArguments(cacheName, 0, [], qubits) {
+                applyBlockEncoding(qubits);
+                EndEstimateCaching();
+            }
+        }
+        adjoint ... {
+            let qubits = register + sharedQubits;
+            if BeginEstimateCachingWithArguments(cacheName, 1, [], qubits) {
+                Adjoint applyBlockEncoding(qubits);
+                EndEstimateCaching();
+            }
         }
     }
 
@@ -102,6 +130,8 @@ namespace QDKChemistry.Utils.UnaryPhaseEstimation {
     /// `blockEncodingUsesShared` for the component that expects them appended to its register.
     /// Set `computeCapacity` to a positive logical-qubit capacity to enable least-recently-used
     /// memory placement, or to -1 to keep all logical qubits in compute.
+    /// `cacheName` keys the resource-estimation cache of the block encoding under memory placement.
+    /// It must identify the block encoding, so that distinct ones in one program are estimated separately.
     operation MakeUnaryQPECircuit(
         statePrep : Qubit[] => Unit,
         applyBlockEncoding : (Qubit[] => Unit is Adj),
@@ -115,6 +145,7 @@ namespace QDKChemistry.Utils.UnaryPhaseEstimation {
         statePrepUsesShared : Bool,
         blockEncodingUsesShared : Bool,
         computeCapacity : Int,
+        cacheName : String,
     ) : Result[] {
         Fact(numSystemQubits > 0, "numSystemQubits must be positive");
         Fact(numAncillas >= 0, "numAncillas must be non-negative");
@@ -150,7 +181,13 @@ namespace QDKChemistry.Utils.UnaryPhaseEstimation {
                 | applyBlockEncoding;
             // Batching slots at the first leaf hides the unary tree's intervening memory accesses.
             if computeCapacity > 0 {
-                ApplySignedPowerScheduleDirect(blockEncoding, applyReflection, numQueries, Reversed(phaseQubits), allTargets);
+                let cachedBlockEncoding = ApplyCachedBlockEncoding(
+                    applyBlockEncoding,
+                    cacheName,
+                    blockEncodingUsesShared ? sharedQubits | [],
+                    _
+                );
+                ApplySignedPowerScheduleDirect(cachedBlockEncoding, applyReflection, numQueries, Reversed(phaseQubits), allTargets);
             } else {
                 ApplySignedPowerSchedule(blockEncoding, applyReflection, numQueries, Reversed(phaseQubits), allTargets);
             }

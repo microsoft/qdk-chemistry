@@ -215,7 +215,8 @@ class QdkUnaryQpeCircuitBuilder(QpeCircuitBuilder):
             )
 
         mapper = self._create_nested("circuit_mapper")
-        block_encoding = mapper.run(UnitaryRepresentation(container=block_encoding_container))
+        block_encoding_unitary = UnitaryRepresentation(container=block_encoding_container)
+        block_encoding = mapper.run(block_encoding_unitary)
         block_encoding_op = block_encoding._qsharp_op  # noqa: SLF001
         num_qubits = block_encoding.num_qubits
         if num_qubits is None:
@@ -257,6 +258,7 @@ class QdkUnaryQpeCircuitBuilder(QpeCircuitBuilder):
             "statePrepUsesShared": state_prep_uses_shared,
             "blockEncodingUsesShared": block_encoding_uses_shared,
             "computeCapacity": compute_capacity,
+            "cacheName": f"UnaryQPEBlockEncoding_{mapper.hash(block_encoding_unitary)}",
         }
         circuit = Circuit(
             qsharp_factory=QsharpFactoryData(
