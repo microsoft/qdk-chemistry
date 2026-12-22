@@ -81,7 +81,7 @@ def create_qsharp_context(
     target_name: str | None = None,
     language_features: list[str] | None = None,
     qdk_config: dict[str, int | float | str | bool] | None = None,
-    estimate_caching: bool = True,
+    estimate_caching: bool | None = None,
 ) -> qdk.Context:
     """Create a new, isolated ``qdk.Context`` preloaded with the Q# chemistry utilities.
 
@@ -99,14 +99,18 @@ def create_qsharp_context(
     :param qdk_config: Optional configuration values exposed to Q# code via
         ``Std.Core.ConfigValue`` (values must be ``int``, ``float``, ``str``, or ``bool``).
     :param estimate_caching: Whether resource estimation may reuse the cost of repeated Q#
-        operations instead of counting each one. ``False`` disables every estimate cache and
-        repeat in the chemistry utilities, including table lookups, for both the logical counter
-        and the trace backend.
+        operations instead of counting each one. If ``None``, use the corresponding ``qdk_config``
+        value or default to ``True``. ``False`` disables every estimate cache and repeat in the
+        chemistry utilities, including table lookups, for both the logical counter and trace backend.
 
     ``project_root`` is intentionally not exposed: it is fixed to the vendored Q# utility
     project so the chemistry utilities are always available on the returned context.
     """
-    kwargs: dict = {"qdk_config": {**(qdk_config or {}), "qdk_chemistry.estimate_caching": estimate_caching}}
+    qdk_config_values = dict(qdk_config or {})
+    qdk_config_values.setdefault("qdk_chemistry.estimate_caching", True)
+    if estimate_caching is not None:
+        qdk_config_values["qdk_chemistry.estimate_caching"] = estimate_caching
+    kwargs: dict = {"qdk_config": qdk_config_values}
     if target_name is not None:
         kwargs["target_name"] = target_name
     if language_features is not None:

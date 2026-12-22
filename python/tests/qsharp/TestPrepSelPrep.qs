@@ -9,10 +9,13 @@
 /// shipped `qdk_chemistry.utils.qsharp` project.
 namespace QDKChemistry.TestUtils.PrepSelPrepTests {
 
+    import QDKChemistry.Utils.CircuitComposition.MakeRepeatedOp;
     import QDKChemistry.Utils.Loop.BeginEstimateCaching;
     import QDKChemistry.Utils.Loop.EndEstimateCaching;
     import QDKChemistry.Utils.PrepSelPrep.MakePrepSelPrepOp;
     import Std.Diagnostics.Fact;
+    import Std.Diagnostics.StartCountingOperation;
+    import Std.Diagnostics.StopCountingOperation;
 
     /// With estimate caching, allows a warm-up and a cache-fill evaluation but fails on a third.
     operation TestBudgetedSelect(ancilla : Qubit[], systems : Qubit[]) : Unit is Adj + Ctl {
@@ -25,6 +28,31 @@ namespace QDKChemistry.TestUtils.PrepSelPrepTests {
             fail "Standalone estimation evaluated SELECT more than twice.";
         }
         Rz(0.25, systems[0]);
+    }
+
+    operation BudgetedSelectStep(systems : Qubit[]) : Unit is Adj + Ctl {
+        TestBudgetedSelect([], systems);
+    }
+
+    operation TestBudgetedSelectRepeatRotationCount(
+        power : Int,
+        isControlled : Bool,
+        expectedRotations : Int
+    ) : Unit {
+        use control = Qubit();
+        use systems = Qubit[1];
+        let repeated = MakeRepeatedOp("TestBudgetedSelectRepeat", BudgetedSelectStep, power);
+        StartCountingOperation(Rz);
+        if isControlled {
+            Controlled repeated([control], systems);
+        } else {
+            repeated(systems);
+        }
+        let rotations = StopCountingOperation(Rz);
+        Fact(
+            rotations == expectedRotations,
+            $"Expected {expectedRotations} SELECT rotations, observed {rotations}."
+        );
     }
 
     /// # Summary

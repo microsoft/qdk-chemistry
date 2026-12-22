@@ -151,7 +151,16 @@ The four helpers in :mod:`qdk_chemistry.utils.qsharp` that manage this are:
    other ``qdk.Context`` keyword arguments; use it when you need a non-default configuration. Pass
    ``estimate_caching=False`` to stop resource estimation from reusing the cost of repeated operations
    (estimate caches and ``RepeatEstimates``), so the logical counter and the trace backend count every
-   operation in the order the simulated circuit applies it.
+   operation in the order the simulated circuit applies it. This can make estimates substantially slower
+   for circuits with many repeats.
+
+   For memory/compute placement that depends on ordered qubit accesses, also enable the native trace backend
+   on the QRE application before passing it to QRE. ``Circuit.get_qre_application()`` leaves this disabled:
+
+   .. code-block:: python
+
+     application = circuit.get_qre_application()
+     application.use_trace_backend = True
 
 :func:`~qdk_chemistry.utils.qsharp.set_qsharp_context`
    Installs a caller-supplied context process-wide. Pass ``None`` to reset to the default context.

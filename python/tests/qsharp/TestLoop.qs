@@ -175,4 +175,21 @@ namespace QDKChemistry.TestUtils.LoopTests {
             }
         }
     }
+
+    operation CountedLoopStep(qs : Qubit[]) : Unit is Adj + Ctl {
+        X(qs[0]);
+    }
+
+    operation TestLoopIterationEvaluationCount(
+        repetitions : Int, warmup : Int, expectedEvaluations : Int
+    ) : Unit {
+        use qs = Qubit[1];
+        StartCountingOperation(CountedLoopStep);
+        ResourceEstimateLoop(repetitions, warmup, _ => CountedLoopStep(qs));
+        let evaluations = StopCountingOperation(CountedLoopStep);
+        Fact(
+            evaluations == expectedEvaluations,
+            $"Expected {expectedEvaluations} loop evaluations, observed {evaluations}."
+        );
+    }
 }

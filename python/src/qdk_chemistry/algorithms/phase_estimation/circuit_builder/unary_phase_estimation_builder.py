@@ -206,11 +206,6 @@ class QdkUnaryQpeCircuitBuilder(QpeCircuitBuilder):
         compute_capacity = int(self._settings.get("compute_capacity"))
         if compute_capacity == 0 or compute_capacity < -1:
             raise ValueError(f"compute_capacity must be -1 or a positive integer. Got {compute_capacity}.")
-        if compute_capacity > 0:
-            Logger.warn(
-                "Memory-compute placement reuses cached costs inside each query unless the circuit is built "
-                "in create_qsharp_context(estimate_caching=False)."
-            )
         configured_num_bits = self._settings.get("num_bits")
         if configured_num_bits > 0 and configured_num_bits != num_phase_qubits:
             Logger.warn(

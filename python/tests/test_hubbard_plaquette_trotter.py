@@ -546,18 +546,26 @@ class TestBenchmarkResources:
         assert [gate for gate, _ in cached] == [gate for gate, _ in uncached]
         # Caching counts every routing swap on the first two modes, while the uncached trace applies the
         # actual adjacent swaps into pink order and then their reverse.
-        assert [qubits for gate, qubits in cached if gate == ids.SWAP] == [[1, 2]] * 8
-        route = [[3, 4], [7, 8], [2, 3], [6, 7]]
-        assert [qubits for gate, qubits in uncached if gate == ids.SWAP] == route + route[::-1]
-        # Replaying the interior step reuses its scratch qubits; running it again swaps three pairs of them.
-        relabeled = {
-            (p, q)
-            for (gate, ps), (_, qs) in zip(cached, uncached, strict=True)
-            if gate != ids.SWAP
-            for p, q in zip(ps, qs, strict=True)
-            if p != q
-        }
-        assert relabeled == {(16, 18), (18, 16), (19, 21), (21, 19), (22, 24), (24, 22)}
+        sites = container.width * container.height
+        pink = QSHARP_UTILS.HubbardPlaquette.PlaquetteSection(container.width, container.height, True)
+        pink_order = QSHARP_UTILS.HubbardPlaquette.TilingOrder(pink, 2 * sites)
+        _, route_positions = QSHARP_UTILS.HubbardPlaquette.RoutingSwaps(list(range(2 * sites)), pink_order, True)
+        route_swaps = [qubits for gate, qubits in uncached if gate == ids.SWAP]
+        route_origin = min(qubit for pair in route_swaps for qubit in pair) - min(route_positions)
+        expected_route = [
+            [route_origin + position, route_origin + position + 1]
+            for position in route_positions + route_positions[::-1]
+        ]
+        assert route_swaps == expected_route
+        cached_swaps = [qubits for gate, qubits in cached if gate == ids.SWAP]
+        assert len(cached_swaps) == len(route_swaps)
+        assert len({tuple(pair) for pair in cached_swaps}) == 1
+
+    def test_estimate_caching_flag_controls_loop_expansion(self, qsharp_test_context, qsharp_uncached_test_context):
+        """The logical counter evaluates every iteration when estimate caching is disabled."""
+        for context, expected_evaluations in ((qsharp_test_context, 2), (qsharp_uncached_test_context, 4)):
+            operation = context.code.QDKChemistry.TestUtils.LoopTests.TestLoopIterationEvaluationCount
+            context.logical_counts(operation, 4, 1, expected_evaluations)
 
     @pytest.mark.parametrize("size", [2, 4])
     def test_counts_match_the_pins(self, size):

@@ -126,6 +126,25 @@ class TestContextApi:
         assert seen["plain"] is True
 
 
+class TestEstimateCachingConfiguration:
+    """Configuration precedence for the estimate-caching switch."""
+
+    @pytest.mark.parametrize(
+        ("qdk_config", "estimate_caching", "expected"),
+        [
+            pytest.param(None, None, True, id="default"),
+            pytest.param({"qdk_chemistry.estimate_caching": False}, None, False, id="config"),
+            pytest.param({"qdk_chemistry.estimate_caching": False}, True, True, id="argument-overrides-config"),
+            pytest.param({"qdk_chemistry.estimate_caching": True}, False, False, id="false-argument-overrides-config"),
+        ],
+    )
+    def test_estimate_caching_precedence(self, qdk_config, estimate_caching, expected):
+        """An explicit argument wins; otherwise the qdk_config value and then True are used."""
+        context = create_qsharp_context(qdk_config=qdk_config, estimate_caching=estimate_caching)
+        enabled = context.code.QDKChemistry.Utils.Loop.EstimateCachingEnabled()
+        assert enabled is expected
+
+
 def _make_state_prep_from_context(context: qdk.Context) -> Circuit:
     """Build a state-preparation Circuit whose Q# op comes from *context*."""
     context.eval("operation BellState(qs : Qubit[]) : Unit is Adj + Ctl { H(qs[0]); CNOT(qs[0], qs[1]); }")
