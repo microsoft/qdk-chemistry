@@ -21,6 +21,7 @@ namespace QDKChemistry.Utils.SOSSAWalk {
     import Std.Arrays.ForEach;
     import Std.Arrays.IndexRange;
     import Std.Arrays.IsEmpty;
+    import Std.Arrays.Mapped;
     import Std.Arrays.MappedOverRange;
     import Std.Arrays.Padded;
     import Std.Arrays.Reversed;
@@ -53,7 +54,7 @@ namespace QDKChemistry.Utils.SOSSAWalk {
     import QDKChemistry.Utils.SelectSwap.ComputeOptimalSwapBits, QDKChemistry.Utils.SelectSwap.SelectSwapAliased;
     import QDKChemistry.Utils.SelectSwapDirty.ComputeOptimalDirtySwapBits, QDKChemistry.Utils.SelectSwapDirty.SelectSwapDirty;
     import QDKChemistry.Utils.SelectSwapDirty.SelectSwapDirtyCost1D, QDKChemistry.Utils.SelectSwapDirty.SelectSwapDirtyCost2D;
-    import QDKChemistry.Utils.SkewTree.SkewTreeBoxSize, QDKChemistry.Utils.SkewTree.SkewTreeLookup, QDKChemistry.Utils.SkewTree.SkewTreePhaseTable;
+    import QDKChemistry.Utils.SkewTree.SkewTreeBoxSize, QDKChemistry.Utils.SkewTree.SkewTreeLookup, QDKChemistry.Utils.SkewTree.SkewTreeOutputTable;
     import QDKChemistry.Utils.UnaryIteration.AddressQubits, QDKChemistry.Utils.UnaryIteration.ExactAnd;
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -912,7 +913,14 @@ namespace QDKChemistry.Utils.SOSSAWalk {
             }
             set phases += [parity];
         }
-        if skew { SkewTreePhaseTable(phases, fields, numAddressBits) } else { phases }
+        if not skew {
+            return phases;
+        }
+        if IsEmpty(phases) {
+            return [false, size = 1 <<< numAddressBits];
+        }
+        let rows = Mapped(phase -> [phase], phases);
+        Flattened(SkewTreeOutputTable(rows, fields, numAddressBits))
     }
 
     /// Repairs the phase that measuring the branch-selected angle word in the X basis leaves behind.
