@@ -118,6 +118,8 @@ qiskit-extras = [
   # cp314 manylinux aarch64 wheel not available
   "qiskit-aer; (python_version < '3.14' or platform_machine != 'aarch64' or sys_platform != 'linux') and (sys_platform != 'win32' or platform_machine != 'ARM64')",
   "qiskit-ibm-runtime>=0.46.1; sys_platform != 'win32' or platform_machine != 'ARM64'",
+  # samplomatic < 0.22.0 depends on orjson (MVS-2026-34fw-9rjx, no fixed release); 0.22.0 uses meteorjson
+  "samplomatic>=0.22.0; sys_platform != 'win32' or platform_machine != 'ARM64'",
   "qiskit-nature; sys_platform != 'win32' or platform_machine != 'ARM64'",
   "qiskit-qasm3-import; sys_platform != 'win32' or platform_machine != 'ARM64'",
   "pylatexenc==2.10",
