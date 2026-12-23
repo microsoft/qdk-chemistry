@@ -13,7 +13,13 @@ import numpy as np
 import pytest
 
 from qdk_chemistry._core._algorithms import ScfSolverFactory
-from qdk_chemistry.algorithms import EffectiveHamiltonianConstructor, QdkDuccConstructor, ScfSolver, registry
+from qdk_chemistry.algorithms import (
+    EffectiveHamiltonianConstructor,
+    QdkDuccConstructor,
+    ReplicaStabilizerRenyiEntropy,
+    ScfSolver,
+    registry,
+)
 from qdk_chemistry.data import AlgorithmRef, Settings, Structure
 from qdk_chemistry.plugins import DuplicateRegistrationError
 from qdk_chemistry.plugins.qiskit import (
@@ -22,6 +28,7 @@ from qdk_chemistry.plugins.qiskit import (
     QDK_CHEMISTRY_HAS_QISKIT_NATURE,
 )
 from qdk_chemistry.remote.job import Job
+from tests.helpers import create_dense_wavefunction
 
 try:
     import pyscf  # noqa: F401
@@ -29,6 +36,33 @@ try:
     PYSCF_AVAILABLE = True
 except ImportError:
     PYSCF_AVAILABLE = False
+
+
+def test_stabilizer_renyi_entropy_registration():
+    """Expose the replica backend and its default settings through the registry."""
+    assert registry.available("stabilizer_renyi_entropy") == ["replica"]
+    assert registry.show_default("stabilizer_renyi_entropy") == "replica"
+    algorithm = registry.create("stabilizer_renyi_entropy")
+    assert algorithm.type_name() == "stabilizer_renyi_entropy"
+    assert algorithm.name() == "replica"
+    assert algorithm.settings().get("normalization_tolerance") == 1e-12
+    assert algorithm.settings().get("numerical_tolerance") == 1e-12
+    configured = registry.create("stabilizer_renyi_entropy", normalization_tolerance=1e-10, numerical_tolerance=1e-9)
+    assert configured.settings().get("normalization_tolerance") == 1e-10
+    assert configured.settings().get("numerical_tolerance") == 1e-9
+
+
+def test_stabilizer_renyi_entropy_cache(tmp_path, monkeypatch):
+    """Load an entropy result from cache without rerunning the calculation."""
+    wavefunction = create_dense_wavefunction([0.6, -0.8])
+    algorithm = registry.create("stabilizer_renyi_entropy")
+    result = algorithm.run(wavefunction, cache=tmp_path)
+    implementation = MagicMock(side_effect=AssertionError("A cache hit must not rerun the replica calculation."))
+    monkeypatch.setattr(ReplicaStabilizerRenyiEntropy, "_run_impl", implementation)
+    cached = registry.create("stabilizer_renyi_entropy").run(wavefunction, cache=tmp_path)
+    implementation.assert_not_called()
+    assert type(result) is type(cached) is float
+    assert cached == result
 
 
 def test_algorithm_wrapper_forwards_remote_execution_options(monkeypatch):
@@ -212,6 +246,7 @@ class TestRegistryShowDefault:
             "projected_multi_configuration_calculator",
             "scf_solver",
             "stability_checker",
+            "stabilizer_renyi_entropy",
             "expectation_estimator",
             "state_prep",
             "qubit_mapper",
