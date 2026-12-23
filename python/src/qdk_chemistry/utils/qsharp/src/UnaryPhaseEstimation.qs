@@ -7,7 +7,9 @@ namespace QDKChemistry.Utils.UnaryPhaseEstimation {
     import Std.Arrays.Reversed;
     import Std.Canon.ApplyQFT;
     import Std.Diagnostics.Fact;
+    import Std.ResourceEstimation.BeginApproximateEstimateCachingWithArguments;
     import Std.ResourceEstimation.EnableMemoryComputeArchitecture;
+    import Std.ResourceEstimation.EndEstimateCaching;
     import Std.ResourceEstimation.IsResourceEstimating;
     import Std.ResourceEstimation.LeastRecentlyUsed;
     import QDKChemistry.Utils.Loop.EstimateCachingEnabled;
@@ -35,6 +37,34 @@ namespace QDKChemistry.Utils.UnaryPhaseEstimation {
         }
         if includeBlockEncoding {
             applyBlockEncoding(allQubits);
+        }
+    }
+
+    /// Applies the block encoding to `register + sharedQubits` as a cached code fragment, so that
+    /// the resource estimator executes each direction once and replays it afterwards. The block
+    /// encoding measures qubits, so the replay repeats the operations that the measurement
+    /// results of that execution selected and the estimates are approximate.
+    /// The adjoint is written out because a generated one would run `EndEstimateCaching` before
+    /// the block encoding and cache an empty estimate.
+    internal operation ApplyCachedBlockEncoding(
+        applyBlockEncoding : (Qubit[] => Unit is Adj),
+        cacheName : String,
+        sharedQubits : Qubit[],
+        register : Qubit[],
+    ) : Unit is Adj {
+        body ... {
+            let qubits = register + sharedQubits;
+            if BeginApproximateEstimateCachingWithArguments(cacheName, 0, [], qubits) {
+                applyBlockEncoding(qubits);
+                EndEstimateCaching();
+            }
+        }
+        adjoint ... {
+            let qubits = register + sharedQubits;
+            if BeginApproximateEstimateCachingWithArguments(cacheName, 1, [], qubits) {
+                Adjoint applyBlockEncoding(qubits);
+                EndEstimateCaching();
+            }
         }
     }
 
@@ -103,6 +133,11 @@ namespace QDKChemistry.Utils.UnaryPhaseEstimation {
     /// `blockEncodingUsesShared` for the component that expects them appended to its register.
     /// Set `computeCapacity` to a positive logical-qubit capacity to enable least-recently-used
     /// memory placement, or to -1 to keep all logical qubits in compute.
+    /// With `approximateCaching` and memory placement, the resource estimator executes the block
+    /// encoding in the first query and replays it in the others, see `ApplyCachedBlockEncoding`,
+    /// unless `EstimateCachingEnabled` is false.
+    /// `cacheName` keys that cache. It must identify the block encoding, so that distinct ones in
+    /// one program are estimated separately.
     operation MakeUnaryQPECircuit(
         statePrep : Qubit[] => Unit,
         applyBlockEncoding : (Qubit[] => Unit is Adj),
@@ -116,6 +151,8 @@ namespace QDKChemistry.Utils.UnaryPhaseEstimation {
         statePrepUsesShared : Bool,
         blockEncodingUsesShared : Bool,
         computeCapacity : Int,
+        approximateCaching : Bool,
+        cacheName : String,
     ) : Result[] {
         Fact(numSystemQubits > 0, "numSystemQubits must be positive");
         Fact(numAncillas >= 0, "numAncillas must be non-negative");
@@ -150,7 +187,15 @@ namespace QDKChemistry.Utils.UnaryPhaseEstimation {
                 ? (register) => applyBlockEncoding(register + sharedQubits)
                 | applyBlockEncoding;
             // Batching slots at the first leaf hides the unary tree's intervening memory accesses.
-            if computeCapacity > 0 {
+            if computeCapacity > 0 and approximateCaching and EstimateCachingEnabled() {
+                let cachedBlockEncoding = ApplyCachedBlockEncoding(
+                    applyBlockEncoding,
+                    cacheName,
+                    blockEncodingUsesShared ? sharedQubits | [],
+                    _
+                );
+                ApplySignedPowerScheduleDirect(cachedBlockEncoding, applyReflection, numQueries, Reversed(phaseQubits), allTargets);
+            } elif computeCapacity > 0 {
                 ApplySignedPowerScheduleDirect(blockEncoding, applyReflection, numQueries, Reversed(phaseQubits), allTargets);
             } else {
                 ApplySignedPowerSchedule(blockEncoding, applyReflection, numQueries, Reversed(phaseQubits), allTargets);

@@ -437,6 +437,10 @@ not required.
        With placement enabled, the estimator visits each query in order to account for memory accesses between unary-tree leaves.
        To disable QDK Chemistry caching inside each query, build the circuit with
        ``create_qsharp_context(estimate_caching=False)``; see :doc:`../data/circuit`.
+   * - ``approximate_estimate_caching``
+     - bool
+     - With ``compute_capacity`` set, let the resource estimator execute the block encoding in the first query and replay its operations in the others.
+       Operations selected by measurements inside the block encoding then repeat those of the first query, so rotation depth and memory transfers are approximate. ``create_qsharp_context(estimate_caching=False)`` also disables this. Default: ``False``.
 
 The mapper's declared width includes its caller-supplied work register,
 not just the index dimensions stored in the unitary description.
