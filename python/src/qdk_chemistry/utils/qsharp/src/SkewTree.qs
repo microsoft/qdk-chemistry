@@ -12,6 +12,7 @@
 /// address costs the product of its extents, not of their power-of-two paddings.
 namespace QDKChemistry.Utils.SkewTree {
 
+    import Std.Arrays.IndexRange;
     import Std.Arrays.MappedOverRange;
     import Std.Arrays.Zipped;
     import Std.Core.Length;
@@ -43,23 +44,33 @@ namespace QDKChemistry.Utils.SkewTree {
     }
 
     /// Subset-XOR (Möbius) transform over GF(2): entry p becomes the XOR of every entry q ⊆ p; it is its own inverse.
+    /// Adaptive_RIF cannot recursively transform measurement-dependent phase bits, so use butterfly stages.
     function SubsetXorTransform(words : Bool[][]) : Bool[][] {
-        let n = Length(words);
-        if n <= 1 {
-            return words;
+        mutable result = words;
+        mutable stride = 1;
+        while stride < Length(words) {
+            // Only update rows with this bit set. Their partners have it clear,
+            // so they are unchanged in this stage and exist even for a partial final block.
+            for i in IndexRange(words) {
+                if (i &&& stride) != 0 {
+                    let (high, low) = (result[i], result[i - stride]);
+                    // Phase correction uses one-bit rows; avoid a map for each pair.
+                    set result w/= i <- if Length(high) == 1 {
+                        [high[0] != low[0]]
+                    } else {
+                        MappedOverRange(k -> high[k] != low[k], IndexRange(high))
+                    };
+                }
+            }
+            set stride *= 2;
         }
-        mutable half = 1;
-        while 2 * half < n {
-            set half *= 2;
-        }
-        let low = SubsetXorTransform(words[0..half - 1]);
-        let high = SubsetXorTransform(words[half..n - 1]);
-        low + MappedOverRange(i -> MappedOverRange(k -> low[i][k] != high[i][k], 0..Length(high[i]) - 1), 0..n - half - 1)
+        result
     }
 
     /// What the lookup writes at every one of the `2^numAddressBits` addresses: `data[x]` inside the box, the
     /// XOR of the in-box coefficients below `x` outside it.
     function SkewTreeOutputTable(data : Bool[][], fields : (Int, Int)[], numAddressBits : Int) : Bool[][] {
+        // Mask coefficients, not output addresses: even a padded address can have a nonzero output.
         let coefficients = SubsetXorTransform(data);
         let zero = MappedOverRange(_ -> false, 0..Length(data[0]) - 1);
         SubsetXorTransform(

@@ -20,12 +20,17 @@ namespace QDKChemistry.TestUtils.SOSSAWalkTests {
     import Std.Measurement.MeasureEachZ;
     import Std.StatePreparation.PreparePureStateD;
     import Std.TableLookup.Select;
+    import QDKChemistry.Utils.AliasSampling.BuildOneHotAliasTable;
+    import QDKChemistry.Utils.AliasSampling.ConditionalAliasSamplingPrepareWithFreeRider;
+    import QDKChemistry.Utils.AliasSampling.PrepareOneHotFromAliasTable;
     import QDKChemistry.Utils.PhaseGradient.PreparePhaseGradientState;
     import QDKChemistry.Utils.SelectSwapDirty.SelectSwapDirtyBorrowedQubits;
     import QDKChemistry.Utils.SOSSAWalk.ApplyControlledAdderGivensStep;
     import QDKChemistry.Utils.SOSSAWalk.ComputeSpinParity;
     import QDKChemistry.Utils.SOSSAWalk.ControlledSelectWithUnlookup;
     import QDKChemistry.Utils.SOSSAWalk.LoadRotationWord;
+    import QDKChemistry.Utils.SOSSAWalk.MakeInnerPrepareAliasSampling;
+    import QDKChemistry.Utils.SOSSAWalk.MakeInnerPrepareOneHotOracles;
     import QDKChemistry.Utils.SOSSAWalk.SelectImpl;
     import QDKChemistry.Utils.SOSSAWalk.SelectParams;
     import QDKChemistry.Utils.SOSSAWalk.ShouldLoadFreeRiderSeparately;
@@ -42,6 +47,51 @@ namespace QDKChemistry.TestUtils.SOSSAWalkTests {
             outerOp(outerReg);
             innerOp(outerReg, qs[nOuter...], []);
         }
+    }
+
+    /// Cross-uncompute a reused SOSSA oracle against a fresh lookup on both conditions.
+    operation TestInnerAliasReuse(coefficients : Double[][], oneHot : Bool) : Bool {
+        let n = MaxI(1, AddressQubits(Length(coefficients[0])));
+        let mu = 2;
+        let riders = [[true, false], [false, true]];
+        let prepare = if oneHot {
+            let (op, _) = MakeInnerPrepareOneHotOracles(coefficients, [], mu);
+            op
+        } else {
+            MakeInnerPrepareAliasSampling(coefficients, riders, mu, 0, false)
+        };
+        use outer = Qubit[1];
+        use index = Qubit[n];
+        use uniform = Qubit[mu];
+        use flag = Qubit();
+        use output = Qubit[mu + n + 2];
+        use extra = Qubit[2];
+        let inner = index + uniform + [flag] + output + extra;
+        mutable clean = true;
+        for bit in 0..1 {
+            within {
+                H(outer[0]);
+                if oneHot {
+                    X(extra[bit]);
+                    CNOT(outer[0], extra[0]);
+                    CNOT(outer[0], extra[1]);
+                }
+            } apply {
+                prepare(outer, inner, []);
+                if oneHot {
+                    let fresh = BuildOneHotAliasTable(coefficients, mu, n);
+                    Adjoint PrepareOneHotFromAliasTable(fresh, mu, extra, index, uniform, flag, output);
+                } else {
+                    Adjoint ConditionalAliasSamplingPrepareWithFreeRider(
+                        coefficients, riders, mu, 0, outer, index, uniform, flag, output, extra, []
+                    );
+                }
+            }
+            let results = MeasureEachZ(outer + inner);
+            ResetAll(outer + inner);
+            set clean = clean and All(result -> result == Zero, results);
+        }
+        clean
     }
 
     operation TestSelectDQ(

@@ -389,25 +389,17 @@ namespace QDKChemistry.Utils.SelectSwap {
     }
 
     /// Repairs the phase one branch left on `address` after a shared load was erased by measurement.
-    /// Row `2k + flag` carries the parity of `measured` against row `k`, routed through
+    /// Row `2k + flag` carries the parity of row `k`, routed through
     /// `UnaryIterationActionIndex` because `Select` aliases surplus addresses onto real rows.
     internal operation ApplyBranchPhaseFixup(
-        measured : Bool[],
-        data : Bool[][],
+        parities : Bool[],
         activeOnLowBit : Bool,
         address : Qubit[],
     ) : Unit {
         let phases = MappedOverRange(
             index -> {
                 if ((index % 2 == 1) == activeOnLowBit) {
-                    let word = data[UnaryIterationActionIndex(Length(data), index / 2)];
-                    mutable parity = false;
-                    // `Zipped` stops at the shorter of the two, which is what lets a narrower
-                    // word share a measurement taken over the full target.
-                    for (measuredBit, wordBit) in Zipped(measured, word) {
-                        set parity = parity != (measuredBit and wordBit);
-                    }
-                    parity
+                    parities[UnaryIterationActionIndex(Length(parities), index / 2)]
                 } else {
                     false
                 }

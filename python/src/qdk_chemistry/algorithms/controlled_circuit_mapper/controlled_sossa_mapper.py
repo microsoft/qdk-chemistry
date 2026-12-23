@@ -5,15 +5,47 @@
 # Licensed under the MIT License. See LICENSE.txt in the project root for license information.
 # --------------------------------------------------------------------------------------------
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from threading import local
+from typing import Any
+
+from qdk import Context
+
 from qdk_chemistry.algorithms.circuit_mapper.sossa_mapper import SOSSAMapper, _sossa_mapper_setting_defaults
 from qdk_chemistry.data.circuit import Circuit, CircuitMetadata, QsharpFactoryData
 from qdk_chemistry.data.unitary_representation.base import UnitaryRepresentation
 from qdk_chemistry.data.unitary_representation.containers.sossa import SOSSABlockEncodingContainer
-from qdk_chemistry.utils.qsharp import QSHARP_UTILS
+from qdk_chemistry.utils.qsharp import QSHARP_UTILS, get_qsharp_context
 
 from .base import ControlledCircuitMapper, ControlledCircuitMapperSettings
 
 __all__: list[str] = ["ControlledSOSSAMapper", "ControlledSOSSAMapperSettings"]
+
+
+# Standard QPE creates a separate mapper per phase bit. Share only the block
+# encoding, never the power-dependent walk or an estimate of its execution.
+_BlockEncoding = tuple[dict[str, Any], dict[str, int], Any]
+
+
+class _WalkScope(local):
+    """Follow the thread-local Q# context so copied task contexts cannot retain a completed build."""
+
+    oracles: dict[tuple[Context, str], _BlockEncoding] | None = None
+
+
+_scope = _WalkScope()
+
+
+@contextmanager
+def _share_sossa_oracles() -> Iterator[None]:
+    """Limit reuse to one QPE construction, isolating nested builds and releasing references on failure."""
+    previous = _scope.oracles
+    _scope.oracles = {}
+    try:
+        yield
+    finally:
+        _scope.oracles = previous
 
 
 class ControlledSOSSAMapperSettings(ControlledCircuitMapperSettings):
@@ -107,9 +139,18 @@ class ControlledSOSSAMapper(ControlledCircuitMapper):
         if container.power < 1:
             raise ValueError(f"The controlled SOSSA walk requires a positive power, got {container.power}.")
 
-        ops, regs, register_layout = self._block_mapper().build_block_encoding_ops(container)
         walk_data = {key: value for key, value in container.to_json().items() if key != "power"}
         cache_name = f"ControlledSOSSAWalk_{self.hash(walk_data)}"
+        # The walk name includes the data and mapper settings, but not the power.
+        # Q# callables belong to the interpreter that created them.
+        shared = _scope.oracles
+        key = (get_qsharp_context(), cache_name)
+        block = shared.get(key) if shared is not None else None
+        if block is None:
+            block = self._block_mapper().build_block_encoding_ops(container)
+            if shared is not None:
+                shared[key] = block
+        ops, regs, register_layout = block
         return Circuit(
             qsharp_factory=QsharpFactoryData(
                 program=QSHARP_UTILS.SOSSAWalk.MakeControlledSOSSAWalkCircuit,

@@ -21,6 +21,7 @@ namespace QDKChemistry.Utils.SOSSAWalk {
     import Std.Arrays.ForEach;
     import Std.Arrays.IndexRange;
     import Std.Arrays.IsEmpty;
+    import Std.Arrays.Mapped;
     import Std.Arrays.MappedOverRange;
     import Std.Arrays.Padded;
     import Std.Arrays.Reversed;
@@ -44,7 +45,8 @@ namespace QDKChemistry.Utils.SOSSAWalk {
     import Std.ResourceEstimation.SingleVariant;
     import Std.StatePreparation.PreparePureStateD;
     import Std.TableLookup.Select;
-    import QDKChemistry.Utils.AliasSampling.ConditionalAliasSamplingPrepareOneHot, QDKChemistry.Utils.AliasSampling.ConditionalAliasSamplingPrepareWithFreeRider, QDKChemistry.Utils.AliasSampling.ConditionalAliasSwapBits;
+    import QDKChemistry.Utils.AliasSampling.BuildConditionalAliasTable3D, QDKChemistry.Utils.AliasSampling.BuildOneHotAliasTable;
+    import QDKChemistry.Utils.AliasSampling.ConditionalAliasSwapBits, QDKChemistry.Utils.AliasSampling.PrepareFromAliasTable, QDKChemistry.Utils.AliasSampling.PrepareOneHotFromAliasTable;
     import QDKChemistry.Utils.Loop.BeginEstimateCaching, QDKChemistry.Utils.Loop.EndEstimateCaching;
     import QDKChemistry.Utils.PhaseGradient.PreparePhaseGradientState;
     import QDKChemistry.Utils.PrepSelPrep.Reflect;
@@ -898,6 +900,29 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         }
     }
 
+    /// Parity is linear over XOR, so the skew tree can transform one bit per row
+    /// instead of the entire rotation word. Zipped ignores any extra measured bits.
+    internal function RotationWordPhases(
+        measured : Bool[], data : Bool[][], skew : Bool, fields : (Int, Int)[], numAddressBits : Int
+    ) : Bool[] {
+        mutable phases : Bool[] = [];
+        for word in data {
+            mutable parity = false;
+            for (m, bit) in Zipped(measured, word) {
+                set parity = parity != (m and bit);
+            }
+            set phases += [parity];
+        }
+        if not skew {
+            return phases;
+        }
+        if IsEmpty(phases) {
+            return [false, size = 1 <<< numAddressBits];
+        }
+        let rows = Mapped(phase -> [phase], phases);
+        Flattened(SkewTreeOutputTable(rows, fields, numAddressBits))
+    }
+
     /// Repairs the phase that measuring the branch-selected angle word in the X basis leaves behind.
     /// Each branch contributes the parity of its own word, so the two fixups are independent.
     internal operation ApplyRotationWordFixup(
@@ -912,18 +937,10 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         dqAddress : Qubit[],
         isSF : Qubit,
     ) : Unit {
-        let sfTable = if useSkewTree and sfSwapBits == 0 {
-            SkewTreeOutputTable(sfData, sfFields, Length(sfAddress))
-        } else {
-            sfData
-        };
-        ApplyBranchPhaseFixup(measured, sfTable, true, [isSF] + sfAddress);
-        let dqTable = if useSkewTree and dqSwapBits == 0 {
-            SkewTreeOutputTable(dqData, [], Length(dqAddress))
-        } else {
-            dqData
-        };
-        ApplyBranchPhaseFixup(measured, dqTable, false, [isSF] + dqAddress);
+        let sfPhases = RotationWordPhases(measured, sfData, useSkewTree and sfSwapBits == 0, sfFields, Length(sfAddress));
+        ApplyBranchPhaseFixup(sfPhases, true, [isSF] + sfAddress);
+        let dqPhases = RotationWordPhases(measured, dqData, useSkewTree and dqSwapBits == 0, [], Length(dqAddress));
+        ApplyBranchPhaseFixup(dqPhases, false, [isSF] + dqAddress);
     }
 
     /// One branch's forward load, controlled on `isSF`.
@@ -1475,7 +1492,7 @@ namespace QDKChemistry.Utils.SOSSAWalk {
 
     /// Build an inner PREPARE using conditional alias sampling (2D QROM).
     ///
-    /// Uses ConditionalAliasSamplingPrepareWithFreeRider to prepare:
+    /// Prepares the conditional state:
     ///   |x_o⟩|0⟩ → |x_o⟩ Σ_b √(p̃_{x_o,b}) e^{iπ·sign} |b⟩|garbage⟩
     ///
     /// Pass `freeRiderData = []` to leave the free-rider word to `MakeFreeRiderLoadOp`. That
@@ -1503,6 +1520,10 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         let mu = coefficientBitPrecision;
         let nFreeRider = if Length(freeRiderData) > 0 { Length(freeRiderData[0]) } else { 0 };
         let qromEnd = 2 * nIndexBits + 2 * mu + 2;
+        // Each block runs two PREPARE/uncompute pairs with identical classical inputs.
+        // Build the table outside the returned operation so all four calls and subsequent
+        // walk steps share it. The table stays live for the lifetime of this oracle.
+        let table = BuildConditionalAliasTable3D(innerCoefficients, freeRiderData, mu, nIndexBits);
         (outerReg, innerReg, dirty) => {
             let indexReg = innerReg[0..nIndexBits - 1];
             let uniformReg = innerReg[nIndexBits..nIndexBits + mu - 1];
@@ -1513,9 +1534,9 @@ namespace QDKChemistry.Utils.SOSSAWalk {
             } else {
                 []
             };
-            ConditionalAliasSamplingPrepareWithFreeRider(
-                innerCoefficients,
-                freeRiderData,
+            PrepareFromAliasTable(
+                table,
+                nCoeffs,
                 mu,
                 maxSwapBits,
                 outerReg,
@@ -1631,9 +1652,12 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         let nIndexBits = MaxI(1, AddressQubits(Length(innerCoefficients[0])));
         let mu = coefficientBitPrecision;
         let qromEnd = 2 * nIndexBits + 2 * mu + 2;
+        // The separate loader below supplies the free-rider bits. Only the trimmed alias
+        // words need to be retained across calls to PREPARE and its adjoint.
+        let table = BuildOneHotAliasTable(innerCoefficients, mu, nIndexBits);
         (
-            (_, innerReg, _) => ConditionalAliasSamplingPrepareOneHot(
-                innerCoefficients,
+            (_, innerReg, _) => PrepareOneHotFromAliasTable(
+                table,
                 mu,
                 innerReg[qromEnd + 1..qromEnd + numConditions],
                 innerReg[0..nIndexBits - 1],

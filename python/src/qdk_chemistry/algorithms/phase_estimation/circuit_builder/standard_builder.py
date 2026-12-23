@@ -11,6 +11,7 @@ qubits and the inverse QFT, enabling standalone resource estimation and circuit 
 # Licensed under the MIT License. See LICENSE.txt in the project root for license information.
 # --------------------------------------------------------------------------------------------
 
+from qdk_chemistry.algorithms.controlled_circuit_mapper.controlled_sossa_mapper import _share_sossa_oracles
 from qdk_chemistry.data import AlgorithmRef, Circuit, HamiltonianDescription
 from qdk_chemistry.data.circuit import QsharpFactoryData
 from qdk_chemistry.utils import Logger
@@ -94,6 +95,7 @@ class QdkStandardQpeCircuitBuilder(StandardQpeCircuitBuilder):
         if controlled_circuit_mapper is not None:
             self._settings.set("controlled_circuit_mapper", controlled_circuit_mapper)
 
+    @_share_sossa_oracles()
     def _run_impl(
         self,
         state_preparation: Circuit,
