@@ -280,6 +280,65 @@ and share a compatible gradient between trial-state preparation and its
 block encoding. Standard and iterative QPE do not initialize shared
 gradients; use a self-contained preparation for those paths.
 
+Matrix product state
+~~~~~~~~~~~~~~~~~~~~
+
+.. rubric:: Factory name: ``"matrix_product_state"``
+
+:class:`~qdk_chemistry.algorithms.state_preparation.matrix_product_state.MatrixProductStatePreparation` prepares a real, right-canonical :class:`~qdk_chemistry.data.MPSContainer`.
+If its orthogonality center is set, it must be site zero.
+Pass the container wrapped in a :class:`~qdk_chemistry.data.Wavefunction` to ``run``.
+The circuit loads the first site and applies an isometry for each remaining site :cite:`Berry2025,Rupprecht2026`.
+The last sites hold the virtual bond until those sites are prepared.
+
+The Q# operation supports forward preparation only.
+Use iterative or unary phase estimation with this circuit.
+Standard phase estimation and amplitude amplification require an adjoint and cannot use it.
+
+Use the same physical basis at every site, with its states in any order: ``('0', '1')`` for spinless fermionic modes or ``('0', 'u', 'd', '2')`` for spatial orbitals.
+The input amplitudes multiply creation operators in chain order, with alpha before beta on a doubly occupied site.
+The circuit applies the fermionic signs needed to put the modes in Jordan-Wigner order, with all alpha modes before all beta modes for spatial orbitals.
+A qubit spin chain has no fermionic signs, so prepare it in identity site order, where the circuit applies none.
+
+The ``unitary_synthesis`` setting defaults to ``unitary_synthesis_dense``.
+For tensors with symmetry blocks, select ``unitary_synthesis_block_sparse``:
+
+.. tab:: Python API
+
+   .. literalinclude:: ../../../_static/examples/python/state_preparation.py
+      :language: python
+      :start-after: # start-cell-configure-matrix-product-state
+      :end-before: # end-cell-configure-matrix-product-state
+
+Both methods require an adaptive target profile.
+
+.. rubric:: Settings
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 15 60
+
+   * - Setting
+     - Type
+     - Description
+   * - ``rotation_bit_precision``
+     - int
+     - Angle precision :math:`b` in bits, from 1 through 30. Default: 10. With :math:`b` bits the maximum rounding error is :math:`2\pi/2^b` radians per Ry. At one bit the rotations cannot transfer amplitude between basis states.
+   * - ``unitary_synthesis``
+     - algorithm_ref
+     - Circuit mapper that synthesizes each site isometry: ``unitary_synthesis_dense`` (default) or ``unitary_synthesis_block_sparse``.
+   * - ``allocate_phase_gradient``
+     - bool
+     - Allocate, prepare, and unprepare the phase-gradient register inside the operation. Default: ``True``.
+
+The preparer overrides these settings of the nested ``unitary_synthesis`` mapper:
+``num_input_qubits`` is set per site (the bond register width, fewer for the last sites),
+``rotation_bit_precision`` to the preparer's value, and ``allocate_phase_gradient`` to ``False``, so all sites share one phase gradient.
+The dense mapper's ``omit_right_factor`` is set to ``True``, and each omitted right factor is absorbed into the site before.
+Other mapper settings, such as ``max_swap_address_bits``, keep their configured values.
+
+With ``allocate_phase_gradient=False``, the caller must supply a prepared phase gradient of ``rotation_bit_precision`` qubits after the state register.
+
 Related classes
 ---------------
 
