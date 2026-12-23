@@ -270,8 +270,8 @@ class QpeCircuitBuilder(Algorithm):
         # Keep the warning until both cached blocks and repeated steps preserve placement on supported QDK versions.
         if compute_capacity > 0 and QSHARP_UTILS.Loop.EstimateCachingEnabled():
             Logger.warn(
-                "Reusing estimates can miscount memory transfers. "
-                "Build the circuit with create_qsharp_context(estimate_caching=False) to disable QDK Chemistry caching."
+                "Reusing estimates can miscount memory transfers. Build the circuit under "
+                "use_qsharp_context(create_qsharp_context(estimate_caching=False)) to disable QDK Chemistry caching."
             )
 
     @staticmethod

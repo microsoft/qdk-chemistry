@@ -172,7 +172,7 @@ Iterative SOSSA QPE is not supported.
      - int
      - Maximum number of compute qubits in a memory compute layout; the rest are placed in memory. Must be ``-1`` (every qubit in compute) or positive. Default: ``-1``.
        Reusing estimates across controlled powers can miscount memory transfers. For placement, build the circuit
-       with ``create_qsharp_context(estimate_caching=False)``; see :doc:`../data/circuit`.
+       under ``use_qsharp_context(create_qsharp_context(estimate_caching=False))``; see :doc:`../data/circuit`.
 
 **Usage example:**
 
@@ -435,8 +435,8 @@ not required.
      - int
      - Positive logical-qubit capacity for memory/compute placement, or ``-1`` to leave the placement model disabled. Default: ``-1``.
        With placement enabled, the estimator visits each query in order to account for memory accesses between unary-tree leaves.
-       To disable QDK Chemistry caching inside each query, build the circuit with
-       ``create_qsharp_context(estimate_caching=False)``; see :doc:`../data/circuit`.
+       To disable QDK Chemistry caching inside each query, build the circuit under
+       ``use_qsharp_context(create_qsharp_context(estimate_caching=False))``; see :doc:`../data/circuit`.
 
 The mapper's declared width includes its caller-supplied work register,
 not just the index dimensions stored in the unitary description.
