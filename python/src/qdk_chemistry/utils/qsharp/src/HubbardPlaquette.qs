@@ -8,6 +8,7 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
     import QDKChemistry.Utils.HammingWeightPhasing.HammingWeightBatchSize;
     import QDKChemistry.Utils.HammingWeightPhasing.HammingWeightPhase;
     import QDKChemistry.Utils.HammingWeightPhasing.PrepareCatalyst;
+    import QDKChemistry.Utils.Loop.EstimateCachingEnabled;
     import Std.Arrays.Flattened;
     import Std.Arrays.Mapped;
     import Std.Arrays.Subarray;
@@ -243,8 +244,9 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
 
     /// Applies the fermionic swaps that rearrange the modes from the `current` order to the `target` order.
     internal operation RouteModes(current : Int[], target : Int[], systems : Qubit[]) : Unit is Adj {
-        let (swapCount, swaps) = RoutingSwaps(current, target, not IsResourceEstimating());
-        if IsResourceEstimating() {
+        let countOnly = IsResourceEstimating() and EstimateCachingEnabled();
+        let (swapCount, swaps) = RoutingSwaps(current, target, not countOnly);
+        if countOnly {
             // Every routing swap is the same Clifford pair on a different pair of modes, so the
             // estimator only needs how many there are. Emitting one and repeating its cost keeps
             // the O(sites^1.5) gates out of the trace.
@@ -444,7 +446,7 @@ namespace QDKChemistry.Utils.HubbardPlaquette {
                 );
 
                 if params.repetitions > 1 {
-                    if IsResourceEstimating() {
+                    if IsResourceEstimating() and EstimateCachingEnabled() {
                         within {
                             RepeatEstimates(params.repetitions - 1);
                         } apply {

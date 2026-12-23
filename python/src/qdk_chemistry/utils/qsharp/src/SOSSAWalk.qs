@@ -42,13 +42,12 @@ namespace QDKChemistry.Utils.SOSSAWalk {
     import Std.Math.PI;
     import Std.Math.Round;
     import Std.Measurement.MResetX;
-    import Std.ResourceEstimation.BeginEstimateCaching;
-    import Std.ResourceEstimation.EndEstimateCaching;
     import Std.ResourceEstimation.SingleVariant;
     import Std.StatePreparation.PreparePureStateD;
     import Std.TableLookup.Select;
     import QDKChemistry.Utils.AliasSampling.BuildConditionalAliasTable3D, QDKChemistry.Utils.AliasSampling.BuildOneHotAliasTable;
     import QDKChemistry.Utils.AliasSampling.ConditionalAliasSwapBits, QDKChemistry.Utils.AliasSampling.PrepareFromAliasTable, QDKChemistry.Utils.AliasSampling.PrepareOneHotFromAliasTable;
+    import QDKChemistry.Utils.Loop.BeginEstimateCaching, QDKChemistry.Utils.Loop.EndEstimateCaching;
     import QDKChemistry.Utils.PhaseGradient.PreparePhaseGradientState;
     import QDKChemistry.Utils.PrepSelPrep.Reflect;
     import QDKChemistry.Utils.SelectSwap.ApplyBranchPhaseFixup, QDKChemistry.Utils.SelectSwap.SelectSwapCost2D, QDKChemistry.Utils.SelectSwap.SelectSwapForwardCost;

@@ -6,6 +6,7 @@
 # --------------------------------------------------------------------------------------------
 
 from collections import Counter
+from itertools import pairwise
 
 import numpy as np
 import pytest
@@ -37,8 +38,8 @@ from qdk_chemistry.data.circuit import Circuit, QsharpFactoryData
 from qdk_chemistry.data.unitary_representation.base import UnitaryRepresentation
 from qdk_chemistry.data.unitary_representation.containers.block_encoding import LCUContainer
 from qdk_chemistry.data.unitary_representation.containers.quantum_walk import LCUWalkContainer
-from qdk_chemistry.utils.qsharp import QSHARP_UTILS, get_qsharp_context
-from tests.helpers import unary_qpe_window_distance
+from qdk_chemistry.utils.qsharp import QSHARP_UTILS, get_qsharp_context, use_qsharp_context
+from tests.helpers import native_trace, unary_qpe_window_distance
 from tests.reference_tolerances import float_comparison_absolute_tolerance, float_comparison_relative_tolerance
 
 try:
@@ -155,6 +156,22 @@ class TestBlockEncodingAgnosticSchedule:
         assert direct["readFromMemoryCount"] > 0
         assert direct["writeToMemoryCount"] > 0
         assert actual == direct
+
+    def test_uncached_native_trace_interleaves_queries_with_the_unary_tree(self, qsharp_uncached_test_context):
+        """Without estimate caching, the all-compute trace walks the unary tree between consecutive queries."""
+        ids = pytest.importorskip("qdk.qre.instruction_ids")
+        queries = 6
+        with use_qsharp_context(qsharp_uncached_test_context):
+            trace = native_trace(_run_builder(QdkUnaryQpeCircuitBuilder(num_queries=queries))[0])
+
+        # For (X + Z)/2 each SELECT touches the system with one CNOT and one CZ.
+        system = queries.bit_length()
+        index = system + 1
+        gates = list(trace.flatten())
+        starts = [i for i, g in enumerate(gates) if g.id == ids.CNOT and g.qubits == [index, system]]
+        assert len(starts) == queries
+        for start, end in pairwise(starts):
+            assert any(g.id in (ids.CNOT, ids.CCX) and index not in g.qubits for g in gates[start + 1 : end])
 
     @pytest.mark.parametrize(
         ("num_queries", "address_value"),
@@ -666,12 +683,20 @@ def test_the_builder_reflects_the_ancilla_tail_the_mapper_declared():
     assert circuit._qsharp_factory.parameter["numAncillas"] == declared - hamiltonian.num_qubits
 
 
-@pytest.mark.parametrize("compute_capacity", [-1, 2])
-def test_the_builder_passes_compute_capacity_to_qsharp(compute_capacity):
-    """The Python setting must reach the Q# factory unchanged."""
-    circuit = _run_builder(QdkUnaryQpeCircuitBuilder(num_queries=3, compute_capacity=compute_capacity))[0]
+@pytest.mark.parametrize(
+    ("compute_capacity", "cached", "warns"), [(-1, True, False), (2, True, True), (2, False, False)]
+)
+def test_the_builder_passes_compute_capacity_to_qsharp(
+    compute_capacity, cached, warns, *, qsharp_test_context, qsharp_uncached_test_context, monkeypatch
+):
+    """Forward the capacity unchanged and warn only when placement can reuse cached costs."""
+    warnings: list[str] = []
+    monkeypatch.setattr(unary_phase_estimation_builder.Logger, "warn", warnings.append)
+    with use_qsharp_context(qsharp_test_context if cached else qsharp_uncached_test_context):
+        circuit = _run_builder(QdkUnaryQpeCircuitBuilder(num_queries=3, compute_capacity=compute_capacity))[0]
 
     assert circuit._qsharp_factory.parameter["computeCapacity"] == compute_capacity
+    assert any("estimate_caching=False" in message for message in warnings) is warns
 
 
 @pytest.mark.skipif(not _HAS_QRE, reason="qdk.qre not available")

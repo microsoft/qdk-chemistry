@@ -10,6 +10,7 @@ namespace QDKChemistry.Utils.UnaryPhaseEstimation {
     import Std.ResourceEstimation.EnableMemoryComputeArchitecture;
     import Std.ResourceEstimation.IsResourceEstimating;
     import Std.ResourceEstimation.LeastRecentlyUsed;
+    import QDKChemistry.Utils.Loop.EstimateCachingEnabled;
     import QDKChemistry.Utils.Loop.ResourceEstimateLoopAdjoint;
     import QDKChemistry.Utils.UnaryIteration.AddressQubits;
     import QDKChemistry.Utils.UnaryIteration.UnaryIterationWithControl;
@@ -67,7 +68,7 @@ namespace QDKChemistry.Utils.UnaryPhaseEstimation {
         allQubits : Qubit[],
     ) : Unit is Adj {
         Fact(numQueries > 0, "numQueries must be positive");
-        if IsResourceEstimating() {
+        if IsResourceEstimating() and EstimateCachingEnabled() {
             UnaryIterationWithControl(phaseReg, numQueries + 1, (slot, selected) => {
                 if slot == 0 {
                     ResourceEstimateLoopAdjoint(numQueries, 2, _ =>

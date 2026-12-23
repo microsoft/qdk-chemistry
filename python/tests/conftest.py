@@ -107,14 +107,8 @@ def pytest_collection_modifyitems(items):
             item.add_marker(skip_slow)
 
 
-@pytest.fixture(scope="session")
-def qsharp_test_context():
-    """Create a shared Q# context containing the test-only sources.
-
-    Building an ``ArithmeticOpTester`` here invalidates earlier testers, so use each one before building the next.
-    """
-    # Unrestricted: ArithmeticOpTester needs Std.ArithmeticTestUtils, which Adaptive_RIF does not resolve.
-    context = create_qsharp_context(target_profile=TargetProfile.Unrestricted)
+def _with_test_sources(context):
+    """Evaluate the test-only Q# sources into *context* and return it."""
     paths = sorted((Path(__file__).parent / "qsharp").glob("*.qs"))
     sources = [path.read_text(encoding="utf-8") for path in paths]
     try:
@@ -126,6 +120,19 @@ def qsharp_test_context():
             line += source.count("\n") + 1
         raise RuntimeError(f"failed to evaluate the Q# test sources ({', '.join(layout)}): {error}") from error
     return context
+
+
+@pytest.fixture(scope="session")
+def qsharp_test_context():
+    """Create a shared Q# context containing the test-only sources."""
+    # Unrestricted: ArithmeticOpTester needs Std.ArithmeticTestUtils, which Adaptive_RIF does not resolve.
+    return _with_test_sources(create_qsharp_context(target_profile=TargetProfile.Unrestricted))
+
+
+@pytest.fixture(scope="session")
+def qsharp_uncached_test_context():
+    """The test context with resource-estimation caching disabled."""
+    return _with_test_sources(create_qsharp_context(target_profile=TargetProfile.Unrestricted, estimate_caching=False))
 
 
 @pytest.fixture(scope="session")

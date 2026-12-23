@@ -81,6 +81,7 @@ def create_qsharp_context(
     target_name: str | None = None,
     language_features: list[str] | None = None,
     qdk_config: dict[str, int | float | str | bool] | None = None,
+    estimate_caching: bool | None = None,
 ) -> qdk.Context:
     """Create a new, isolated ``qdk.Context`` preloaded with the Q# chemistry utilities.
 
@@ -97,17 +98,23 @@ def create_qsharp_context(
     :param language_features: Optional list of experimental Q# language feature flags.
     :param qdk_config: Optional configuration values exposed to Q# code via
         ``Std.Core.ConfigValue`` (values must be ``int``, ``float``, ``str``, or ``bool``).
+    :param estimate_caching: Whether QDK Chemistry may reuse estimates for repeated operations.
+        If ``None``, use the corresponding ``qdk_config`` value or default to ``True``.
+        ``False`` disables estimate caches and repeats in the chemistry utilities, not in
+        Q# standard library operations such as ``Std.TableLookup.Select``.
 
     ``project_root`` is intentionally not exposed: it is fixed to the vendored Q# utility
     project so the chemistry utilities are always available on the returned context.
     """
-    kwargs: dict = {}
+    qdk_config_values = dict(qdk_config or {})
+    qdk_config_values.setdefault("qdk_chemistry.estimate_caching", True)
+    if estimate_caching is not None:
+        qdk_config_values["qdk_chemistry.estimate_caching"] = estimate_caching
+    kwargs: dict = {"qdk_config": qdk_config_values}
     if target_name is not None:
         kwargs["target_name"] = target_name
     if language_features is not None:
         kwargs["language_features"] = language_features
-    if qdk_config is not None:
-        kwargs["qdk_config"] = qdk_config
     if target_profile == TargetProfile.Base:
         return qdk.Context(project_root=_base_project_root(), target_profile=target_profile, **kwargs)
     return qdk.Context(project_root=_PROJECT_ROOT, target_profile=target_profile, **kwargs)

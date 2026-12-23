@@ -17,6 +17,7 @@ from qdk_chemistry.data import (
     Ansatz,
     BasisSet,
     CanonicalFourCenterHamiltonianContainer,
+    Circuit,
     Configuration,
     DFTHCHamiltonianContainer,
     Hamiltonian,
@@ -32,6 +33,13 @@ from qdk_chemistry.data import (
 )
 from qdk_chemistry.data.unitary_representation.containers.pauli_product_formula import PauliProductFormulaContainer
 from qdk_chemistry.utils.qsharp import get_qsharp_context
+
+
+def native_trace(circuit: Circuit):
+    """Trace the actual Q# operations rather than reconstructing a trace from counts."""
+    application = circuit.get_qre_application()
+    application.use_trace_backend = True
+    return application.get_trace()
 
 
 def create_sparse_wavefunction(num_qubits: int, indices: list[int], amplitudes: list[float]) -> Wavefunction:
