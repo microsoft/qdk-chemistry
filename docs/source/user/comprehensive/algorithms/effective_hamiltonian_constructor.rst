@@ -215,8 +215,8 @@ QDK DSRG-PT2
 
 .. rubric:: Factory name: ``"qdk_dsrg_pt2"``
 
-The :class:`~qdk_chemistry.algorithms.QdkDsrgPT2Constructor` constructs the fixed-reference, second-order effective Hamiltonian of the driven similarity renormalization group (DSRG-PT2) :cite:`Evangelista2014,Li2015,Li2017` for a single-determinant reference state.
-The result is an ordinary Hamiltonian over :math:`P`.
+The :class:`~qdk_chemistry.algorithms.QdkDsrgPT2Constructor` constructs the fixed-reference, second-order effective Hamiltonian of the driven similarity renormalization group (DSRG-PT2) :cite:`Evangelista2014,Li2015,Li2017`.
+Both single- and multi-determinant reference states are supported via the multireference formulation (DSRG-MRPT2).
 
 DSRG applies a continuous unitary transformation :math:`\bar H(s) = e^{-\hat A(s)} H_W e^{\hat A(s)}` with anti-Hermitian generator :math:`\hat A = \hat T - \hat T^\dagger` to suppress couplings between :math:`P` and :math:`Q` as a function of the flow parameter :math:`s`.
 Through second order, the effective Hamiltonian :cite:`Li2017` is
@@ -227,9 +227,8 @@ Through second order, the effective Hamiltonian :cite:`Li2017` is
 
 where :math:`\tilde H` is :math:`H_W` with renormalized couplings :cite:`Li2015,Li2017`.
 
-The target space :math:`P` must be non-empty and must contain every singly occupied orbital of the reference.
-Every other orbital of :math:`W` must be doubly occupied or empty in the reference determinant; those outside :math:`P` are folded as core or virtual orbitals, and reference core and virtual orbitals inside :math:`P` are embedded as doubly occupied and empty orbitals.
-Below, the active orbitals are those of :math:`P`, the core orbitals are the doubly occupied orbitals of :math:`Q`, and the virtual orbitals are the rest of :math:`Q`.
+The nonempty target space :math:`P` (the active orbitals) must contain every correlated or singly occupied orbital of the reference: every orbital in :math:`Q = W \setminus P` must be doubly occupied (core) or empty (virtual) in the reference, with spin 1-RDM occupations 1 or 0 and no coherence with other orbitals.
+Reference core and virtual orbitals inside :math:`P` are embedded into the reference as doubly occupied and empty active orbitals.
 The orbital energies :math:`\varepsilon_{p\sigma}` are the diagonal elements of the generalized Fock matrices
 
 .. math::
@@ -239,8 +238,8 @@ The orbital energies :math:`\varepsilon_{p\sigma}` are the diagonal elements of 
           - \sum_{rs} \gamma^\sigma_{rs}(pr|sq)^{\sigma\sigma}
 
 in the semicanonical basis, which diagonalizes each :math:`F^\sigma` separately within the core, active, and virtual blocks.
-Here :math:`\gamma^\sigma` is the reference 1-RDM of spin :math:`\sigma` over :math:`W`.
-Blocks whose off-diagonal elements are all below :math:`10^{-6}/\max(1, 2s)` in the Hamiltonian's energy units (:math:`E_h` for molecules), as for converged canonical Hartree-Fock orbitals, are left unrotated, which changes :math:`H_{\mathrm{eff}}^{P}` by at most about :math:`10^{-6}` times the squared couplings.
+Here :math:`\gamma^\sigma` is the reference 1-RDM of spin :math:`\sigma`: the reference's active 1-RDM in the active block and the identity on the core.
+Blocks that are already diagonal to numerical tolerance (as for converged canonical Hartree-Fock orbitals) are left unrotated.
 
 The first-order cluster operator :math:`\hat T` excites from core and active orbitals into active and virtual orbitals, excluding purely active excitations.
 With the antisymmetrized integrals :math:`v^{ij}_{ab} = \langle ab \Vert ij \rangle` and the gaps :math:`\Delta^{ij}_{ab} = \varepsilon_i + \varepsilon_j - \varepsilon_a - \varepsilon_b` in the semicanonical basis, its doubles amplitudes and the renormalized couplings are
@@ -252,29 +251,28 @@ With the antisymmetrized integrals :math:`v^{ij}_{ab} = \langle ab \Vert ij \ran
    \tilde v^{ij}_{ab} = v^{ij}_{ab}\left(1 + e^{-s(\Delta^{ij}_{ab})^2}\right),
 
 where :math:`s` is the flow parameter.
-For the singles, :math:`t^i_a` applies :math:`(1 - e^{-s(\Delta^i_a)^2}) / \Delta^i_a` to :math:`f^i_a + b^i_a`, where :math:`b^i_a = \sum_{ux} (\varepsilon_x - \varepsilon_u)\, t^{iu}_{ax}\, \gamma^x_u` sums over active orbitals, while :math:`\tilde f^i_a = f^i_a(1 + e^{-s(\Delta^i_a)^2}) + b^i_a e^{-s(\Delta^i_a)^2}` :cite:`Li2015`.
+Singles use the same Gaussian regularization with the standard :math:`t_2`-coupled driving term :cite:`Li2015`.
 
-The commutator in :math:`H_{\mathrm{eff}}^{P}` keeps its scalar, one- and two-body parts in reference normal order :cite:`Kutzelnigg1997`, and discards the residual three-body operator (including for two-electron active spaces).
+The commutator in :math:`H_{\mathrm{eff}}^{P}` keeps its scalar, one- and two-body parts in reference normal order :cite:`Kutzelnigg1997` through the two-body cumulant :math:`\lambda_2`, neglecting the three-body cumulant :math:`\lambda_3` and discarding the residual three-body operator.
+In DSRG-MRPT2, :math:`\lambda_3` shifts only the scalar of :math:`H_{\mathrm{eff}}^{P}` and vanishes for single-determinant references, but the shift depends on the reference, so neglecting it roughly doubles the nonparallelity error of potential energy curves :cite:`Li2015`.
 The result is returned in ordinary normal order over the unrotated orbitals of :math:`P`.
-The reference expectation value of :math:`H_{\mathrm{eff}}^{P}` is the unrelaxed DSRG-MRPT2 energy :cite:`Li2015`, and diagonalizing it in the reference's electron-number and spin sector over :math:`P` gives the partially relaxed energy :cite:`Li2017`.
+When :math:`P` matches the reference active space, the reference expectation value of :math:`H_{\mathrm{eff}}^{P}` is the unrelaxed DSRG-MRPT2 energy :cite:`Li2015`, and diagonalizing :math:`H_{\mathrm{eff}}^{P}` over :math:`P` gives the partially relaxed energy :cite:`Li2017,Li2018`, both without :math:`\lambda_3`.
+When :math:`P` embeds extra orbitals beyond the reference active space, excitations within :math:`P` are left to the subsequent solve and the reference expectation value is not a standard DSRG-MRPT2 energy.
 
-``flow_parameter`` must be finite and nonnegative.
-Larger :math:`s` regularizes less, and :math:`s = 0` disables the transformation, returning only the bare core-folded operator over :math:`P`.
-At finite :math:`s`, an amplitude tends continuously to zero as its gap closes.
-For a Hartree-Fock reference and :math:`P` equal to the occupied orbitals, the reference expectation value is the Hartree-Fock energy plus MP2 with each :math:`ij \to ab` term scaled by :math:`1 - e^{-2s(\Delta^{ij}_{ab})^2}`, tending to MP2 as :math:`s \to \infty`.
+At finite :math:`s`, amplitudes vanish smoothly as the gap closes, and larger :math:`s` regularizes less.
+For a closed-shell Hartree-Fock reference on canonical orbitals with :math:`P` containing only occupied orbitals, the reference expectation value is the Hartree-Fock energy plus regularized MP2 — each :math:`ij \to ab` term scaled by :math:`1 - e^{-2s(\Delta^{ij}_{ab})^2}` — recovering MP2 as :math:`s \to \infty`.
+A warning is logged when any amplitude exceeds one.
 
-This implementation supports real, normalized, self-dual single-determinant references: closed-shell determinants on restricted orbitals, and closed- or open-shell determinants on unrestricted orbitals.
-Multi-determinant (correlated) references and open-shell determinants on restricted orbitals are rejected.
-The input Hamiltonian must be Hermitian, and both spins must use the same spatial partitions.
-Its two-body integrals are read as stored, so they must have the Hermitian symmetries: :math:`(pq|rs) = (rs|pq) = (qp|sr)` for the restricted and same-spin blocks, and :math:`(pq|rs)^{\alpha\beta} = (qp|sr)^{\alpha\beta}` for an unrestricted ``aabb`` block.
-Its inactive orbitals must be exactly the reference core outside :math:`W`, which its scalar and integrals already include.
+The reference may be any real, self-dual :class:`~qdk_chemistry.data.Wavefunction` providing active 1- and 2-RDMs (such as a single determinant, a CAS-CI/ASCI state computed with ``calculate_one_rdm=True`` and ``calculate_two_rdm=True``, or an MPS with stored RDMs).
+For restricted Hamiltonians, either spin-dependent or spin-traced active 1- and 2-RDMs are accepted; unrestricted Hamiltonians require spin-dependent active 1- and 2-RDMs.
+The input Hamiltonian must be Hermitian (restricted or unrestricted), with inactive orbitals matching the reference core outside :math:`W`, and the :math:`\alpha` and :math:`\beta` channels must use the same orbital index sets for :math:`P`, :math:`W`, and the inactive spaces.
+Its two-body integrals are read as stored and must have the Hermitian symmetries stated below for the output blocks.
 
-The output orbitals preserve the reference orbital basis, and :class:`~qdk_chemistry.data.ModelOrbitals` references give :class:`~qdk_chemistry.data.ModelOrbitals` output.
-The output keeps the spin restriction of the input.
-The restricted and same-spin (``aaaa``, ``bbbb``) two-body blocks are 4-fold rather than 8-fold symmetric, :math:`(pq|rs) = (qp|sr) = (rs|pq)`: the commutator is not an electron-repulsion operator, so the bra swap :math:`(pq|rs) = (qp|rs)` does not hold.
-For an unrestricted output, the mixed-spin ``aabb`` block satisfies 2-fold Hermiticity, :math:`(pq|rs)^{\alpha\beta} = (qp|sr)^{\alpha\beta}`.
-
-The constructor logs the partition, the smallest gap, and the largest damped amplitude :math:`\lvert t \rvert` over the coupled channels, and warns when an amplitude exceeds one.
+The output preserves the reference orbital basis and the input spin restriction.
+On restricted orbitals the reference densities, including :math:`\gamma^\sigma` above, are averaged over spin rotations before the cumulant is formed :cite:`Li2021`.
+For an eigenstate of :math:`S^2` this is the equal-weight ensemble of its :math:`M_S` components, so the result is spin-free and the same for every component; for a singlet it is the state-specific operator.
+On unrestricted orbitals the reference's own spin-resolved densities are used, and an open-shell reference gives a spin-dependent operator for its :math:`M_S` component.
+Restricted and same-spin (``aaaa``, ``bbbb``) two-body blocks satisfy 4-fold (not 8-fold) symmetry, :math:`(pq|rs) = (qp|sr) = (rs|pq)`, while an unrestricted ``aabb`` block satisfies 2-fold Hermiticity, :math:`(pq|rs)^{\alpha\beta} = (qp|sr)^{\alpha\beta}`.
 
 .. rubric:: Settings
 
@@ -287,11 +285,11 @@ The constructor logs the partition, the smallest gap, and the largest damped amp
      - Description
    * - ``flow_parameter``
      - float
-     - Flow parameter :math:`s`, in inverse squared energy units (:math:`E_h^{-2}` for molecules); ``0`` returns the bare operator over :math:`P`. Default: 0.5
+     - Nonnegative flow parameter :math:`s`, in inverse squared energy units (:math:`E_h^{-2}` for molecules); ``0`` returns the bare operator over :math:`P`. Default: 0.5
 
 .. rubric:: Example
 
-With the inputs of the DUCC example above, DSRG-PT2 needs only the SCF determinant as its reference.
+With the inputs of the DUCC example above, DSRG-PT2 accepts either the SCF determinant or a correlated CAS-CI state as its reference.
 
 .. tab:: Python API
 
