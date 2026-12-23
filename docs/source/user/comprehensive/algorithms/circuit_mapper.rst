@@ -329,6 +329,33 @@ See :ref:`release-v2.4.0` for a complete input-construction example:
    :start-after: # start-cell-standard-sossa
    :end-before: # end-cell-standard-sossa
 
+Unitary synthesis for explicit matrices
+---------------------------------------
+
+The ``unitary_synthesis_dense`` and ``unitary_synthesis_block_sparse`` implementations of ``circuit_mapper`` synthesize an uncontrolled circuit from a real orthogonal matrix or isometry :math:`M`.
+Wrap the matrix in a :class:`~qdk_chemistry.data.UnitaryMatrixContainer` and pass that container to :class:`~qdk_chemistry.data.UnitaryRepresentation`.
+Both return a pair: ``circuit, right_factor = mapper.run(unitary)``.
+The Q# operations are forward-only (``Qubit[] => Unit``).
+They cannot be used where an adjoint is required, such as standard QPE state preparation, amplitude amplification, or Euler circuit composition.
+
+.. rubric:: Omitting the right factor
+
+With ``omit_right_factor=True`` and at least one added qubit, the dense mapper returns a :class:`~qdk_chemistry.data.Circuit` implementing :math:`M V^{\mathsf{T}}` before angle rounding and the matching, unpadded NumPy matrix :math:`V`.
+Otherwise ``right_factor`` is ``None``, as it always is for block-sparse synthesis.
+
+.. rubric:: Precision and workspace
+
+- ``rotation_bit_precision`` defaults to 10 bits per angle.
+  Rounding errors can accumulate across layers and sites, so check the final state fidelity.
+  Rupprecht and Wölk used 15 bits in Table I :cite:`Rupprecht2026`.
+- ``max_swap_address_bits`` limits lookup workspace (``-1`` for no cap, ``0`` for plain selection).
+  Deferred lookups use the narrowest swap network within 20% of the minimum Toffoli count allowed by the cap.
+
+.. warning::
+   Compiling measurement-dependent signs to Quantum Intermediate Representation (QIR) can be expensive.
+   Both mappers warn at four or more target qubits.
+   Hashing, saving and QDK full-state execution can trigger compilation; ``Circuit.estimate()`` avoids it.
+
 Related classes
 ---------------
 

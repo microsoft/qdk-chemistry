@@ -6,6 +6,7 @@
 # --------------------------------------------------------------------------------------------
 
 from abc import abstractmethod
+from typing import Any
 
 from qdk_chemistry.algorithms.base import Algorithm, AlgorithmFactory
 from qdk_chemistry.data import Circuit
@@ -22,14 +23,14 @@ class CircuitMapper(Algorithm):
         super().__init__()
 
     @abstractmethod
-    def _run_impl(self, evolution: UnitaryRepresentation) -> Circuit:
+    def _run_impl(self, evolution: UnitaryRepresentation) -> tuple[Circuit, Any] | Circuit:
         """Construct a Circuit representing the given UnitaryRepresentation.
 
         Args:
             evolution: The unitary representation.
 
         Returns:
-            Circuit: A Circuit representing the given UnitaryRepresentation.
+            The circuit alone or a pair containing the circuit and a mapper-specific result.
 
         """
 

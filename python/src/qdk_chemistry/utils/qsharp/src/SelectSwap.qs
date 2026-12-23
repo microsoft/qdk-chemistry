@@ -9,6 +9,8 @@ namespace QDKChemistry.Utils.SelectSwap {
     import Std.Arrays.Chunks;
     import Std.Arrays.Enumerated;
     import Std.Arrays.Flattened;
+    import Std.Arrays.Fold;
+    import Std.Arrays.IndexOf;
     import Std.Arrays.Mapped;
     import Std.Arrays.IsEmpty;
     import Std.Arrays.MappedOverRange;
@@ -117,8 +119,16 @@ namespace QDKChemistry.Utils.SelectSwap {
         if maxSwapBits < 0 { addressBits } else { MinI(maxSwapBits, addressBits) }
     }
 
-    /// Narrowest swap width within 20% of the cheapest one's Toffolis, so extra scratch is
-    /// only taken when it pays for itself. Only widths up to `maxSwapBits` compete (-1 for all).
+    /// First width within 20% of the minimum Toffoli count, with costs indexed from width zero.
+    internal function NarrowestNearOptimalWidth(costs : Int[]) : Int {
+        let best = Fold(MinI, costs[0], costs);
+        // Max Toffoli premium for a narrower network; below ~0.195 the inner PREPARE takes k = 3.
+        let maxToffoliPremium = 0.2;
+        let threshold = IntAsDouble(best) * (1.0 + maxToffoliPremium);
+        IndexOf(cost -> IntAsDouble(cost) <= threshold, costs)
+    }
+
+    /// Narrowest swap width within 20% of the cheapest one's Toffolis, up to `maxSwapBits` (-1 for all).
     function ComputeOptimalLambda2D(
         numOuterData : Int,
         numInnerData : Int,
@@ -128,25 +138,11 @@ namespace QDKChemistry.Utils.SelectSwap {
     ) : Int {
         let maxLambda = MaxSelectableSwapBits(Ceiling(Lg(IntAsDouble(numInnerData))), maxSwapBits);
 
-        mutable best = SelectSwapCost2D(0, numOuterData, numInnerData, numBits, outerAddressAlwaysValid);
-        for lambda in 1..maxLambda {
-            let cost = SelectSwapCost2D(lambda, numOuterData, numInnerData, numBits, outerAddressAlwaysValid);
-            if cost < best {
-                set best = cost;
-            }
-        }
-
-        // Max Toffoli premium for a narrower network; load-bearing, as below ~0.195 the inner PREPARE takes k = 3.
-        let maxToffoliPremium = 0.2;
-        let threshold = IntAsDouble(best) * (1.0 + maxToffoliPremium);
-        for lambda in 0..maxLambda {
-            let cost = SelectSwapCost2D(lambda, numOuterData, numInnerData, numBits, outerAddressAlwaysValid);
-            if IntAsDouble(cost) <= threshold {
-                return lambda;
-            }
-        }
-
-        return 0;
+        let costs = MappedOverRange(
+            SelectSwapCost2D(_, numOuterData, numInnerData, numBits, outerAddressAlwaysValid),
+            0..maxLambda
+        );
+        NarrowestNearOptimalWidth(costs)
     }
 
     internal function ComputeOptimalLambda1D(numData : Int, numBits : Int) : Int {
