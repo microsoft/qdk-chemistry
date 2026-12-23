@@ -122,9 +122,7 @@ class QdkStandardQpeCircuitBuilder(StandardQpeCircuitBuilder):
         if num_bits <= 0:
             raise ValueError(f"num_bits must be a positive integer. Got {num_bits}.")
 
-        compute_capacity = int(self._settings.get("compute_capacity"))
-        if compute_capacity == 0 or compute_capacity < -1:
-            raise ValueError(f"compute_capacity must be -1 or a positive integer. Got {compute_capacity}.")
+        self._validate_compute_capacity(int(self._settings.get("compute_capacity")))
 
         # Build one controlled circuit per ancilla with power=2^k,
         # respecting the unitary builder's power_strategy (e.g. "rescale").

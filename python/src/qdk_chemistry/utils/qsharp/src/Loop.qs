@@ -2,13 +2,31 @@
 // Licensed under the MIT License. See LICENSE.txt in the project root for
 // license information.
 
-/// Warm-up-aware repetition adapted from the QDK arithmetic library.
+/// Estimate-caching switches and warm-up-aware repetition adapted from the QDK arithmetic library.
 namespace QDKChemistry.Utils.Loop {
 
+    import Std.Core.ConfigValue;
     import Std.Diagnostics.Fact;
     import Std.Math.MinI;
     import Std.ResourceEstimation.IsResourceEstimating;
     import Std.ResourceEstimation.RepeatEstimates;
+
+    /// Whether estimates may reuse repeated costs; `create_qsharp_context(estimate_caching=False)` disables it.
+    function EstimateCachingEnabled() : Bool {
+        ConfigValue("qdk_chemistry.estimate_caching", true)
+    }
+
+    /// `Std.ResourceEstimation.BeginEstimateCaching` that always runs the block when caching is disabled.
+    internal function BeginEstimateCaching(name : String, variant : Int) : Bool {
+        not EstimateCachingEnabled() or Std.ResourceEstimation.BeginEstimateCaching(name, variant)
+    }
+
+    /// Closes a block opened by `BeginEstimateCaching` from this namespace.
+    internal function EndEstimateCaching() : Unit {
+        if EstimateCachingEnabled() {
+            Std.ResourceEstimation.EndEstimateCaching();
+        }
+    }
 
     /// Counts warm-up iterations before extrapolating an iteration's stationary cost.
     /// The caller must choose enough warm-up for its placement pattern; simulation runs every iteration.
@@ -51,7 +69,9 @@ namespace QDKChemistry.Utils.Loop {
     ) : Unit {
         Fact(numIterations >= 0, "numIterations must be non-negative");
         Fact(numWarmupIterations >= 0, "numWarmupIterations must be non-negative");
-        let numExact = IsResourceEstimating() ? MinI(numIterations, numWarmupIterations) | numIterations;
+        let numExact = IsResourceEstimating() and EstimateCachingEnabled()
+            ? MinI(numIterations, numWarmupIterations)
+            | numIterations;
         for i in 0..numExact - 1 {
             iteration(i);
         }

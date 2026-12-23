@@ -37,6 +37,7 @@ from qdk_chemistry.data import (
 )
 from qdk_chemistry.data.circuit import CircuitMetadata, QsharpFactoryData
 from qdk_chemistry.data.unitary_representation.containers.base import UnitaryContainer
+from qdk_chemistry.utils import Logger
 from qdk_chemistry.utils.qsharp import QSHARP_UTILS, get_qsharp_context
 
 
@@ -620,19 +621,22 @@ class TestStandardQpeCircuitBuilder:
     def test_compute_capacity_reaches_qsharp(
         self, two_qubit_circuit_problem: CircuitBuilderProblem, compute_capacity: int
     ) -> None:
-        """Validate that compute_capacity is forwarded to the Q# circuit factory."""
+        """Forward the capacity and warn once per circuit when placement and caching are enabled."""
         builder = QdkStandardQpeCircuitBuilder(num_bits=2, compute_capacity=compute_capacity)
         builder.settings().set(
             "unitary_builder",
             AlgorithmRef("hamiltonian_unitary_builder", "trotter", time=two_qubit_circuit_problem.evolution_time),
         )
 
-        (circuit,) = builder.run(
-            state_preparation=two_qubit_circuit_problem.state_prep,
-            qubit_hamiltonian=two_qubit_circuit_problem.hamiltonian,
-        )
+        warnings: list[str] = []
+        with patch.object(Logger, "warn", warnings.append):
+            (circuit,) = builder.run(
+                state_preparation=two_qubit_circuit_problem.state_prep,
+                qubit_hamiltonian=two_qubit_circuit_problem.hamiltonian,
+            )
 
         assert circuit._qsharp_factory.parameter["computeCapacity"] == compute_capacity
+        assert sum("estimate_caching=False" in message for message in warnings) == (1 if compute_capacity > 0 else 0)
 
     def test_sine_phase_state_amplitudes(self) -> None:
         """The sine window puts sin(pi (t + 1) / (2^b + 1)) on the register value t, with ancillas[0] as the MSB."""

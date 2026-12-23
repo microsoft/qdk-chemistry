@@ -19,6 +19,7 @@ from qdk_chemistry.data import (
     UnitaryRepresentation,
 )
 from qdk_chemistry.data.unitary_representation.containers.sossa import SOSSABlockEncodingContainer
+from qdk_chemistry.utils import Logger
 from qdk_chemistry.utils.qsharp import QSHARP_UTILS
 
 __all__: list[str] = [
@@ -260,6 +261,18 @@ class QpeCircuitBuilder(Algorithm):
         if not width:
             return QSHARP_UTILS.PrepSelPrep.NoOpPrepare, 0, False, False
         return QSHARP_UTILS.PhaseGradient.PreparePhaseGradientState, width, bool(state_prep_width), bool(unitary_width)
+
+    @staticmethod
+    def _validate_compute_capacity(compute_capacity: int) -> None:
+        """Check the placement capacity and warn if estimation can skip qubit accesses."""
+        if compute_capacity == 0 or compute_capacity < -1:
+            raise ValueError(f"compute_capacity must be -1 or a positive integer. Got {compute_capacity}.")
+        # Keep the warning until both cached blocks and repeated steps preserve placement on supported QDK versions.
+        if compute_capacity > 0 and QSHARP_UTILS.Loop.EstimateCachingEnabled():
+            Logger.warn(
+                "Reusing estimates can miscount memory transfers. "
+                "Build the circuit with create_qsharp_context(estimate_caching=False) to disable QDK Chemistry caching."
+            )
 
     @staticmethod
     def _validate_state_prep_width(state_preparation: Circuit, num_system_qubits: int) -> None:

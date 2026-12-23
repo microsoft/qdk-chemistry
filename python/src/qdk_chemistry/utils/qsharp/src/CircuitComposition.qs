@@ -4,10 +4,10 @@
 
 namespace QDKChemistry.Utils.CircuitComposition {
 
+    import QDKChemistry.Utils.Loop.BeginEstimateCaching;
+    import QDKChemistry.Utils.Loop.EndEstimateCaching;
     import Std.Arrays.Subarray;
     import Std.Diagnostics.Fact;
-    import Std.ResourceEstimation.BeginEstimateCaching;
-    import Std.ResourceEstimation.EndEstimateCaching;
 
     /// Returns the controlled version of `op`, taking the control register as its first argument.
     function MakeControlledOp(op : Qubit[] => Unit is Adj + Ctl) : ((Qubit[], Qubit[]) => Unit is Adj + Ctl) {
