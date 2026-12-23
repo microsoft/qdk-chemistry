@@ -54,14 +54,33 @@ void DIIS_GDM::iterate(SCFImpl& scf_impl) {
   QDK_LOG_TRACE_ENTERING();
   // Determine if we should switch to GDM (note: step_count_ and delta_energy_
   // has been updated in check_convergence prior to this call)
-  if (!use_gdm_ && should_switch_to_gdm_(delta_energy_, step_count_)) {
+  if (!use_gdm_ && (pending_gdm_switch_ ||
+                    should_switch_to_gdm_(delta_energy_, step_count_))) {
+    // Damping blends P_ without changing C_. Before handing off to GDM,
+    // reconstruct P(C_) so the next SCF iteration evaluates F_, J/K, and total
+    // energy consistently with C_.
+    if (!pending_gdm_switch_ && ctx_.cfg->scf_algorithm.enable_damping &&
+        restore_undamped_density_if_needed(scf_impl)) {
+      QDK_LOGGER().info(
+          "Reconstructing undamped density before switching from DIIS to "
+          "GDM at step {}",
+          step_count_);
+      pending_gdm_switch_ = true;
+      pending_gdm_delta_energy_ = delta_energy_;
+      return;
+    }
+
+    const double switch_delta_energy =
+        pending_gdm_switch_ ? pending_gdm_delta_energy_ : delta_energy_;
+    pending_gdm_switch_ = false;
     use_gdm_ = true;
     QDK_LOGGER().info(
         "Switching from DIIS to GDM at step {} (delta_energy={}, "
         "max_diis_step={})",
-        step_count_, delta_energy_, gdm_config_.gdm_max_diis_iteration);
+        step_count_, switch_delta_energy, gdm_config_.gdm_max_diis_iteration);
     double total_energy = scf_impl.context().result.scf_total_energy;
-    gdm_algorithm_->initialize_from_diis(std::abs(delta_energy_), total_energy);
+    gdm_algorithm_->initialize_from_diis(std::abs(switch_delta_energy),
+                                         total_energy);
   }
 
   // Delegate to appropriate algorithm

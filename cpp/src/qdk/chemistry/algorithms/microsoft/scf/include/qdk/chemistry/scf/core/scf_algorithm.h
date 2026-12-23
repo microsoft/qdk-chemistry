@@ -211,6 +211,22 @@ class SCFAlgorithm {
    */
   void set_last_density_matrix(const RowMajorMatrix& density);
 
+  /**
+   * @brief Reconstruct P(C) into the solver density matrix when damped P_
+   * differs from P(C)
+   *
+   * Density damping blends P_ without modifying C_. If C_ is populated and the
+   * reconstructed density P(C_) differs from P_ by more than @p tolerance in
+   * infinity norm, replaces scf_impl.density_matrix() with P(C_) and returns
+   * true.
+   *
+   * @param[in,out] scf_impl SCF implementation holding C_ and P_
+   * @param[in] tolerance Infinity-norm threshold for detecting density mismatch
+   * @return true if P_ was updated to match P(C_), false otherwise
+   */
+  bool restore_undamped_density_if_needed(SCFImpl& scf_impl,
+                                          double tolerance = 1e-14);
+
  protected:
   const SCFContext& ctx_;  ///< Reference to SCF context
   double og_error_ = 0.0;  ///< Current orbital gradient error
