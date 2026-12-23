@@ -154,6 +154,12 @@ namespace QDKChemistry.Utils.AliasSampling {
     /// SelectSwap2D with outerAddress=conditionalRegister, innerAddress=indexRegister.
     ///
     /// Each row encodes: keepCoeff[μ] + altIndex[nIdx] + signOrig[1] + signAlt[1] + freeRider[*].
+    ///
+    /// Before splitting off any swap bits, the binary lookup addresses a word by
+    /// `condition * 2^nIndexBits + index`.
+    /// For example, three coefficients use two index bits, so successive conditions start
+    /// four words apart. Padding makes that stride explicit and keeps the lookup width
+    /// consistent with the SOSSA cost model, even for a single coefficient on one qubit.
     function BuildConditionalAliasTable3D(
         coefficients : Double[][],
         freeRiderData : Bool[][],
@@ -185,6 +191,8 @@ namespace QDKChemistry.Utils.AliasSampling {
                         IntAsBoolArray(keepCoeff[b], bitsPrecision) + IntAsBoolArray(altIndex[b], nIndexBits) + [signBit, signAltBit] + (if nFreeRiderBits > 0 { freeRiderData[c] } else { [] })
                     ];
                 } else {
+                    // An unused address maps to itself with positive sign. Keep the condition's
+                    // free-rider bits intact, but never include this slot in the sampled distribution.
                     set innerData += [
                         IntAsBoolArray(maxKeep, bitsPrecision) + IntAsBoolArray(b, nIndexBits) + [false, false] + (if nFreeRiderBits > 0 { freeRiderData[c] } else { [] })
                     ];
@@ -385,7 +393,28 @@ namespace QDKChemistry.Utils.AliasSampling {
             bitsPrecision,
             nIndexBits
         );
+        PrepareFromAliasTable(
+            table3D, nCoeffs, bitsPrecision, numSwapBits, conditionalRegister, indexRegister,
+            uniformRegister, flagQubit, qromOutput, freeRiderRegister, dirty
+        );
+    }
 
+    /// `nCoeffs` counts outcomes, not address slots. Preparing over the padded row length
+    /// would assign probability to indices that do not represent coefficients.
+    internal operation PrepareFromAliasTable(
+        table3D : Bool[][][],
+        nCoeffs : Int,
+        bitsPrecision : Int,
+        numSwapBits : Int,
+        conditionalRegister : Qubit[],
+        indexRegister : Qubit[],
+        uniformRegister : Qubit[],
+        flagQubit : Qubit,
+        qromOutput : Qubit[],
+        freeRiderRegister : Qubit[],
+        dirty : Qubit[],
+    ) : Unit is Adj {
+        let nIndexBits = Length(indexRegister);
         PreparePhaseSafeUniformSuperposition(nCoeffs, indexRegister);
         ApplyToEachCA(H, uniformRegister);
 
@@ -393,6 +422,7 @@ namespace QDKChemistry.Utils.AliasSampling {
         let nCond = Length(table3D);
         let nInnerData = Length(table3D[0]);
         let m = Length(qromOutput) + Length(freeRiderRegister);
+        // The table is fixed, but the caller supplies the borrowed qubits at execution time.
         let lambda = ConditionalAliasSwapBits(nCond, nInnerData, m, numSwapBits, Length(dirty));
         SelectSwap2D(
             table3D,
@@ -419,14 +449,28 @@ namespace QDKChemistry.Utils.AliasSampling {
         Z(signOrigQubit);
     }
 
+    /// One-hot lookup iterates over the inner indices instead of flattening the conditions.
+    /// Trim each row to the reachable words: its length determines both the size of the
+    /// uniform superposition and the number of leaves visited during lookup and erasure.
+    internal function BuildOneHotAliasTable(
+        coefficients : Double[][],
+        bitsPrecision : Int,
+        nIndexBits : Int,
+    ) : Bool[][][] {
+        let nCoeffs = Length(coefficients[0]);
+        let table = BuildConditionalAliasTable3D(coefficients, [], bitsPrecision, nIndexBits);
+        Mapped(row -> row[0..nCoeffs - 1], table)
+    }
+
     /// Conditional alias sampling PREPARE whose lookup reads the condition from a one-hot register.
     ///
     /// Prepares the same state as `ConditionalAliasSamplingPrepareWithFreeRider` without free-rider data,
     /// but `oneHotRegister[c]` (one qubit per condition, exactly one set) replaces the binary condition
     /// register, so the (keep, alt, signOrig, signAlt) word is loaded by `OneHotTableLookup` instead of a
     /// 2D QROAM (arXiv:2611.09822, App. I).
-    operation ConditionalAliasSamplingPrepareOneHot(
-        coefficients : Double[][],
+    /// Pass the trimmed rows from `BuildOneHotAliasTable` so padding does not enter the superposition.
+    internal operation PrepareOneHotFromAliasTable(
+        table : Bool[][][],
         bitsPrecision : Int,
         oneHotRegister : Qubit[],
         indexRegister : Qubit[],
@@ -435,13 +479,9 @@ namespace QDKChemistry.Utils.AliasSampling {
         qromOutput : Qubit[],
     ) : Unit is Adj {
         let nIndexBits = Length(indexRegister);
-        let nCoeffs = Length(coefficients[0]);
-        let table3D = BuildConditionalAliasTable3D(coefficients, [], bitsPrecision, nIndexBits);
-
-        PreparePhaseSafeUniformSuperposition(nCoeffs, indexRegister);
+        PreparePhaseSafeUniformSuperposition(Length(table[0]), indexRegister);
         ApplyToEachCA(H, uniformRegister);
-        // Only the first nCoeffs words can carry amplitude; the uniform superposition leaves the rest empty.
-        OneHotTableLookup(Mapped(row -> row[0..nCoeffs - 1], table3D), oneHotRegister, indexRegister, qromOutput);
+        OneHotTableLookup(table, oneHotRegister, indexRegister, qromOutput);
 
         let keepCoeffLoaded = qromOutput[0..bitsPrecision - 1];
         let altIndexReg = qromOutput[bitsPrecision..bitsPrecision + nIndexBits - 1];

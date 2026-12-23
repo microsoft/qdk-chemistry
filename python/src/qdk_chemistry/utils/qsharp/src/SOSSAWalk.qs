@@ -47,7 +47,8 @@ namespace QDKChemistry.Utils.SOSSAWalk {
     import Std.ResourceEstimation.SingleVariant;
     import Std.StatePreparation.PreparePureStateD;
     import Std.TableLookup.Select;
-    import QDKChemistry.Utils.AliasSampling.ConditionalAliasSamplingPrepareOneHot, QDKChemistry.Utils.AliasSampling.ConditionalAliasSamplingPrepareWithFreeRider, QDKChemistry.Utils.AliasSampling.ConditionalAliasSwapBits;
+    import QDKChemistry.Utils.AliasSampling.BuildConditionalAliasTable3D, QDKChemistry.Utils.AliasSampling.BuildOneHotAliasTable;
+    import QDKChemistry.Utils.AliasSampling.ConditionalAliasSwapBits, QDKChemistry.Utils.AliasSampling.PrepareFromAliasTable, QDKChemistry.Utils.AliasSampling.PrepareOneHotFromAliasTable;
     import QDKChemistry.Utils.PhaseGradient.PreparePhaseGradientState;
     import QDKChemistry.Utils.PrepSelPrep.Reflect;
     import QDKChemistry.Utils.SelectSwap.ApplyBranchPhaseFixup, QDKChemistry.Utils.SelectSwap.SelectSwapCost2D, QDKChemistry.Utils.SelectSwap.SelectSwapForwardCost;
@@ -1492,7 +1493,7 @@ namespace QDKChemistry.Utils.SOSSAWalk {
 
     /// Build an inner PREPARE using conditional alias sampling (2D QROM).
     ///
-    /// Uses ConditionalAliasSamplingPrepareWithFreeRider to prepare:
+    /// Prepares the conditional state:
     ///   |x_o⟩|0⟩ → |x_o⟩ Σ_b √(p̃_{x_o,b}) e^{iπ·sign} |b⟩|garbage⟩
     ///
     /// Pass `freeRiderData = []` to leave the free-rider word to `MakeFreeRiderLoadOp`. That
@@ -1520,6 +1521,10 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         let mu = coefficientBitPrecision;
         let nFreeRider = if Length(freeRiderData) > 0 { Length(freeRiderData[0]) } else { 0 };
         let qromEnd = 2 * nIndexBits + 2 * mu + 2;
+        // Each block runs two PREPARE/uncompute pairs with identical classical inputs.
+        // Build the table outside the returned operation so all four calls and subsequent
+        // walk steps share it. The table stays live for the lifetime of this oracle.
+        let table = BuildConditionalAliasTable3D(innerCoefficients, freeRiderData, mu, nIndexBits);
         (outerReg, innerReg, dirty) => {
             let indexReg = innerReg[0..nIndexBits - 1];
             let uniformReg = innerReg[nIndexBits..nIndexBits + mu - 1];
@@ -1530,9 +1535,9 @@ namespace QDKChemistry.Utils.SOSSAWalk {
             } else {
                 []
             };
-            ConditionalAliasSamplingPrepareWithFreeRider(
-                innerCoefficients,
-                freeRiderData,
+            PrepareFromAliasTable(
+                table,
+                nCoeffs,
                 mu,
                 maxSwapBits,
                 outerReg,
@@ -1648,9 +1653,12 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         let nIndexBits = MaxI(1, AddressQubits(Length(innerCoefficients[0])));
         let mu = coefficientBitPrecision;
         let qromEnd = 2 * nIndexBits + 2 * mu + 2;
+        // The separate loader below supplies the free-rider bits. Only the trimmed alias
+        // words need to be retained across calls to PREPARE and its adjoint.
+        let table = BuildOneHotAliasTable(innerCoefficients, mu, nIndexBits);
         (
-            (_, innerReg, _) => ConditionalAliasSamplingPrepareOneHot(
-                innerCoefficients,
+            (_, innerReg, _) => PrepareOneHotFromAliasTable(
+                table,
                 mu,
                 innerReg[qromEnd + 1..qromEnd + numConditions],
                 innerReg[0..nIndexBits - 1],
