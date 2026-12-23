@@ -145,7 +145,7 @@ extends:
         - ${{ if eq(target.name, 'linux_x86_64') }}:
           - job: Build_linux_x86_64_exachem
             pool:
-              name: $(CPU_POOL_X86)
+              name: qdk-1es-Dads_v5
               demands:
               - ImageOverride -equals ${{ target.imageName }}
               os: linux
