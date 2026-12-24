@@ -1047,11 +1047,21 @@ class TestSelectFullFidelity:
         data["oneHotAngles"] = [[unit], [unit, 2 * unit], [0.0, 2 * unit], [unit, 0.0], [unit, unit]]
         steps = qsharp_test_context.code.QDKChemistry.Utils.SOSSAWalk.PairedSteps(data, 2)
 
-        # At angle 0, bit 0, pair 0 sets both words (0, 1), pair 1 sets only its second (2),
-        # and the unpaired vector sets only its first (5). Only pair 0 contributes after the AND.
-        assert steps[0] == [([0, 1, 2, 5], [0]), ([], []), ([], [])]
+        # At angle 0, bit 0, pair 0 sets both words (1 before 0), pair 1 sets only its second (3),
+        # and the unpaired vector sets only its first (4). Only pair 0 contributes after the AND.
+        assert steps[0] == [([1, 0, 3, 4], [0]), ([], []), ([], [])]
         # At angle 1, vector 0 has no entry. Its zero padding keeps vector 1 in the second slot.
-        assert steps[1] == [([5], []), ([0, 3], []), ([], [])]
+        assert steps[1] == [([4], []), ([1, 2], []), ([], [])]
+
+    def test_paired_givens_skips_zero_bits(self, qsharp_test_context):
+        """Bits that are zero in every vector should cost no Toffolis."""
+        select = qsharp_test_context.code.QDKChemistry.TestUtils.SOSSAWalkTests.TestSelectOnSystemState
+        data = self._select_data(3, 6, num_bases=2, one_hot=True, one_hot_pairs=True)
+        step = math.tau / 2**6
+        # Words 4 and 8 leave three of the five compressed bits zero across all vectors.
+        data["oneHotAngles"] = [[step * 4 * (1 + (v + j) % 2) for j in range(2)] for v in range(5)]
+        counts = qsharp_test_context.logical_counts(select, data, 0, 0, True, [])
+        assert counts["cczCount"] == 47
 
     @pytest.mark.parametrize("lookup_method", ["select", "skew_tree"])
     def test_paired_givens_odd_tail(self, qsharp_test_context, lookup_method):

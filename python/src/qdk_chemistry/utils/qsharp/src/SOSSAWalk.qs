@@ -463,7 +463,7 @@ namespace QDKChemistry.Utils.SOSSAWalk {
         // Givens rotations: basis change to localize amplitude on qubit 0, around the Majorana operator.
         let rotatedMajorana : (Unit => Unit is Adj + Ctl) = () => {
             if usePhaseGradient {
-                WithGivensSteps(
+                WithGivensRotationsQROM(
                     params,
                     steps,
                     N,
@@ -967,6 +967,7 @@ namespace QDKChemistry.Utils.SOSSAWalk {
 
     /// Applies the Givens basis change from a QROM-loaded angle word, runs `action` in that
     /// rotated basis, then undoes the chain and releases the angle word.
+    /// `steps` is the precomputed schedule for paired one-hot SELECT, or empty otherwise.
     ///
     /// Loads ALL (N-1) rotation angles at once using two Select calls:
     ///   - SF: Select over min(R*2^bBits, (B+1)*2^rankBits) entries, fires when isSF=1
@@ -985,28 +986,6 @@ namespace QDKChemistry.Utils.SOSSAWalk {
     ///
     /// Reference: arXiv:2502.15882v1, Appendix B.5 and B step 7; Babbush et al. (arXiv:1805.03662).
     operation WithGivensRotationsQROM(
-        params : SelectParams,
-        N : Int,
-        numBp1 : Int,
-        numRotAngles : Int,
-        isSF : Qubit,
-        xoReg : Qubit[],
-        bReg : Qubit[],
-        rBits : Qubit[],
-        sysRegDown : Qubit[],
-        sysRegUp : Qubit[],
-        phaseGradientReg : Qubit[],
-        bEqBQubit : Qubit[],
-        action : (Unit => Unit is Adj + Ctl),
-    ) : Unit is Adj + Ctl {
-        // This entry point accepts an explicit rotation count, which need not span all N - 1 angles.
-        WithGivensSteps(
-            params, PairedSteps(params, numRotAngles), N, numBp1, numRotAngles,
-            isSF, xoReg, bReg, rBits, sysRegDown, sysRegUp, phaseGradientReg, bEqBQubit, action
-        );
-    }
-
-    internal operation WithGivensSteps(
         params : SelectParams,
         steps : (Int[], Int[])[][],
         N : Int,
@@ -1349,10 +1328,10 @@ namespace QDKChemistry.Utils.SOSSAWalk {
 
     /// Compile the paired one-hot words into a schedule indexed by angle j and word bit k.
     /// Each entry (active, both) describes the two stages of Eq. 23 in ApplyPairedOneHotGivensStep:
-    /// - Before the AND, active encodes a CNOT from pair q to ctrl as 2q (second word, x1)
-    ///   and to u as 2q+1 (first word, x0).
+    /// - Before the AND, active lists the vector indices that set the bit. Even indices
+    ///   target u (first word, x0) and odd indices target ctrl (second word, x1).
     /// - After the AND, both lists the pair indices q that also toggle the result (x01).
-    /// For example, if only pair 3 sets the bit and both its words set it, the entry is ([6, 7], [3]).
+    /// For example, if only pair 3 sets the bit and both its words set it, the entry is ([7, 6], [3]).
     internal function PairedSteps(params : SelectParams, count : Int) : (Int[], Int[])[][] {
         if not params.oneHotPairedVectors or IsEmpty(params.oneHotDQIndex) {
             return [];
@@ -1368,8 +1347,8 @@ namespace QDKChemistry.Utils.SOSSAWalk {
                     let second = 2 * q + 1 < Length(words) and words[2 * q + 1][k];
                     // Grouping CNOTs by target preserves parity but can change LRU memory traffic.
                     // Keep pairs in register order and visit ctrl before u within each pair.
-                    if second { set active += [2 * q]; }
-                    if first { set active += [2 * q + 1]; }
+                    if second { set active += [2 * q + 1]; }
+                    if first { set active += [2 * q]; }
                     if first and second { set both += [q]; }
                 }
                 (active, both)
@@ -1400,7 +1379,7 @@ namespace QDKChemistry.Utils.SOSSAWalk {
             use t = Qubit[n];
             within {
                 AND(ctrl, second, u);
-                let targets = [ctrl, u];
+                let targets = [u, ctrl];
                 // Compressed words omit the gradient's top bit. An empty active list also
                 // leaves t[k] at zero, so neither case needs an AND for that bit.
                 for k in 0..MinI(n, Length(step)) - 1 {
@@ -1757,10 +1736,8 @@ namespace QDKChemistry.Utils.SOSSAWalk {
     /// into `[0, π)` so each full-angle word fits in `rotationBitPrecision - 1` bits. Standalone
     /// DQ rows can carry an outer-row-dependent sign that cancels inside `B = U† · Ref_B · U`.
     ///
-    /// Paired one-hot SELECT trades construction time and storage for less work per application.
-    /// The returned operation retains one schedule of integer indices, not qubits or measurement
-    /// outcomes. Each call and its adjoint use the supplied registers and run their own unlookup
-    /// measurements and corrections. Other SELECT paths retain no schedule entries.
+    /// For paired one-hot SELECT, the CNOT schedule is built once here and shared by every application
+    /// of the returned operation and its adjoint.
     function MakeSelectPhaseGradient(
         params : SelectParams
     ) : (Qubit[], Qubit[], Qubit[], Qubit[], Qubit[]) => Unit is Adj + Ctl {
