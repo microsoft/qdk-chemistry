@@ -1051,6 +1051,42 @@ class TestSelectFullFidelity:
         bell = qsharp_test_context.logical_counts(select, {**data, "bellParitySpinSwap": True}, 0, 0, True, [])
         assert bell["numQubits"] == default["numQubits"]
 
+    def test_paired_givens_access_order(self, qsharp_test_context):
+        """Check the ordered CNOTs, including a shared bit, a missing angle, and an unpaired final vector."""
+        data = self._select_data(3, 4, num_bases=2, one_hot=True, one_hot_pairs=True)
+        unit = math.tau / 16
+        data["oneHotAngles"] = [[unit], [unit, 2 * unit], [0.0, 2 * unit], [unit, 0.0], [unit, unit]]
+        steps = qsharp_test_context.code.QDKChemistry.Utils.SOSSAWalk.PairedSteps(data, 2)
+
+        # At angle 0, bit 0, pair 0 sets both words (1 before 0), pair 1 sets only its second (3),
+        # and the unpaired vector sets only its first (4). Only pair 0 contributes after the AND.
+        assert steps[0] == [([1, 0, 3, 4], [0]), ([], []), ([], [])]
+        # At angle 1, vector 0 has no entry. Its zero padding keeps vector 1 in the second slot.
+        assert steps[1] == [([4], []), ([1, 2], []), ([], [])]
+
+    def test_paired_givens_skips_zero_bits(self, qsharp_test_context):
+        """Bits that are zero in every vector should cost no Toffolis."""
+        select = qsharp_test_context.code.QDKChemistry.TestUtils.SOSSAWalkTests.TestSelectOnSystemState
+        data = self._select_data(3, 6, num_bases=2, one_hot=True, one_hot_pairs=True)
+        step = math.tau / 2**6
+        # Words 4 and 8 leave three of the five compressed bits zero across all vectors.
+        data["oneHotAngles"] = [[step * 4 * (1 + (v + j) % 2) for j in range(2)] for v in range(5)]
+        counts = qsharp_test_context.logical_counts(select, data, 0, 0, True, [])
+        assert counts["cczCount"] == 47
+
+    @pytest.mark.parametrize("lookup_method", ["select", "skew_tree"])
+    def test_paired_givens_odd_tail(self, qsharp_test_context, lookup_method):
+        """The last, unpaired SF row must rotate the same state as an unpaired one-hot SELECT."""
+        data = self._select_data(2, 4, num_bases=3, lookup_method=lookup_method, one_hot=True)
+        # Two DQ vectors precede three SF vectors. Address (2, 2) selects the fifth vector;
+        # give it a nonzero rotation so dropping the odd tail changes the output state.
+        data["oneHotAngles"][-1] = [math.pi / 4]
+        angles = np.random.default_rng(7).uniform(0.3, 2.8, size=8).tolist()
+        expected = self._run_select(qsharp_test_context, data, 2, 2, True, angles)
+        data["oneHotPairedVectors"] = True
+        actual = self._run_select(qsharp_test_context, data, 2, 2, True, angles)
+        assert abs(np.vdot(expected, actual)) == pytest.approx(1.0, abs=1e-9)
+
     def test_one_hot_vector_pairing_reduces_peak_width(self, qsharp_test_context):
         """Check paired-vector qubit savings and compressed-word Toffoli counts."""
         select = qsharp_test_context.code.QDKChemistry.TestUtils.SOSSAWalkTests.TestSelectOnSystemState
