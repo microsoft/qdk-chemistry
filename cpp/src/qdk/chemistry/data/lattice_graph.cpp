@@ -729,25 +729,18 @@ std::vector<std::pair<std::uint64_t, std::uint64_t>> undirected_edges(
 }
 
 // Draw uniformly from [0, bound) without a library-specific distribution.
+// Eigen's 32-bit storage indices limit single draws, and shuffle_edges
+// checks that paired draws also fit in one engine word.
 static std::uint64_t draw_index(std::mt19937& rng, std::uint64_t bound) {
   constexpr std::uint64_t range = std::uint64_t{1} << 32;
-  if (bound <= range) {
-    // Multiply-high sampling: reject the excess outcomes in the low word.
-    for (;;) {
-      const std::uint64_t product = rng() * bound;
-      const auto low = static_cast<std::uint32_t>(product);
-      if (low >= bound || low >= range % bound) return product >> 32;
-    }
-  }
-
-  // A single engine word cannot address more than 2^32 edges.
-  const auto threshold =
-      (std::numeric_limits<std::uint64_t>::max() % bound + 1) % bound;
-  for (;;) {
-    const std::uint64_t high = rng();
-    const std::uint64_t value = (high << 32) | rng();
-    if (value >= threshold) return value % bound;
-  }
+  // Multiply-high sampling: reject the excess outcomes in the low word.
+  std::uint64_t product;
+  std::uint32_t low;
+  do {
+    product = rng() * bound;
+    low = static_cast<std::uint32_t>(product);
+  } while (low < bound && low < range % bound);
+  return product >> 32;
 }
 
 // Forward Fisher-Yates with a fixed draw order across standard libraries.
