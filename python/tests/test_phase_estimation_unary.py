@@ -219,11 +219,21 @@ class TestBlockEncodingAgnosticSchedule:
 class TestPhaseWindowState:
     """Window states prepared on the phase register."""
 
+    @pytest.mark.parametrize("num_queries", [1, 2, 4, 9, 15, 24, 25])
+    def test_cosine_window_symmetry_and_padding(self, num_queries):
+        """The normalized active window is exactly symmetric before zero padding."""
+        window = np.array(cosine_window_state(num_queries))
+        n = num_queries + 1
+        assert window.size == 1 << num_queries.bit_length()
+        np.testing.assert_array_equal(window[:n], window[:n][::-1])
+        np.testing.assert_array_equal(window[n:], 0.0)
+        expected = np.sqrt(2 / (n + 1)) * np.sin(np.pi * np.arange(1, n + 1) / (n + 1))
+        np.testing.assert_allclose(window[:n], expected, rtol=0, atol=1e-15)
+
     @pytest.mark.parametrize("num_queries", [4, 9, 24, 25])
-    def test_cosine_is_symmetric_and_single_lobed(self, num_queries):
+    def test_cosine_is_single_lobed(self, num_queries):
         """The cosine window peaks in the middle and decays monotonically to both edges."""
         amplitudes = np.array(cosine_window_state(num_queries))[: num_queries + 1]
-        np.testing.assert_allclose(amplitudes, amplitudes[::-1], rtol=1e-12, atol=1e-15)
 
         maxima = np.flatnonzero(np.isclose(amplitudes, amplitudes.max(), rtol=0.0, atol=1e-15))
         first, last = int(maxima[0]), int(maxima[-1])
