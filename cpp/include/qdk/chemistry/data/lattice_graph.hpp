@@ -56,14 +56,14 @@ struct BondFlavorDefinition {
 /**
  * @brief Greedy randomised edge coloring of an arbitrary graph.
  *
- * Shuffles the edge order and assigns each edge the lowest colour not
- * incident to either endpoint.  Repeats for ``trials`` shuffles (with
- * deterministic PRNG seeded by ``seed``) and returns the result with
- * the fewest colours.
+ * The first trial uses adjacency traversal order. Subsequent trials
+ * shuffle the previous order reproducibly across C++ standard libraries.
+ * Each edge receives the lowest colour not incident to either endpoint.
+ * Returns the first coloring with the fewest colours found.
  *
  * @param adj   Sparse adjacency matrix of the graph.
  * @param seed  Random seed.  Default: 0.
- * @param trials Number of random-order trials.  Default: 1.
+ * @param trials Maximum number of trials, including the first. Default: 1.
  * @return Edge coloring with the fewest distinct colours found.
  */
 EdgeColoring greedy_edge_coloring(const Eigen::SparseMatrix<double>& adj,

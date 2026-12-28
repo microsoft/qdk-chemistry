@@ -34,6 +34,8 @@ def cosine_window_state(num_queries: int) -> list[float]:
     The cosine window is the Heisenberg-limited control state of
     :cite:`Babbush2018` (Eq. 17), :math:`\psi_t \propto \sin(\pi (t + 1) / (p + 2))`
     over the :math:`p + 1` reflection slots.
+    Mirroring the active amplitudes preserves exact reflection symmetry so that
+    roundoff between opposite slots does not introduce spurious rotations.
 
     Args:
         num_queries: Number of walk blocks; the window spans ``num_queries + 1`` slots.
@@ -48,10 +50,13 @@ def cosine_window_state(num_queries: int) -> list[float]:
 
     dimension = 1 << num_queries_int.bit_length()
     num_states = num_queries_int + 1
-    amplitudes = np.sin(np.pi * (np.arange(num_states) + 1) / (num_states + 1))
-    padded = np.zeros(dimension)
-    padded[:num_states] = amplitudes / np.linalg.norm(amplitudes)
-    return padded.tolist()
+    half = (num_states + 1) // 2
+    window = np.zeros(dimension)
+    active = window[:num_states]
+    active[:half] = np.sin(np.pi * np.arange(1, half + 1) / (num_states + 1))
+    active[half:] = active[: num_states // 2][::-1]
+    active /= np.linalg.norm(active)
+    return window.tolist()
 
 
 class QdkUnaryQpeCircuitBuilderSettings(QpeCircuitBuilderSettings):

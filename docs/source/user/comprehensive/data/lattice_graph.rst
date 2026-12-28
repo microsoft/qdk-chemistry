@@ -79,7 +79,7 @@ To use additional shells or flavors, construct a new graph from the same geometr
 Nearest-neighbor graph factories
 --------------------------------
 
-The existing :class:`~qdk_chemistry.data.LatticeGraph` factories remain nearest-neighbor convenience constructors, preserving their adjacency weights, site ordering, boundary behavior, and stored topology colorings.
+The :class:`~qdk_chemistry.data.LatticeGraph` convenience constructors build nearest-neighbor graphs and store an :ref:`edge coloring <lattice-edge-coloring>`.
 Their edges are unlabelled, and model builders treat them as shell-1 edges; build models that use other shells or flavors from :meth:`~qdk_chemistry.data.LatticeGraph.from_geometry` or :ref:`custom edge labels <lattice-custom-edge-labels>`.
 The available constructors are:
 
@@ -419,12 +419,16 @@ The ``edge_coloring`` property contains an optional ``dict[tuple[int, int], int]
 :meth:`~qdk_chemistry.data.LatticeGraph.from_geometry` computes it once over all labelled pairs with ``i < j``.
 Zero weights do not remove pairs from this coloring.
 A geometry graph with no edges has an empty coloring, not ``None``.
-Nearest-neighbor convenience factories retain their existing topology colorings; raw-adjacency constructors do not assign one.
+The chain, square, and honeycomb convenience constructors use fixed topology colorings.
+Raw-adjacency constructors do not assign a coloring.
 
-:meth:`~qdk_chemistry.data.LatticeGraph.from_geometry` uses the native greedy search with its ``coloring_seed`` (default ``0``) and 32 trials, like the other factories that color greedily; it is deterministic for a given seed but is not guaranteed to be optimal.
+:meth:`~qdk_chemistry.data.LatticeGraph.from_geometry` and the triangular and kagome convenience constructors use the native greedy search with ``coloring_seed`` (default ``0``) and up to 32 trials.
+The first trial uses the original edge order, and subsequent trials shuffle the previous order.
+For the same ordered edges, seed, and trial count, the search returns the same edge-to-color assignment across C++ standard libraries, but it does not guarantee an optimal coloring.
+Rebuilding a graph that uses the greedy search can change the edge assignments or the number of colors compared with older versions that used the standard library's shuffle.
+To reproduce an earlier assignment, load the serialized graph instead of rebuilding it from the seed.
 Edges sharing a color have disjoint vertices, enabling parallel Pauli exponentials in a :doc:`Trotter step <../algorithms/hamiltonian_unitary_builder>`.
 :meth:`~qdk_chemistry.data.LatticeGraph.permute` relabels their endpoints without recoloring.
-Serialization retains the stored assignment.
 
 Consumers restrict this single graph coloring to their active pair supports rather than recoloring each interaction family.
 For spin models, contributions are accumulated before zero coefficients and empty color layers are discarded.
