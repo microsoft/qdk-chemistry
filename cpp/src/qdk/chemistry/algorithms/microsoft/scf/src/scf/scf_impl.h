@@ -421,7 +421,7 @@ class SCFImpl {
                          ///< num_atomic_orbitals)
 #endif
 
-  bool density_matrix_initialized_;  ///< Whether density matrix has been
-                                     ///< initialized from input MO
+  bool density_matrix_initialized_ = false;  ///< Whether density matrix has
+                                             ///< been initialized from input MO
 };
 }  // namespace qdk::chemistry::scf
