@@ -95,7 +95,6 @@ class QdkStandardQpeCircuitBuilder(StandardQpeCircuitBuilder):
         if controlled_circuit_mapper is not None:
             self._settings.set("controlled_circuit_mapper", controlled_circuit_mapper)
 
-    @_share_sossa_oracles()
     def _run_impl(
         self,
         state_preparation: Circuit,
@@ -130,20 +129,21 @@ class QdkStandardQpeCircuitBuilder(StandardQpeCircuitBuilder):
         ctrl_unitary_circuits: list[Circuit] = []
         num_ancilla_qubits = 0
         num_system_qubits = 0
-        for k in range(num_bits):
-            power = 2 ** (num_bits - 1 - k)
-            circuit, required_ancillas, required_system = self._controlled_circuit_and_widths(
-                qubit_hamiltonian, power=power
-            )
-            if ctrl_unitary_circuits and (
-                required_ancillas != num_ancilla_qubits or required_system != num_system_qubits
-            ):
-                raise ValueError(
-                    "Standard QPE requires all controlled powers to have the same system and ancilla widths."
+        with _share_sossa_oracles():
+            for k in range(num_bits):
+                power = 2 ** (num_bits - 1 - k)
+                circuit, required_ancillas, required_system = self._controlled_circuit_and_widths(
+                    qubit_hamiltonian, power=power
                 )
-            num_ancilla_qubits = required_ancillas
-            num_system_qubits = required_system
-            ctrl_unitary_circuits.append(circuit)
+                if ctrl_unitary_circuits and (
+                    required_ancillas != num_ancilla_qubits or required_system != num_system_qubits
+                ):
+                    raise ValueError(
+                        "Standard QPE requires all controlled powers to have the same system and ancilla widths."
+                    )
+                num_ancilla_qubits = required_ancillas
+                num_system_qubits = required_system
+                ctrl_unitary_circuits.append(circuit)
 
         if state_preparation._qsharp_op and all(c._qsharp_op for c in ctrl_unitary_circuits):  # noqa: SLF001
             circuit = self._create_circuit_from_qsharp_op(
