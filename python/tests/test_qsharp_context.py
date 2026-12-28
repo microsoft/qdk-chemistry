@@ -54,6 +54,8 @@ _ADAPTIVE_ONLY_MODULES = (
     "QROMStatePrep",
     "SOSSAWalk",
     "SkewTree",
+    "UnitarySynthesis",
+    "IsometrySynthesis",
 )
 
 

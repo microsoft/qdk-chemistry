@@ -1,0 +1,383 @@
+// Copyright (c) Microsoft Corporation. All rights reserved.
+// Licensed under the MIT License. See LICENSE.txt in the project root for
+// license information.
+
+/// Circuits for real unitaries given as Givens rotation layers and sign corrections.
+namespace QDKChemistry.Utils.UnitarySynthesis {
+
+    import Std.Arithmetic.ApplyIfGreaterL;
+    import Std.Arrays.All;
+    import Std.Arrays.Chunks;
+    import Std.Arrays.Flattened;
+    import Std.Arrays.Fold;
+    import Std.Arrays.ForEach;
+    import Std.Arrays.IndexRange;
+    import Std.Arrays.IsEmpty;
+    import Std.Arrays.Mapped;
+    import Std.Arrays.MappedOverRange;
+    import Std.Arrays.Most;
+    import Std.Arrays.Padded;
+    import Std.Arrays.Reversed;
+    import Std.Arrays.Subarray;
+    import Std.Arrays.Tail;
+    import Std.Arrays.Where;
+    import Std.Arrays.Zipped;
+    import Std.Convert.IntAsBigInt;
+    import Std.Convert.IntAsBoolArray;
+    import Std.Convert.ResultArrayAsBoolArray;
+    import Std.Diagnostics.Fact;
+    import Std.Math.MaxI;
+    import Std.Math.MinI;
+    import Std.Math.PI;
+    import Std.Math.TrailingZeroCountI;
+    import Std.Measurement.MResetX;
+    import Std.ResourceEstimation.BeginEstimateCaching;
+    import Std.ResourceEstimation.EndEstimateCaching;
+    import Std.TableLookup.Select;
+    import QDKChemistry.Utils.Arithmetic.AddConstant;
+    import QDKChemistry.Utils.PhaseGradient.QuantizeRyAngle;
+    import QDKChemistry.Utils.PhaseGradient.QuantizeRyAngles;
+    import QDKChemistry.Utils.PhaseGradient.RyViaPhaseGradient;
+    import QDKChemistry.Utils.SelectSwap.CreatePaddedData;
+    import QDKChemistry.Utils.SelectSwap.MaxSelectableSwapBits;
+    import QDKChemistry.Utils.SelectSwap.MeasurementUnlookupCost;
+    import QDKChemistry.Utils.SelectSwap.NarrowestNearOptimalWidth;
+    import QDKChemistry.Utils.SelectSwap.SwapDataOutputs;
+    import QDKChemistry.Utils.SelectSwap.SwapNetworkPermutation;
+    import QDKChemistry.Utils.UnaryIteration.AddressQubits;
+
+    /// Givens representation U = D · L_{m-1} ⋯ L_0 of a real orthogonal matrix, built from the
+    /// angle and sign arrays of the C++ unitary synthesis, where layer L_j applies
+    /// G(θ) = [[cos θ, -sin θ], [sin θ, cos θ]] to the pairs (0, 1), (2, 3), … or, when shifted,
+    /// (1, 2), (3, 4), … and D = diag(±1).
+    struct GivensDecomposition {
+        /// Rotation angles θ of each layer, by increasing pair index.
+        layerAngles : Double[][],
+        /// Whether each layer acts on the odd-starting pairs.
+        layerShifted : Bool[],
+        /// Whether each basis state receives a minus sign from D.
+        phases : Bool[],
+    }
+
+    /// `GivensDecomposition` with each layer quantized into a Select table.
+    struct QuantizedGivensDecomposition {
+        /// `QuantizeRyAngles` words of Ry(2θ) per layer, without trailing zero words.
+        layers : Bool[][][],
+        layerShifted : Bool[],
+        /// Empty applies no signs.
+        phases : Bool[],
+        /// Widest swap network of the angle lookups, -1 to let each loader's cost model choose.
+        maxSwapBits : Int,
+    }
+
+    /// `QuantizeRyAngles` without the trailing angles that quantize to the zero word, which are identity rotations.
+    function QuantizeTrimmedRyAngles(angles : Double[], bits : Int) : Bool[][] {
+        mutable length = Length(angles);
+        while length > 0 and QuantizeRyAngle(angles[length - 1], bits) == 0 {
+            set length -= 1;
+        }
+        QuantizeRyAngles(angles[...length - 1], bits)
+    }
+
+    /// Quantizes every layer of `givens` into words of `rotationBits` bits, at most
+    /// `numAddresses` per layer.
+    function QuantizeGivensDecomposition(
+        givens : GivensDecomposition,
+        numAddresses : Int,
+        rotationBits : Int,
+        maxSwapBits : Int
+    ) : QuantizedGivensDecomposition {
+        Fact(All(angles -> Length(angles) <= numAddresses, givens.layerAngles), "A Givens layer has more angles than addresses.");
+        // G(θ) is Ry(2θ) on the active qubit.
+        let quantizeLayer = angles -> QuantizeTrimmedRyAngles(Mapped(angle -> 2.0 * angle, angles), rotationBits);
+        new QuantizedGivensDecomposition {
+            layers = Mapped(quantizeLayer, givens.layerAngles),
+            layerShifted = givens.layerShifted,
+            phases = givens.phases,
+            maxSwapBits = maxSwapBits,
+        }
+    }
+
+    /// Actual Toffoli count and narrowest permitted width within 20% of the minimum for `LoadWordDeferred`.
+    /// Scratch is measured out, so we pay for one swap network and no separate unlookup.
+    internal function DeferredLoadCostAndWidth(numWords : Int, numBits : Int, controlledLoad : Bool, maxSwapBits : Int) : (Int, Int) {
+        let addressBits = AddressQubits(numWords);
+        let control = controlledLoad ? 1 | 0;
+        // With scratch only the copy out is controlled, at one Toffoli per bit.
+        let costs = MappedOverRange(
+            k -> k == 0 ? MaxI(0, numWords + control - 2)
+                | MaxI(0, (1 <<< (addressBits - k)) - 2) + ((1 <<< k) - 1 + control) * numBits,
+            0..MaxSelectableSwapBits(addressBits, maxSwapBits)
+        );
+        let width = NarrowestNearOptimalWidth(costs);
+        (costs[width], width)
+    }
+
+    /// Whether a deferred load guarded by `address < numData` costs fewer Toffolis than a zero-padded load.
+    function UseAddressGuard(numData : Int, addressBits : Int, numBits : Int, maxSwapBits : Int, numControls : Int) : Bool {
+        let full = 1 <<< addressBits;
+        if numData >= full {
+            return false;
+        }
+        // Toffolis of an X with m controls, as Q# decomposes it.
+        let gateCost = m -> MaxI(0, 2 * m - 3);
+        let (guarded, _) = DeferredLoadCostAndWidth(numData, numBits, true, maxSwapBits);
+        let (padded, _) = DeferredLoadCostAndWidth(full, numBits, numControls > 0, maxSwapBits);
+        // Compute and uncompute either the guarded comparator or just the AND of the controls.
+        let comparator = addressBits - TrailingZeroCountI(numData) - 1 + gateCost(numControls + 1);
+        guarded + 2 * comparator < padded + 2 * gateCost(numControls)
+    }
+
+    /// Sets `flag` to the AND of `controls` and, when `guarded`, of `address < bound`.
+    operation ComputeLoadFlag(controls : Qubit[], guarded : Bool, bound : Int, address : Qubit[], flag : Qubit) : Unit is Adj {
+        if guarded {
+            if IsEmpty(controls) {
+                ApplyIfGreaterL(X, IntAsBigInt(bound), address, flag);
+            } else {
+                ApplyIfGreaterL(Controlled X(controls, _), IntAsBigInt(bound), address, flag);
+            }
+        } else {
+            Controlled X(controls, flag);
+        }
+    }
+
+    /// Returns the parity of `measured` against `word`, the sign an X-basis erasure leaves on it.
+    internal function MeasuredParity(measured : Bool[], word : Bool[]) : Bool {
+        Fold((parity, (measuredBit, wordBit)) -> parity != (measuredBit and wordBit), false, Zipped(measured, word))
+    }
+
+    /// Returns the entrywise XOR of two sign tables.
+    internal function XorSigns(left : Bool[], right : Bool[]) : Bool[] {
+        Fact(Length(left) == Length(right), "Sign tables need equal lengths.");
+        Mapped((leftSign, rightSign) -> leftSign != rightSign, Zipped(left, right))
+    }
+
+    /// Applies diag((-1)^{phases[x]}) on the little-endian `register` by one measurement-based lookup.
+    internal operation ApplySignTable(phases : Bool[], register : Qubit[]) : Unit {
+        Fact(Length(phases) == 1 <<< Length(register), "Sign data needs one entry per basis state of the register.");
+        // The lookup fixes signs relative to phases[0], which is applied as -I. The phases may depend on
+        // measurements, so skipping constant tables would make the allocation dynamic, which QIR rejects.
+        use marker = Qubit();
+        X(marker);
+        H(marker);
+        Adjoint Select(Mapped(phase -> [phase != phases[0]], phases), register, [marker]);
+        Reset(marker);
+        if phases[0] {
+            Fact(not IsEmpty(register), "A constant sign needs a nonempty register to carry it.");
+            R(PauliI, 2.0 * PI(), register[0]);
+        }
+    }
+
+    /// Loads `table[address]` into the clean `target` when every qubit of `controls` is |1⟩ and measures out
+    /// the swap scratch, returning its sign per address prefix (one entry without a swap network).
+    internal operation LoadWordDeferred(
+        table : Bool[][],
+        swapBits : Int,
+        address : Qubit[],
+        controls : Qubit[],
+        target : Qubit[]
+    ) : Bool[] {
+        let addressBits = AddressQubits(Length(table));
+        if swapBits == 0 {
+            Controlled Select(controls, (table, address[...addressBits - 1], target));
+            [false]
+        } else {
+            let selectBits = addressBits - swapBits;
+            let wordBits = Length(target);
+            let flat = CreatePaddedData(table, addressBits, wordBits, selectBits);
+            use scratch = Qubit[wordBits <<< swapBits];
+            Select(flat, address[...selectBits - 1], scratch);
+            SwapDataOutputs(address[selectBits..addressBits - 1], Chunks(wordBits, scratch));
+            for (source, copy) in Zipped(scratch, target) {
+                Controlled CNOT(controls, (source, copy));
+            }
+            let measured = ResultArrayAsBoolArray(ForEach(MResetX, scratch));
+            // Each parity pairs the measured chunks, moved back through the swap network, with the unswapped row.
+            let measuredChunks = Chunks(wordBits, measured);
+            let unswapped = MappedOverRange(
+                swap -> {
+                    let permutation = SwapNetworkPermutation(swapBits, swap);
+                    mutable chunks = measuredChunks;
+                    for position in IndexRange(permutation) {
+                        set chunks w/= permutation[position] <- measuredChunks[position];
+                    }
+                    Flattened(chunks)
+                },
+                0..(1 <<< swapBits) - 1
+            );
+            MappedOverRange(
+                state -> MeasuredParity(unswapped[state >>> selectBits], flat[state % (1 <<< selectBits)]),
+                0..(1 <<< addressBits) - 1
+            )
+        }
+    }
+
+    /// Applies Ry(4π·data[a]/2^b) when all controls are set and the little-endian address a is in range.
+    /// Returns the erasure signs indexed by a + 2^{Length(address)}·AND(controls), omitting the AND term without controls.
+    internal operation ApplyMultiplexedRyDeferred(
+        data : Bool[][],
+        maxSwapBits : Int,
+        address : Qubit[],
+        controls : Qubit[],
+        targetQubit : Qubit,
+        phaseGradient : Qubit[],
+        angleReg : Qubit[]
+    ) : Bool[] {
+        let addressBits = Length(address);
+        let numSlices = IsEmpty(controls) ? 1 | 2;
+        if IsEmpty(data) {
+            [false, size = numSlices <<< addressBits]
+        } else {
+            let numBits = Length(angleReg);
+            let guarded = UseAddressGuard(Length(data), addressBits, numBits, maxSwapBits, Length(controls));
+            let table = guarded ? data | Padded(-(1 <<< addressBits), [false, size = numBits], data);
+            let (_, swapBits) = DeferredLoadCostAndWidth(Length(table), numBits, guarded or not IsEmpty(controls), maxSwapBits);
+            // A flag holds the load condition unless that is a single control or always true.
+            let needsFlag = guarded or Length(controls) > 1;
+            use flag = Qubit[needsFlag ? 1 | 0];
+            if needsFlag {
+                ComputeLoadFlag(controls, guarded, Length(table), address, flag[0]);
+            }
+            let scratchSigns = LoadWordDeferred(table, swapBits, address, needsFlag ? flag | controls, angleReg);
+            RyViaPhaseGradient(targetQubit, angleReg, phaseGradient);
+            let measured = ResultArrayAsBoolArray(ForEach(MResetX, angleReg));
+            if needsFlag {
+                Adjoint ComputeLoadFlag(controls, guarded, Length(table), address, flag[0]);
+            }
+            MappedOverRange(
+                state -> {
+                    let addressValue = state % (1 <<< addressBits);
+                    let loaded = state >>> addressBits == numSlices - 1 and addressValue < Length(table);
+                    (loaded and MeasuredParity(measured, table[addressValue])) != scratchSigns[addressValue % Length(scratchSigns)]
+                },
+                0..(numSlices <<< addressBits) - 1
+            )
+        }
+    }
+
+    /// Applies the layers of `givens` to a register whose
+    /// state carries the pending `signs`, and returns them with the measured-out loads and D added.
+    /// Signs are indexed by t + 2^n·AND(controls) for the value t of `Reversed(target)`, with no AND term
+    /// without controls.
+    internal operation ApplyGivensLayersDeferred(
+        givens : QuantizedGivensDecomposition,
+        controls : Qubit[],
+        target : Qubit[],
+        phaseGradient : Qubit[],
+        angleReg : Qubit[],
+        signs : Bool[]
+    ) : Bool[] {
+        let n = Length(target);
+        let numStates = 1 <<< n;
+        Fact(Length(givens.layerShifted) == Length(givens.layers), "Givens data needs one shift flag per layer.");
+        Fact(IsEmpty(givens.phases) or Length(givens.phases) == numStates, "Givens phase data needs one entry per basis state of the target register.");
+        Fact(n > 0 or All(layer -> IsEmpty(layer), givens.layers), "Givens rotation layers need a nonempty target register.");
+        Fact(Length(signs) == (IsEmpty(controls) ? numStates | 2 * numStates), "Pending signs need one entry per target state and AND(controls).");
+        // The layers and D act on the slice where every control is set, the top `numStates` entries.
+        let allOn = Length(signs) - numStates;
+        mutable updated = signs;
+        for (layer, shifted) in Zipped(givens.layers, givens.layerShifted) {
+            if not IsEmpty(layer) {
+                let shift = shifted ? 1 | 0;
+                // Layers differ only in data, so the cache key holds every width that sets a layer's cost.
+                let cacheName = $"GivensLayer_c{Length(controls)}_g{Length(phaseGradient)}_a{Length(angleReg)}_d{Length(layer)}_s{givens.maxSwapBits}";
+                if BeginEstimateCaching(cacheName, 2 * n + shift) {
+                    let pending = updated;
+                    // Z·Ry(φ)·Z = Ry(-φ), so a pair with unequal pending signs rotates by the negated word.
+                    let words = MappedOverRange(
+                        pair -> {
+                            let lowSign = pending[allOn + (2 * pair + shift) % numStates];
+                            let highSign = pending[allOn + (2 * pair + 1 + shift) % numStates];
+                            let negate = lowSign != highSign;
+                            mutable word : Bool[] = [];
+                            mutable lowerBitSet = false;
+                            for bit in layer[pair] {
+                                set word += [bit != (negate and lowerBitSet)];
+                                set lowerBitSet = lowerBitSet or bit;
+                            }
+                            word
+                        },
+                        IndexRange(layer)
+                    );
+                    // Decrementing maps the shifted pairs (1, 2), (3, 4), … onto (0, 1), (2, 3), ….
+                    if shifted {
+                        AddConstant(-1, Reversed(target));
+                    }
+                    let erased = ApplyMultiplexedRyDeferred(words, givens.maxSwapBits, Reversed(Most(target)), controls, Tail(target), phaseGradient, angleReg);
+                    if shifted {
+                        Adjoint AddConstant(-1, Reversed(target));
+                    }
+                    // The erasure signs are indexed in the decremented frame.
+                    set updated = MappedOverRange(
+                        state -> pending[state] != erased[((state % numStates - shift + numStates) % numStates) / 2 + ((state / numStates) <<< (n - 1))],
+                        IndexRange(pending)
+                    );
+                    EndEstimateCaching();
+                }
+            }
+        }
+        // D acts only on the slice where all controls are set.
+        if IsEmpty(givens.phases) {
+            updated
+        } else {
+            XorSigns(updated, [false, size = allOn] + givens.phases)
+        }
+    }
+
+    /// Applies the real unitary of `givens`, controlled on `controls`, to the most-significant-first
+    /// `target` with phase-gradient Givens layers (Berry et al., PRX Quantum 6, 020327; Clements et
+    /// al., arXiv:1603.08788), where leading block-selecting qubits give a block-diagonal unitary.
+    /// The layers' measured-out loads are fixed together with D by one sign lookup.
+    operation ApplyRealUnitaryViaGivens(
+        givens : QuantizedGivensDecomposition,
+        controls : Qubit[],
+        target : Qubit[],
+        phaseGradient : Qubit[],
+        angleReg : Qubit[]
+    ) : Unit {
+        let n = Length(target);
+        let numControls = Length(controls);
+        let register = Reversed(target);
+        if All(layer -> IsEmpty(layer), givens.layers) {
+            // For signs alone, compare the Möbius polynomial with the measurement-based
+            // lookup of Berry et al. (Quantum 3, 208 (2019)).
+            mutable coeffs = givens.phases;
+            Fact(IsEmpty(coeffs) or Length(coeffs) == 1 <<< n, "Phase data needs one entry per basis state of the register.");
+            for i in 0..n - 1 {
+                for s in IndexRange(coeffs) {
+                    if (s >>> i) &&& 1 == 1 {
+                        set coeffs w/= s <- coeffs[s] != coeffs[s - (1 <<< i)];
+                    }
+                }
+            }
+            let monomials = Mapped(s -> Subarray(Where(b -> b, IntAsBoolArray(s, n)), register), Where(c -> c, coeffs));
+            let gateCost = m -> MaxI(0, 2 * m - 3);
+            let polynomialCost = Fold((cost, qs) -> cost + gateCost(Length(qs) + numControls - 1), 0, monomials);
+            let lookupCost = MeasurementUnlookupCost(n + MinI(numControls, 1)) + (numControls > 1 ? 2 * gateCost(numControls) | 0);
+            if polynomialCost <= lookupCost {
+                for qubits in monomials {
+                    let gateQubits = qubits + controls;
+                    if IsEmpty(gateQubits) {
+                        Fact(n > 0, "A constant sign needs a nonempty register to carry it.");
+                        R(PauliI, 2.0 * PI(), register[0]);
+                    } else {
+                        Controlled Z(Most(gateQubits), Tail(gateQubits));
+                    }
+                }
+                return ();
+            }
+        }
+        let numSigns = (IsEmpty(controls) ? 1 | 2) <<< n;
+        let signs = ApplyGivensLayersDeferred(givens, controls, target, phaseGradient, angleReg, [false, size = numSigns]);
+        if numControls > 1 {
+            use flag = Qubit();
+            within {
+                Controlled X(controls, flag);
+            } apply {
+                ApplySignTable(signs, register + [flag]);
+            }
+        } else {
+            ApplySignTable(signs, register + controls);
+        }
+    }
+}
