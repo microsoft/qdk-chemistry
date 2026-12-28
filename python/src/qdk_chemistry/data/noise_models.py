@@ -427,7 +427,12 @@ class QuantumErrorProfile(DataClass):
                 gate_config = getattr(noise, gate_name_qdk)
             except AttributeError:
                 raise ValueError(f"Gate {gate_name} is not supported in QDK noise config.") from None
-            for error_type, rate in error_rates.items():
+            # set_depolarizing() overwrites all fault rates of the gate, loss included, so
+            # apply it first regardless of the order in which the profile lists the errors.
+            ordered_rates = sorted(
+                error_rates.items(), key=lambda item: item[0] != SupportedErrorTypes.DEPOLARIZING_ERROR
+            )
+            for error_type, rate in ordered_rates:
                 if error_type == SupportedErrorTypes.DEPOLARIZING_ERROR:
                     gate_config.set_depolarizing(rate)
                 elif error_type == SupportedErrorTypes.QUBIT_LOSS:
