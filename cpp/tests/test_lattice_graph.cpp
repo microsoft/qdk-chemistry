@@ -1206,6 +1206,57 @@ TEST_F(LatticeGraphTest, ColoringSeedDeterministic) {
   check_valid_edge_coloring(*tri_c.edge_coloring());
 }
 
+TEST_F(LatticeGraphTest, PortableGeometryColoring) {
+  // The standard library shuffle gave this graph six or seven colors
+  // depending on the platform. Pin the assignment, not only the count.
+  const auto graph =
+      LatticeGraph::from_geometry(LatticeGeometry::honeycomb(2, 2), {1, 2, 3});
+  const EdgeColoring expected{
+      {{0, 1}, 2}, {{0, 2}, 3}, {{0, 4}, 4}, {{1, 2}, 4}, {{1, 3}, 0},
+      {{1, 4}, 3}, {{1, 5}, 1}, {{1, 6}, 5}, {{2, 3}, 1}, {{2, 4}, 5},
+      {{2, 5}, 2}, {{2, 6}, 0}, {{3, 4}, 2}, {{3, 5}, 5}, {{3, 6}, 3},
+      {{3, 7}, 4}, {{4, 5}, 0}, {{4, 6}, 1}, {{5, 6}, 4}, {{5, 7}, 3},
+      {{6, 7}, 2}};
+  EXPECT_EQ(graph.edge_coloring(), expected);
+}
+
+TEST_F(LatticeGraphTest, PortableEvenEdgeColoring) {
+  // Ten edges require an initial unpaired swap. Use a non-default seed.
+  const auto graph = LatticeGraph::from_geometry(
+      LatticeGeometry::chain(5), {1, 2, 3, 4}, {}, 1.0, 1.0e-9, 7);
+  const EdgeColoring expected{
+      {{0, 1}, 3}, {{0, 2}, 0}, {{0, 3}, 2}, {{0, 4}, 1}, {{1, 2}, 2},
+      {{1, 3}, 1}, {{1, 4}, 4}, {{2, 3}, 4}, {{2, 4}, 3}, {{3, 4}, 0}};
+  EXPECT_EQ(graph.edge_coloring(), expected);
+}
+
+TEST_F(LatticeGraphTest, PortableLargeEdgeColoring) {
+  // Path 0-1-4-3-2 needs three colors in traversal order. Pad with disjoint
+  // edges to exercise the first size that uses one draw per swap.
+  constexpr int edges = 65536;
+  constexpr int sites = 5 + 2 * (edges - 4);
+  std::vector<Eigen::Triplet<double>> entries;
+  entries.reserve(2 * edges);
+  const auto connect = [&](int u, int v) {
+    entries.emplace_back(u, v, 1.0);
+    entries.emplace_back(v, u, 1.0);
+  };
+  connect(0, 1);
+  connect(1, 4);
+  connect(4, 3);
+  connect(3, 2);
+  for (int i = 5; i < sites; i += 2) connect(i, i + 1);
+  Eigen::SparseMatrix<double> adj(sites, sites);
+  adj.setFromTriplets(entries.begin(), entries.end());
+
+  const auto colors = greedy_edge_coloring(adj, 42, 2);
+  ASSERT_EQ(colors.size(), edges);
+  EXPECT_EQ(colors.at({0, 1}), 1);
+  EXPECT_EQ(colors.at({1, 4}), 0);
+  EXPECT_EQ(colors.at({3, 4}), 1);
+  EXPECT_EQ(colors.at({2, 3}), 0);
+}
+
 TEST_F(LatticeGraphTest, KagomeColoringSeed) {
   auto kg_a = LatticeGraph::kagome(2, 2, true, true, 1.0, 7);
   auto kg_b = LatticeGraph::kagome(2, 2, true, true, 1.0, 7);
