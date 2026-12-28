@@ -56,6 +56,7 @@ _ADAPTIVE_ONLY_MODULES = (
     "SkewTree",
     "UnitarySynthesis",
     "IsometrySynthesis",
+    "MPSStatePrep",
 )
 
 
