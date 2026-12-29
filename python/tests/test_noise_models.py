@@ -606,6 +606,33 @@ def test_noise_model_to_qdk_conversion_correct_gate_name():
     ), "sxdg.loss mismatch"
 
 
+@pytest.mark.parametrize("error_types", [("depolarizing_error", "qubit_loss"), ("qubit_loss", "depolarizing_error")])
+@pytest.mark.parametrize(("gate", "component", "n_paulis"), [("h", "x", 3), ("cx", "zz", 15)])
+def test_noise_model_to_qdk_conversion_combines_error_types(error_types, gate, component, n_paulis):
+    """Test that depolarizing error and qubit loss on one gate both reach QDK, in either order."""
+    rates = {"depolarizing_error": 0.03, "qubit_loss": 0.1}
+    profile = QuantumErrorProfile(
+        name="test",
+        description="test profile",
+        errors={gate: {error_type: rates[error_type] for error_type in error_types}},
+    )
+
+    gate_config = getattr(profile.to_qdk_noise_config(), gate)
+
+    assert np.isclose(
+        gate_config.loss,
+        rates["qubit_loss"],
+        atol=float_comparison_absolute_tolerance,
+        rtol=float_comparison_relative_tolerance,
+    )
+    assert np.isclose(
+        getattr(gate_config, component),
+        rates["depolarizing_error"] / n_paulis,
+        atol=float_comparison_absolute_tolerance,
+        rtol=float_comparison_relative_tolerance,
+    )
+
+
 def test_to_qdk_noise_config_errors_on_unsupported_gate():
     """Test that unsupported gates raise a ValueError."""
     # Create a profile with a gate that QDK doesn't support
