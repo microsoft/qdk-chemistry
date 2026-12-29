@@ -99,3 +99,30 @@ class TestMCSCF:
         assert np.isclose(
             mcscf_energy, -149.68131616317658, rtol=float_comparison_relative_tolerance, atol=mcscf_energy_tolerance
         )
+
+    def test_o2_6_6_ccpvdz_casscf_triplet_from_singlet_reference(self):
+        """Test PySCF MCSCF for o2 with cc-pvdz basis and CAS(6,6)."""
+        # Create O2 structure
+        o2 = create_o2_structure()
+
+        # Perform SCF calculation with PySCF
+        scf_solver = alg.create("scf_solver", "pyscf")
+        scf_solver.settings().set("scf_type", "restricted")
+        _, wavefunction = scf_solver.run(o2, 0, 1, "cc-pvdz")
+
+        # Select active space: 6 orbitals, 6 electrons
+        valence_selector = alg.create("active_space_selector", "qdk_valence")
+        valence_selector.settings().set("num_active_electrons", 6)
+        valence_selector.settings().set("num_active_orbitals", 6)
+        active_orbitals_sd = valence_selector.run(wavefunction)
+
+        # Calculate with QDK/MACIS
+        mcscf = alg.create("multi_configuration_scf", "pyscf")
+        mcscf.settings().set(
+            "multi_configuration_calculator",
+            AlgorithmRef("multi_configuration_calculator", "macis_cas", ci_residual_tolerance=1e-10),
+        )
+        mcscf_energy, _ = mcscf.run(active_orbitals_sd.get_orbitals(), 4, 2)
+        assert np.isclose(
+            mcscf_energy, -149.66609611683617, rtol=float_comparison_relative_tolerance, atol=mcscf_energy_tolerance
+        )

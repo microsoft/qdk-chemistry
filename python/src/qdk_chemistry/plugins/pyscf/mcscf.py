@@ -355,7 +355,7 @@ class PyscfMcscfCalculator(MultiConfigurationScf):
         # Get orbital information from hamiltonian
         active_indices = spin_channel_indices(orbitals.active_indices(), axes.alpha())
         n_active_orbitals = len(active_indices)
-        n_active_electrons = n_active_alpha_electrons + n_active_beta_electrons
+        n_active_electrons = (n_active_alpha_electrons, n_active_beta_electrons)
 
         # fake alpha and beta occupations with number of electrons in active space
         # occupied orbitals are doubly occupied
