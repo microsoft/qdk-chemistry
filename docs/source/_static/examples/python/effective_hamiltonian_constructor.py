@@ -49,7 +49,8 @@ _, amplitudes, _ = mp2_calculator.run(Ansatz(hamiltonian, scf_wavefunction))
 active_space_selector = create("active_space_selector", "qdk_valence")
 active_space_selector.settings().set("num_active_electrons", 4)
 active_space_selector.settings().set("num_active_orbitals", 4)
-p_indices = active_space_selector.run(scf_wavefunction).get_orbitals().active_indices()
+cas_selection = active_space_selector.run(scf_wavefunction)
+p_indices = cas_selection.get_orbitals().active_indices()
 
 # Downfold W into P, then diagonalize the effective Hamiltonian in P
 effective_hamiltonian = ducc.run(amplitudes, hamiltonian, p_indices)
@@ -71,11 +72,21 @@ print(sorted(registry.available("effective_hamiltonian_constructor")))
 
 ################################################################################
 # start-cell-dsrg-pt2-example
-# DSRG-PT2 takes the SCF determinant as its reference; s is in Eh^-2
+# DSRG-PT2 accepts both single-determinant and correlated CI references; s is in Eh^-2
 dsrg = create("effective_hamiltonian_constructor", "qdk_dsrg_pt2")
 dsrg.settings().set("flow_parameter", 2.0)
 dsrg_hamiltonian = dsrg.run(scf_wavefunction, hamiltonian, p_indices)
 dsrg_energy, _ = mc_calculator.run(dsrg_hamiltonian, 2, 2)
 print(f"DSRG-PT2 CASCI Energy: {dsrg_energy:.10f} Hartree")
+
+# Correlated CAS(4,4) reference (DSRG-MRPT2)
+bare_cas = create("hamiltonian_constructor").run(cas_selection.get_orbitals())
+cas_calculator = create(
+    "multi_configuration_calculator", calculate_one_rdm=True, calculate_two_rdm=True
+)
+_, cas_reference = cas_calculator.run(bare_cas, 2, 2)
+mr_hamiltonian = dsrg.run(cas_reference, hamiltonian, p_indices)
+mr_energy, _ = mc_calculator.run(mr_hamiltonian, 2, 2)
+print(f"DSRG-MRPT2 partially relaxed energy: {mr_energy:.10f} Hartree")
 # end-cell-dsrg-pt2-example
 ################################################################################

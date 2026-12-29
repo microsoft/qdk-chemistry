@@ -51,9 +51,8 @@ H   -0.758602    0.000000    0.504284
       ActiveSpaceSelectorFactory::create("qdk_valence");
   active_space_selector->settings().set("num_active_electrons", 4);
   active_space_selector->settings().set("num_active_orbitals", 4);
-  auto p_indices = active_space_selector->run(scf_wavefunction)
-                       ->get_orbitals()
-                       ->active_indices();
+  auto cas_selection = active_space_selector->run(scf_wavefunction);
+  auto p_indices = cas_selection->get_orbitals()->active_indices();
 
   // Downfold W into P, then diagonalize the effective Hamiltonian in P
   auto effective_hamiltonian = ducc->run(amplitudes, hamiltonian, p_indices);
@@ -76,7 +75,8 @@ H   -0.758602    0.000000    0.504284
 
   // --------------------------------------------------------------------------------------------
   // start-cell-dsrg-pt2-example
-  // DSRG-PT2 takes the SCF determinant as its reference; s is in Eh^-2
+  // DSRG-PT2 accepts both single-determinant and correlated CI references; s is
+  // in Eh^-2
   auto dsrg = EffectiveHamiltonianConstructorFactory::create("qdk_dsrg_pt2");
   dsrg->settings().set("flow_parameter", 2.0);
   auto dsrg_hamiltonian = dsrg->run(scf_wavefunction, hamiltonian, p_indices);
@@ -84,6 +84,18 @@ H   -0.758602    0.000000    0.504284
       mc_calculator->run(dsrg_hamiltonian, 2, 2);
   std::cout << "DSRG-PT2 CASCI Energy: " << dsrg_energy << " Hartree"
             << std::endl;
+
+  // Correlated CAS(4,4) reference (DSRG-MRPT2)
+  auto bare_cas = HamiltonianConstructorFactory::create()->run(
+      cas_selection->get_orbitals());
+  auto cas_calculator = MultiConfigurationCalculatorFactory::create();
+  cas_calculator->settings().set("calculate_one_rdm", true);
+  cas_calculator->settings().set("calculate_two_rdm", true);
+  auto [bare_cas_energy, cas_reference] = cas_calculator->run(bare_cas, 2, 2);
+  auto mr_hamiltonian = dsrg->run(cas_reference, hamiltonian, p_indices);
+  auto [mr_energy, mr_wavefunction] = mc_calculator->run(mr_hamiltonian, 2, 2);
+  std::cout << "DSRG-MRPT2 partially relaxed energy: " << mr_energy
+            << " Hartree" << std::endl;
   // end-cell-dsrg-pt2-example
   // --------------------------------------------------------------------------------------------
   return 0;

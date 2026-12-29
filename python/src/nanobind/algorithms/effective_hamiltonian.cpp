@@ -207,20 +207,24 @@ Level 0 performs bare downfolding without commutator corrections.
 
   nb::class_<microsoft::DsrgPT2Constructor, EffectiveHamiltonianConstructor>(
       m, "QdkDsrgPT2Constructor", R"(
-Second-order driven similarity renormalization group (DSRG-PT2) downfold of the
-window's core and virtual orbitals onto the target space ``P`` (``p_indices``).
+DSRG-MRPT2 downfold of the window's core and virtual orbitals onto the target
+space ``P`` (``p_indices``).
 
-Emits the fixed-reference DSRG-PT2 effective Hamiltonian over ``P``, truncated
-to two-body terms in reference normal order and returned in bare normal order.
-Supports single-determinant references: closed-shell determinants on
-restricted orbitals, and closed- or open-shell determinants on unrestricted
-orbitals. The ``flow_parameter`` setting is the Gaussian-source flow ``s`` in
-inverse squared energy units, :math:`E_h^{-2}` for molecules (default ``0.5``;
-``0`` returns the bare core-folded operator over ``P``). Restricted input gives
-a restricted result, unrestricted input an unrestricted one. The restricted and
-same-spin two-body blocks are 4-fold (not 8-fold) symmetric, and the
-unrestricted mixed-spin block is 2-fold Hermitian. The factory name is
-``"qdk_dsrg_pt2"``.
+Emits the second-order driven similarity renormalization group (DSRG)
+effective Hamiltonian for a reference wavefunction providing active 1- and
+2-RDMs, truncated to two-body terms in reference normal order (neglecting the
+three-body cumulant) and returned in bare normal order over ``p_indices``.
+Every correlated or singly occupied orbital of the reference must lie in
+``p_indices``; reference core and virtual orbitals inside ``p_indices`` are
+embedded, and reference active orbitals that are doubly occupied or empty
+outside ``p_indices`` are folded as core or virtual. The ``flow_parameter``
+setting is the Gaussian-source flow ``s`` in inverse squared energy units,
+:math:`E_h^{-2}` for molecules (default ``0.5``; ``0`` returns the bare
+operator over ``p_indices``). Restricted input gives a restricted result,
+built from reference densities averaged over spin rotations; unrestricted
+input gives an unrestricted result. The restricted and same-spin two-body
+blocks are 4-fold (not 8-fold) symmetric, and the unrestricted mixed-spin
+block is 2-fold Hermitian. The factory name is ``"qdk_dsrg_pt2"``.
 
 Typical usage:
 
@@ -229,7 +233,7 @@ Typical usage:
     import qdk_chemistry.algorithms as alg
 
     downfolder = alg.create("effective_hamiltonian_constructor", "qdk_dsrg_pt2")
-    h_eff = downfolder.run(reference, window_hamiltonian, p_indices)
+    h_eff = downfolder.run(cas_wavefunction, window_hamiltonian, p_indices)
 
 See Also:
     :class:`EffectiveHamiltonianConstructor`
@@ -239,6 +243,6 @@ See Also:
       .def(nb::init<>(), R"(
 Default constructor.
 
-Initializes a DSRG-PT2 downfold with default settings.
+Initializes a DSRG-MRPT2 downfold with default settings.
 )");
 }

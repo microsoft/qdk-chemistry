@@ -6,6 +6,8 @@ target_sources(chemistry PRIVATE
     orbital_rotation.cpp
     golden_section.cpp
     logger.cpp
+    mo_transforms.cpp
+    rdm_utils.cpp
 )
 
 if(WIN32)
