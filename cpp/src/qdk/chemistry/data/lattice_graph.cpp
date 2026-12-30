@@ -21,6 +21,7 @@
 #include <type_traits>
 #include <vector>
 
+#include "hdf5_serialization.hpp"
 #include "json_serialization.hpp"
 
 namespace qdk::chemistry::data {
@@ -1298,7 +1299,7 @@ LatticeGraph LatticeGraph::from_hdf5(H5::Group& group) {
     }
     H5::StrType string_type(H5::PredType::C_S1, H5T_VARIABLE);
     std::string version;
-    group.openAttribute("version").read(string_type, version);
+    open_scalar_attribute(group, "version").read(string_type, version);
     validate_serialization_version(SERIALIZATION_VERSION, version);
     // Row-major datasets with the fixed column count written by to_hdf5.
     const auto read_rows = [&](const std::string& name, hsize_t columns) {

@@ -167,14 +167,14 @@ std::shared_ptr<NuclearGradients> NuclearGradients::from_hdf5_file(
 std::shared_ptr<NuclearGradients> NuclearGradients::from_hdf5(
     H5::Group& group) {
   if (group.attrExists("serialization_version")) {
-    auto attr = group.openAttribute("serialization_version");
+    auto attr = open_scalar_attribute(group, "serialization_version");
     auto str_type = H5::StrType(H5::PredType::C_S1, H5T_VARIABLE);
     std::string version;
     attr.read(str_type, version);
     validate_serialization_version(SERIALIZATION_VERSION, version);
   }
   if (group.attrExists("type")) {
-    auto attr = group.openAttribute("type");
+    auto attr = open_scalar_attribute(group, "type");
     auto str_type = H5::StrType(H5::PredType::C_S1, H5T_VARIABLE);
     std::string type;
     attr.read(str_type, type);

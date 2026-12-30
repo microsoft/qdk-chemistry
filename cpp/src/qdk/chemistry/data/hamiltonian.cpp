@@ -551,7 +551,7 @@ std::unique_ptr<HamiltonianContainer> HamiltonianContainer::from_hdf5(
     }
 
     H5::StrType string_type(H5::PredType::C_S1, H5T_VARIABLE);
-    H5::Attribute type_attr = group.openAttribute("container_type");
+    H5::Attribute type_attr = open_scalar_attribute(group, "container_type");
     std::string container_type;
     type_attr.read(string_type, container_type);
 
@@ -782,7 +782,7 @@ std::shared_ptr<Hamiltonian> Hamiltonian::from_hdf5(H5::Group& group) {
   try {
     // Check version first
     H5::StrType string_type(H5::PredType::C_S1, H5T_VARIABLE);
-    H5::Attribute version_attr = group.openAttribute("version");
+    H5::Attribute version_attr = open_scalar_attribute(group, "version");
     std::string version;
     version_attr.read(string_type, version);
     validate_serialization_version(SERIALIZATION_VERSION, version);

@@ -11,6 +11,8 @@
 #include <qdk/chemistry/utils/logger.hpp>
 #include <stdexcept>
 
+#include "hdf5_serialization.hpp"
+
 namespace qdk::chemistry::data {
 
 ConfigurationSet::ConfigurationSet(
@@ -364,12 +366,12 @@ ConfigurationSet ConfigurationSet::from_hdf5(H5::Group& group) {
     std::string sector = Wavefunction::DEFAULT_SECTOR;
     if (group.attrExists("sector")) {
       H5::StrType sector_str_type(H5::PredType::C_S1, H5T_VARIABLE);
-      group.openAttribute("sector").read(sector_str_type, sector);
+      open_scalar_attribute(group, "sector").read(sector_str_type, sector);
     }
 
     // Check for empty set
     if (group.attrExists("is_empty")) {
-      H5::Attribute empty_attr = group.openAttribute("is_empty");
+      H5::Attribute empty_attr = open_scalar_attribute(group, "is_empty");
       hbool_t empty_flag;
       empty_attr.read(H5::PredType::NATIVE_HBOOL, &empty_flag);
       if (empty_flag) {
@@ -381,18 +383,17 @@ ConfigurationSet ConfigurationSet::from_hdf5(H5::Group& group) {
     H5::DataSet dataset = group.openDataSet("configurations");
 
     // Read metadata from attributes
-    H5::Attribute count_attr = dataset.openAttribute("num_configurations");
+    H5::Attribute count_attr =
+        open_scalar_attribute(dataset, "num_configurations");
     hsize_t num_configs;
     count_attr.read(H5::PredType::NATIVE_HSIZE, &num_configs);
 
-    H5::Attribute packed_attr = dataset.openAttribute("packed_size");
+    H5::Attribute packed_attr = open_scalar_attribute(dataset, "packed_size");
     hsize_t packed_size;
     packed_attr.read(H5::PredType::NATIVE_HSIZE, &packed_size);
 
     // Read the 2D dataset
-    H5::DataSpace dataspace = dataset.getSpace();
-    hsize_t dims[2];
-    dataspace.getSimpleExtentDims(dims);
+    const auto dims = get_dataset_extents(dataset, 2);
 
     if (dims[0] != num_configs || dims[1] != packed_size) {
       throw std::runtime_error(
@@ -403,11 +404,11 @@ ConfigurationSet ConfigurationSet::from_hdf5(H5::Group& group) {
     hsize_t orbital_capacity = 0;
     uint8_t bpm = 2;
     if (dataset.attrExists("orbital_capacity")) {
-      dataset.openAttribute("orbital_capacity")
+      open_scalar_attribute(dataset, "orbital_capacity")
           .read(H5::PredType::NATIVE_HSIZE, &orbital_capacity);
     }
     if (dataset.attrExists("bits_per_mode")) {
-      dataset.openAttribute("bits_per_mode")
+      open_scalar_attribute(dataset, "bits_per_mode")
           .read(H5::PredType::NATIVE_UINT8, &bpm);
     }
     // Legacy files lack orbital_capacity — infer from packed size and bpm.

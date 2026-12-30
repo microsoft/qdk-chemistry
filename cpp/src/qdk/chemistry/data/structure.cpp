@@ -974,7 +974,7 @@ std::shared_ptr<Structure> Structure::from_hdf5(H5::Group& group) {
           "HDF5 group missing required 'version' attribute");
     }
     H5::StrType string_type(H5::PredType::C_S1, H5T_VARIABLE);
-    H5::Attribute version_attr = group.openAttribute("version");
+    H5::Attribute version_attr = open_scalar_attribute(group, "version");
     std::string version;
     version_attr.read(string_type, version);
     validate_serialization_version(SERIALIZATION_VERSION, version);
@@ -983,7 +983,7 @@ std::shared_ptr<Structure> Structure::from_hdf5(H5::Group& group) {
     if (!group.attrExists("units")) {
       throw std::runtime_error("HDF5 group missing required 'units' attribute");
     }
-    H5::Attribute units_attr = group.openAttribute("units");
+    H5::Attribute units_attr = open_scalar_attribute(group, "units");
     std::string units;
     units_attr.read(string_type, units);
     std::transform(units.begin(), units.end(), units.begin(),
@@ -996,7 +996,7 @@ std::shared_ptr<Structure> Structure::from_hdf5(H5::Group& group) {
     }
 
     // Read number of atoms attribute
-    H5::Attribute num_atoms_attr = group.openAttribute("num_atoms");
+    H5::Attribute num_atoms_attr = open_scalar_attribute(group, "num_atoms");
     hsize_t num_atoms;
     num_atoms_attr.read(H5::PredType::NATIVE_HSIZE, &num_atoms);
 
@@ -1009,9 +1009,7 @@ std::shared_ptr<Structure> Structure::from_hdf5(H5::Group& group) {
 
     // Read coordinates
     H5::DataSet coord_dataset = group.openDataSet("coordinates");
-    H5::DataSpace coord_space = coord_dataset.getSpace();
-    hsize_t coord_dims[2];
-    coord_space.getSimpleExtentDims(coord_dims);
+    const auto coord_dims = get_dataset_extents(coord_dataset, 2);
 
     if (coord_dims[0] != num_atoms || coord_dims[1] != 3) {
       throw std::runtime_error(
@@ -1026,10 +1024,14 @@ std::shared_ptr<Structure> Structure::from_hdf5(H5::Group& group) {
       coordinates *= qdk::chemistry::constants::angstrom_to_bohr;
     }
 
+    // HDF5 rejects the reads below unless each dataset has num_atoms elements
+    const H5::DataSpace atom_space(1, &num_atoms);
+
     // Read elements
     H5::DataSet elem_dataset = group.openDataSet("elements");
     std::vector<unsigned> element_ints(num_atoms);
-    elem_dataset.read(element_ints.data(), H5::PredType::NATIVE_UINT);
+    elem_dataset.read(element_ints.data(), H5::PredType::NATIVE_UINT,
+                      atom_space);
 
     std::vector<Element> elements;
     elements.reserve(num_atoms);
@@ -1040,12 +1042,13 @@ std::shared_ptr<Structure> Structure::from_hdf5(H5::Group& group) {
     // Read masses
     H5::DataSet mass_dataset = group.openDataSet("masses");
     Eigen::VectorXd masses(num_atoms);
-    mass_dataset.read(masses.data(), H5::PredType::NATIVE_DOUBLE);
+    mass_dataset.read(masses.data(), H5::PredType::NATIVE_DOUBLE, atom_space);
 
     // Read nuclear charges
     H5::DataSet charge_dataset = group.openDataSet("nuclear_charges");
     Eigen::VectorXd nuclear_charges(num_atoms);
-    charge_dataset.read(nuclear_charges.data(), H5::PredType::NATIVE_DOUBLE);
+    charge_dataset.read(nuclear_charges.data(), H5::PredType::NATIVE_DOUBLE,
+                        atom_space);
 
     return std::make_shared<Structure>(coordinates, elements, masses,
                                        nuclear_charges);

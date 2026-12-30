@@ -364,7 +364,7 @@ std::shared_ptr<StabilityResult> StabilityResult::from_hdf5(H5::Group& group) {
   QDK_LOG_TRACE_ENTERING();
   // Validate version if present
   if (group.attrExists("serialization_version")) {
-    auto attr = group.openAttribute("serialization_version");
+    auto attr = open_scalar_attribute(group, "serialization_version");
     auto str_type = H5::StrType(H5::PredType::C_S1, H5T_VARIABLE);
     std::string version;
     attr.read(str_type, version);
@@ -373,7 +373,7 @@ std::shared_ptr<StabilityResult> StabilityResult::from_hdf5(H5::Group& group) {
 
   // Validate type if present
   if (group.attrExists("type")) {
-    auto attr = group.openAttribute("type");
+    auto attr = open_scalar_attribute(group, "type");
     auto str_type = H5::StrType(H5::PredType::C_S1, H5T_VARIABLE);
     std::string type;
     attr.read(str_type, type);
@@ -386,13 +386,13 @@ std::shared_ptr<StabilityResult> StabilityResult::from_hdf5(H5::Group& group) {
 
   // Load stability flags
   if (group.attrExists("internal_stable")) {
-    auto attr = group.openAttribute("internal_stable");
+    auto attr = open_scalar_attribute(group, "internal_stable");
     hbool_t flag;
     attr.read(H5::PredType::NATIVE_HBOOL, &flag);
     result->internal_stable_ = (flag != 0);
   }
   if (group.attrExists("external_stable")) {
-    auto attr = group.openAttribute("external_stable");
+    auto attr = open_scalar_attribute(group, "external_stable");
     hbool_t flag;
     attr.read(H5::PredType::NATIVE_HBOOL, &flag);
     result->external_stable_ = (flag != 0);

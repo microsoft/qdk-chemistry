@@ -537,7 +537,7 @@ std::unique_ptr<AmplitudeContainer> AmplitudeContainer::from_hdf5(
   QDK_LOG_TRACE_ENTERING();
   try {
     H5::StrType string_type(H5::PredType::C_S1, H5T_VARIABLE);
-    H5::Attribute version_attr = group.openAttribute("version");
+    H5::Attribute version_attr = open_scalar_attribute(group, "version");
     std::string version_str;
     version_attr.read(string_type, version_str);
     validate_serialization_version(SERIALIZATION_VERSION, version_str);
@@ -556,12 +556,13 @@ std::unique_ptr<AmplitudeContainer> AmplitudeContainer::from_hdf5(
     // Sector name; defaults to the electronic sector when unspecified.
     std::string sector = Wavefunction::DEFAULT_SECTOR;
     if (group.attrExists("sector")) {
-      group.openAttribute("sector").read(string_type, sector);
+      open_scalar_attribute(group, "sector").read(string_type, sector);
     }
 
     AmplitudeType amplitude_type = AmplitudeType::Unspecified;
     if (group.attrExists("amplitude_type")) {
-      H5::Attribute amplitude_type_attr = group.openAttribute("amplitude_type");
+      H5::Attribute amplitude_type_attr =
+          open_scalar_attribute(group, "amplitude_type");
       std::string amplitude_type_str;
       amplitude_type_attr.read(string_type, amplitude_type_str);
       amplitude_type = amplitude_type_from_string(amplitude_type_str);
@@ -569,7 +570,8 @@ std::unique_ptr<AmplitudeContainer> AmplitudeContainer::from_hdf5(
 
     bool is_complex = false;
     if (group.attrExists("is_complex")) {
-      H5::Attribute is_complex_attr = group.openAttribute("is_complex");
+      H5::Attribute is_complex_attr =
+          open_scalar_attribute(group, "is_complex");
       hbool_t flag;
       is_complex_attr.read(H5::PredType::NATIVE_HBOOL, &flag);
       is_complex = (flag != 0);
