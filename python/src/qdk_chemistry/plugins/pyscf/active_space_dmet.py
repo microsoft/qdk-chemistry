@@ -36,8 +36,7 @@ from pyscf.mcscf import dmet_cas
 
 from qdk_chemistry.algorithms import ActiveSpaceSelector
 from qdk_chemistry.data import Configuration, Orbitals, Settings, StateVectorContainer, Wavefunction
-from qdk_chemistry.data._spin_channels import spin_channel_indices
-from qdk_chemistry.data.symmetry import axes, spin_index_set
+from qdk_chemistry.data.symmetry import spin_index_set
 from qdk_chemistry.plugins.pyscf.conversion import orbitals_to_scf
 from qdk_chemistry.utils import Logger
 
@@ -194,34 +193,54 @@ class PyscfDMET(ActiveSpaceSelector):
                     )
 
             if len(wavefunction.get_active_determinants()) == 1:
-                    # Single determinant case - return new wave function with localized orbitals
-                    old_config = wavefunction.get_active_determinants()[0]
+                # Construct a reference determinant with the DMET active-electron
+                # populations. Do not map occupations using old orbital indices:
+                # DMET may rotate or reorder the orbitals.
 
-                    # Get old and new active space indices
-                    old_orbitals = wavefunction.get_orbitals()
-                    old_active_indices = spin_channel_indices(old_orbitals.active_indices(), axes.alpha())
-                    new_active_indices = spin_channel_indices(active_orbitals.active_indices(), axes.alpha())
+                if isinstance(nelec_act, tuple | list):
+                     nalpha_act, nbeta_act = map(int, nelec_act)
+                else:
+                     n_active = int(nelec_act)
+                     nalpha, nbeta = mol.nelec
+                     spin = nalpha - nbeta
 
-                    # Map from old active space to new active space
-                    # The old determinant is already shortened to the old active space
-                    old_config_str = old_config.to_string()
-                    new_config_chars = []
+                     if (n_active + spin) % 2:
+                          raise ValueError(
+                               "DMET active electron count is incompatible with "
+                               "the input spin populations.")
+                     nalpha_act = (n_active + spin) // 2
+                     nbeta_act = (n_active - spin) // 2
 
-                    for new_idx in new_active_indices:
-                        # Find position of this orbital in the old active space
-                        try:
-                            old_pos = old_active_indices.index(new_idx)
-                            # Get the occupation from the old determinant
-                            new_config_chars.append(old_config_str[old_pos])
-                        except ValueError:
-                            # This orbital wasn't in the old active space, so it's unoccupied
-                            new_config_chars.append("0")
+                if not (
+                     0 <= nalpha_act <= norb_act
+                     and 0 <= nbeta_act <= norb_act
+                     ):
+                     raise ValueError(
+                          "DMET active electron populations are incompatible "
+                          "with the number of active orbitals."
+                          )
 
-                    active_config = Configuration.from_spin_half_string("".join(new_config_chars))
-                    return Wavefunction(StateVectorContainer(active_config, active_orbitals, "electrons"))
+                n_doubly_occ = min(nalpha_act, nbeta_act)
+                nalpha_single = nalpha_act - n_doubly_occ
+                nbeta_single = nbeta_act - n_doubly_occ
+                n_empty = norb_act - n_doubly_occ - nalpha_single - nbeta_single
+
+                config_str = (
+                    "2" * n_doubly_occ
+                    + "u" * nalpha_single
+                    + "d" * nbeta_single
+                    + "0" * n_empty
+                    )
+
+                active_config = Configuration.from_spin_half_string(config_str)
+                return Wavefunction(
+                     StateVectorContainer(active_config, active_orbitals, "electrons")
+                     )
+
             raise NotImplementedError(
-                   "PySCF DMET active space selector currently only supports single-determinant wave functions."
-                   )
+                 "PySCF DMET active space selector currently only supports "
+                 "single-determinant wavefunctions."
+                 )
 
 
     def name(self) -> str:
