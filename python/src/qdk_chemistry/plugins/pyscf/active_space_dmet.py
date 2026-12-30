@@ -201,8 +201,7 @@ class PyscfDMET(ActiveSpaceSelector):
                      nalpha_act, nbeta_act = map(int, nelec_act)
                 else:
                      n_active = int(nelec_act)
-                     nalpha, nbeta = mol.nelec
-                     spin = nalpha - nbeta
+                     spin = int(round(float(np.sum(alpha_occs) - np.sum(beta_occs))))
 
                      if (n_active + spin) % 2:
                           raise ValueError(
