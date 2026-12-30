@@ -1796,6 +1796,24 @@ class TestPyscfPlugin:
             occ_a, occ_b, rtol=float_comparison_relative_tolerance, atol=float_comparison_absolute_tolerance
         )
 
+    def test_pyscf_dmet_selector_water_def2svp_aolabelsdigits(self):
+        """Test PySCF DMET selector on water molecule with def2-svp basis."""
+        water = create_water_structure()
+        scf_solver = algorithms.create("scf_solver", "pyscf")
+    
+        _, wavefunction = scf_solver.run(water, 0, 1, "def2-svp")
+    
+        # Select active space using DMET
+        dmet_selector = algorithms.create("active_space_selector", "pyscf_dmet")
+        dmet_selector.settings().set("ao_labels", ["O 2s", "O 2p", "H1 1s", "H2 1s"])
+        active_wfn = dmet_selector.run(wavefunction)
+    
+        active_orbitals = active_wfn.get_orbitals()
+        act_a = spin_channel_indices(active_orbitals.active_indices(), axes.alpha())
+        act_b = spin_channel_indices(active_orbitals.active_indices(), axes.beta())
+        assert act_a == act_b
+        assert act_a == [1, 2, 3, 4, 5, 6]
+
     def test_pyscf_dmet_selector_o2_triplet_def2svp(self):
         """Test PySCF DMET selector on O2 molecule (triplet ROHF) with def2-svp basis."""
         o2 = create_o2_structure()

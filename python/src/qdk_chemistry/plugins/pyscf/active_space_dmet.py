@@ -136,14 +136,27 @@ class PyscfDMET(ActiveSpaceSelector):
             if len(ao_labels) == 0:
                     raise ValueError("No atomic orbital labels provided for DMET selection.")
 
-            ao_indices = [
-                  i
-                  for i, label in enumerate(mol.ao_labels())
-                  if any(requested.split()[0] == re.sub(r"\d+", "", label.split()[1])
-                         and (
-                               label.split()[2] == requested.split()[1]
-                               or label.split()[2].startswith(requested.split()[1]))
-                         for requested in ao_labels)]
+
+            ao_indices = []
+            for i, label in enumerate(mol.ao_labels()):
+                 atom_label, orbital_label = label.split()[1:3]
+
+                 for requested in ao_labels:
+                    requested_atom, requested_orbital = requested.split()
+
+                    atom_matches = requested_atom in (
+                          atom_label,
+                          re.sub(r"\d+", "", atom_label),
+                          )
+                    orbital_matches = (
+                          orbital_label == requested_orbital
+                          or orbital_label.startswith(requested_orbital)
+                          )
+
+                    if atom_matches and orbital_matches:
+                          ao_indices.append(i)
+                          break
+
 
             if not ao_indices:
                 raise ValueError(
