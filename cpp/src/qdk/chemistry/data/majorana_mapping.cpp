@@ -324,7 +324,8 @@ void MajoranaMapping::to_hdf5(H5::Group& group) const {
 
 MajoranaMapping MajoranaMapping::from_hdf5(H5::Group& group) {
   std::string json;
-  open_scalar_attribute(group, "json").read(H5::StrType(0, H5T_VARIABLE), json);
+  hdf5::open_scalar_attribute(group, "json")
+      .read(H5::StrType(0, H5T_VARIABLE), json);
   return from_json(nlohmann::json::parse(json));
 }
 

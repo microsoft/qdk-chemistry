@@ -117,7 +117,7 @@ TEST_F(Hdf5ExtentsTest, ExtentsRejectTooManyElements) {
   chunked.setChunk(2, chunk.data());
   const auto dataset = file.createDataSet("x", H5::PredType::NATIVE_DOUBLE,
                                           space(dims), chunked);
-  EXPECT_THROW(get_dataset_extents(dataset, 2), std::runtime_error);
+  EXPECT_THROW(hdf5::get_dataset_extents(dataset, 2), std::runtime_error);
 }
 
 TEST_F(Hdf5ExtentsTest, ScalarsHoldExactlyOneElement) {
@@ -132,12 +132,14 @@ TEST_F(Hdf5ExtentsTest, ScalarsHoldExactlyOneElement) {
   create("two", space({2}));
   create("null", H5::DataSpace(H5S_NULL));
   for (const auto* name : {"scalar", "one"}) {
-    EXPECT_NO_THROW(open_scalar_attribute(file, name)) << name;
-    EXPECT_NO_THROW(open_scalar_dataset(file, name)) << name;
+    EXPECT_NO_THROW(hdf5::open_scalar_attribute(file, name)) << name;
+    EXPECT_NO_THROW(hdf5::open_scalar_dataset(file, name)) << name;
   }
   for (const auto* name : {"none", "two", "null"}) {
-    EXPECT_THROW(open_scalar_attribute(file, name), std::runtime_error) << name;
-    EXPECT_THROW(open_scalar_dataset(file, name), std::runtime_error) << name;
+    EXPECT_THROW(hdf5::open_scalar_attribute(file, name), std::runtime_error)
+        << name;
+    EXPECT_THROW(hdf5::open_scalar_dataset(file, name), std::runtime_error)
+        << name;
   }
 }
 
@@ -149,19 +151,19 @@ TEST_F(Hdf5ExtentsTest, StringsHaveAValue) {
   file.createDataSet("variable", variable, space({3})).write(values, variable);
   file.createDataSet("fixed", fixed, space({3})).write("a\0\0\0\0\0ccc", fixed);
   for (const auto* name : {"variable", "fixed"}) {
-    EXPECT_EQ(load_strings(file.openDataSet(name)), expected) << name;
+    EXPECT_EQ(hdf5::load_strings(file.openDataSet(name)), expected) << name;
   }
   file.createAttribute("empty", variable, space({}))
       .write(variable, values + 1);
-  EXPECT_NO_THROW(open_scalar_attribute(file, "empty"));
+  EXPECT_NO_THROW(hdf5::open_scalar_attribute(file, "empty"));
 
   // A variable-length string without a value is not an empty string.
   file.createAttribute("unset", variable, space({}));
   file.createDataSet("unset", variable, space({}));
   file.createDataSet("number", H5::PredType::NATIVE_INT, space({}));
-  EXPECT_THROW(open_scalar_attribute(file, "unset"), std::runtime_error);
+  EXPECT_THROW(hdf5::open_scalar_attribute(file, "unset"), std::runtime_error);
   for (const auto* name : {"unset", "number", "variable"}) {
-    EXPECT_THROW(load_string_from_group(file, name), std::runtime_error)
+    EXPECT_THROW(hdf5::load_string_from_group(file, name), std::runtime_error)
         << name;
   }
 }
@@ -291,6 +293,8 @@ TEST_F(Hdf5ExtentsTest, SettingsRejectMismatchedExtents) {
   struct TestSettings : Settings {
     TestSettings() {
       set_default("ints", std::vector<std::int64_t>{1, 2}, "Two integers");
+      set_default("flag", true);
+      set_default("solver", AlgorithmRef("scf_solver", "qdk"));
     }
   };
   const TestSettings settings;
@@ -300,5 +304,19 @@ TEST_F(Hdf5ExtentsTest, SettingsRejectMismatchedExtents) {
   expect_rejected(settings, [&](H5::Group& group) {
     group.createGroup("_limits").createDataSet(
         "ints", H5::PredType::NATIVE_INT64, space({2, 2}));
+  });
+
+  // These attributes mark a boolean and a nested algorithm.
+  const H5::StrType marker(H5::PredType::C_S1, 5);
+  expect_rejected(settings, [&](H5::Group& group) {
+    group.unlink("flag");
+    group.createDataSet("flag", H5::PredType::NATIVE_INT, space({2}))
+        .createAttribute("type", marker, space({}))
+        .write(marker, "bool");
+  });
+  expect_rejected(settings, [&](H5::Group& group) {
+    auto solver = group.openGroup("solver");
+    solver.removeAttr("__type__");
+    solver.createAttribute("__type__", marker, space({2}));
   });
 }

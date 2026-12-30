@@ -604,14 +604,15 @@ std::unique_ptr<MPSContainer> MPSContainer::from_hdf5(H5::Group& group) {
   try {
     const H5::StrType string_type(H5::PredType::C_S1, H5T_VARIABLE);
     std::string version, type;
-    open_scalar_attribute(group, "version").read(string_type, version);
+    hdf5::open_scalar_attribute(group, "version").read(string_type, version);
     validate_serialization_version(SERIALIZATION_VERSION, version);
-    open_scalar_attribute(group, "container_type").read(string_type, type);
+    hdf5::open_scalar_attribute(group, "container_type")
+        .read(string_type, type);
     if (type != "mps") {
       throw std::invalid_argument("HDF5 group does not contain an MPS.");
     }
-    const auto json =
-        nlohmann::json::parse(load_string_from_group(group, "mps_metadata"));
+    const auto json = nlohmann::json::parse(
+        hdf5::load_string_from_group(group, "mps_metadata"));
     validate_metadata(json, SERIALIZATION_VERSION);
     auto orbitals = group.openGroup("orbitals");
     auto site_group = group.openGroup("sites");

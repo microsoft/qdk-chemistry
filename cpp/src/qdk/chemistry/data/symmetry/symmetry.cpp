@@ -314,13 +314,13 @@ std::shared_ptr<SymmetryAxis> SymmetryAxis::from_hdf5(H5::Group& group) {
     H5::StrType str_type(H5::PredType::C_S1, H5T_VARIABLE);
 
     // Check version first
-    H5::Attribute version_attr = open_scalar_attribute(group, "version");
+    H5::Attribute version_attr = hdf5::open_scalar_attribute(group, "version");
     std::string version;
     version_attr.read(str_type, version);
     validate_serialization_version(SERIALIZATION_VERSION, version);
 
     return from_json(
-        nlohmann::json::parse(load_string_from_group(group, "data")));
+        nlohmann::json::parse(hdf5::load_string_from_group(group, "data")));
   } catch (const H5::Exception& e) {
     throw std::runtime_error("HDF5 error: " + std::string(e.getCDetailMsg()));
   }
@@ -498,13 +498,13 @@ std::shared_ptr<SymmetryProduct> SymmetryProduct::from_hdf5(H5::Group& group) {
     H5::StrType str_type(H5::PredType::C_S1, H5T_VARIABLE);
 
     // Check version first
-    H5::Attribute version_attr = open_scalar_attribute(group, "version");
+    H5::Attribute version_attr = hdf5::open_scalar_attribute(group, "version");
     std::string version;
     version_attr.read(str_type, version);
     validate_serialization_version(SERIALIZATION_VERSION, version);
 
     return from_json(
-        nlohmann::json::parse(load_string_from_group(group, "data")));
+        nlohmann::json::parse(hdf5::load_string_from_group(group, "data")));
   } catch (const H5::Exception& e) {
     throw std::runtime_error("HDF5 error: " + std::string(e.getCDetailMsg()));
   }

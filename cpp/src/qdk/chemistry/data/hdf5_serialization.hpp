@@ -45,7 +45,8 @@ DECLARE_H5_PRED_TYPE(double, H5::PredType::NATIVE_DOUBLE)
 
 #undef DECLARE_H5_PRED_TYPE
 
-// Shape checks for datasets and attributes
+// Access to HDF5 datasets and attributes that checks their shape first
+namespace hdf5 {
 
 /**
  * @brief Get the extents of a dataset that must have a given rank.
@@ -76,6 +77,27 @@ H5::Attribute open_scalar_attribute(const H5::H5Object& object,
  */
 H5::DataSet open_scalar_dataset(const H5::Group& group,
                                 const std::string& dataset_name);
+
+/**
+ * @brief Load all strings of a dataset, of fixed or variable length.
+ * @param dataset HDF5 dataset handle
+ * @return One string per element
+ * @throws std::runtime_error if the dataset does not hold strings or one of
+ *         them was never set
+ */
+std::vector<std::string> load_strings(const H5::DataSet& dataset);
+
+/**
+ * @brief Load a single string from an HDF5 group dataset.
+ * @param group HDF5 group handle
+ * @param dataset_name Name of the dataset in the group
+ * @return Loaded string
+ * @throws std::runtime_error if the dataset does not hold exactly one string
+ */
+std::string load_string_from_group(const H5::Group& group,
+                                   const std::string& dataset_name);
+
+}  // namespace hdf5
 
 // Eigen matrix/vector operations with files
 
@@ -278,25 +300,6 @@ Eigen::VectorXd load_vector_from_group(H5::Group& group,
 std::vector<size_t> load_size_vector_from_group(
     H5::Group& group, const std::string& dataset_name);
 
-/**
- * @brief Load all strings of a dataset, of fixed or variable length.
- * @param dataset HDF5 dataset handle
- * @return One string per element
- * @throws std::runtime_error if the dataset does not hold strings or one of
- *         them was never set
- */
-std::vector<std::string> load_strings(const H5::DataSet& dataset);
-
-/**
- * @brief Load a single string from an HDF5 group dataset.
- * @param group HDF5 group handle
- * @param dataset_name Name of the dataset in the group
- * @return Loaded string
- * @throws std::runtime_error if the dataset does not hold exactly one string
- */
-std::string load_string_from_group(const H5::Group& group,
-                                   const std::string& dataset_name);
-
 // STL container operations with groups
 
 /**
@@ -410,7 +413,7 @@ template <typename T>
 std::vector<T> load_std_vector_from_hdf5(H5::H5File& file,
                                          const std::string& dataset_name) {
   H5::DataSet dataset = file.openDataSet(dataset_name);
-  const auto dims = get_dataset_extents(dataset, 1);
+  const auto dims = hdf5::get_dataset_extents(dataset, 1);
   std::vector<T> data(dims[0]);
   if (dims[0] > 0) {
     dataset.read(data.data(), h5_pred_type<T>::value());
@@ -436,7 +439,7 @@ template <typename T>
 std::vector<T> load_std_vector_from_group(H5::Group& group,
                                           const std::string& dataset_name) {
   H5::DataSet dataset = group.openDataSet(dataset_name);
-  const auto dims = get_dataset_extents(dataset, 1);
+  const auto dims = hdf5::get_dataset_extents(dataset, 1);
   std::vector<T> data(dims[0]);
   if (dims[0] > 0) {
     dataset.read(data.data(), h5_pred_type<T>::value());

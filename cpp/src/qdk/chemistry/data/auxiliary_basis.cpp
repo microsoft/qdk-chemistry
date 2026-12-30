@@ -331,7 +331,7 @@ void AuxiliaryBasis::to_hdf5(H5::Group& group) const {
 
 std::shared_ptr<AuxiliaryBasis> AuxiliaryBasis::from_hdf5(H5::Group& group) {
   H5::StrType string_type(H5::PredType::C_S1, H5T_VARIABLE);
-  H5::Attribute attribute = open_scalar_attribute(group, "json");
+  H5::Attribute attribute = hdf5::open_scalar_attribute(group, "json");
   std::string json;
   attribute.read(string_type, json);
   return from_json(nlohmann::json::parse(json));
@@ -544,7 +544,7 @@ void AuxiliaryBasisCollection::to_hdf5(H5::Group& group) const {
 std::shared_ptr<AuxiliaryBasisCollection> AuxiliaryBasisCollection::from_hdf5(
     H5::Group& group) {
   H5::StrType string_type(H5::PredType::C_S1, H5T_VARIABLE);
-  H5::Attribute attribute = open_scalar_attribute(group, "json");
+  H5::Attribute attribute = hdf5::open_scalar_attribute(group, "json");
   std::string json;
   attribute.read(string_type, json);
   return from_json(nlohmann::json::parse(json));

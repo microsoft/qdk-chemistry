@@ -93,8 +93,8 @@ SymmetryBlockedSparseMap<Rank, Scalar>::from_hdf5(H5::Group& group) {
     throw std::runtime_error(
         "SymmetryBlockedSparseMap HDF5 metadata dataset not found.");
   }
-  auto metadata = nlohmann::json::parse(
-      load_string_from_group(group, "symmetry_blocked_sparse_map_metadata"));
+  auto metadata = nlohmann::json::parse(hdf5::load_string_from_group(
+      group, "symmetry_blocked_sparse_map_metadata"));
   return from_json(metadata);
 }
 

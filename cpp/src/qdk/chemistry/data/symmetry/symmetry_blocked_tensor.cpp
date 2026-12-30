@@ -117,7 +117,7 @@ SymmetryBlockedTensor<Rank, Scalar>::from_hdf5(H5::Group& group) {
   }
 
   auto metadata = nlohmann::json::parse(
-      load_string_from_group(group, "symmetry_blocked_tensor_metadata"));
+      hdf5::load_string_from_group(group, "symmetry_blocked_tensor_metadata"));
   if (!metadata.contains("version")) {
     throw std::runtime_error(
         "SymmetryBlockedTensor HDF5 metadata missing required 'version' "

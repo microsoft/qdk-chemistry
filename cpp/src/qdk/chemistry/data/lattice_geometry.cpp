@@ -608,7 +608,7 @@ LatticeGeometry LatticeGeometry::from_hdf5(H5::Group& group) {
     }
     H5::StrType string_type(H5::PredType::C_S1, H5T_VARIABLE);
     std::string version;
-    open_scalar_attribute(group, "version").read(string_type, version);
+    hdf5::open_scalar_attribute(group, "version").read(string_type, version);
     validate_serialization_version(SERIALIZATION_VERSION, version);
     if (!group.nameExists("integer_embedding")) {
       throw std::invalid_argument("Invalid lattice integer embedding.");

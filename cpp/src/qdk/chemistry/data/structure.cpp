@@ -974,7 +974,7 @@ std::shared_ptr<Structure> Structure::from_hdf5(H5::Group& group) {
           "HDF5 group missing required 'version' attribute");
     }
     H5::StrType string_type(H5::PredType::C_S1, H5T_VARIABLE);
-    H5::Attribute version_attr = open_scalar_attribute(group, "version");
+    H5::Attribute version_attr = hdf5::open_scalar_attribute(group, "version");
     std::string version;
     version_attr.read(string_type, version);
     validate_serialization_version(SERIALIZATION_VERSION, version);
@@ -983,7 +983,7 @@ std::shared_ptr<Structure> Structure::from_hdf5(H5::Group& group) {
     if (!group.attrExists("units")) {
       throw std::runtime_error("HDF5 group missing required 'units' attribute");
     }
-    H5::Attribute units_attr = open_scalar_attribute(group, "units");
+    H5::Attribute units_attr = hdf5::open_scalar_attribute(group, "units");
     std::string units;
     units_attr.read(string_type, units);
     std::transform(units.begin(), units.end(), units.begin(),
@@ -996,7 +996,8 @@ std::shared_ptr<Structure> Structure::from_hdf5(H5::Group& group) {
     }
 
     // Read number of atoms attribute
-    H5::Attribute num_atoms_attr = open_scalar_attribute(group, "num_atoms");
+    H5::Attribute num_atoms_attr =
+        hdf5::open_scalar_attribute(group, "num_atoms");
     hsize_t num_atoms;
     num_atoms_attr.read(H5::PredType::NATIVE_HSIZE, &num_atoms);
 
@@ -1009,7 +1010,7 @@ std::shared_ptr<Structure> Structure::from_hdf5(H5::Group& group) {
 
     // Read coordinates
     H5::DataSet coord_dataset = group.openDataSet("coordinates");
-    const auto coord_dims = get_dataset_extents(coord_dataset, 2);
+    const auto coord_dims = hdf5::get_dataset_extents(coord_dataset, 2);
 
     if (coord_dims[0] != num_atoms || coord_dims[1] != 3) {
       throw std::runtime_error(

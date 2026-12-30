@@ -1488,7 +1488,7 @@ std::shared_ptr<Settings> Settings::_from_hdf5_file(
   try {
     // Check version first
     H5::StrType string_type(H5::PredType::C_S1, H5T_VARIABLE);
-    H5::Attribute version_attr = open_scalar_attribute(file, "version");
+    H5::Attribute version_attr = hdf5::open_scalar_attribute(file, "version");
     std::string version;
     version_attr.read(string_type, version);
     validate_serialization_version(SERIALIZATION_VERSION, version);
@@ -1548,7 +1548,7 @@ SettingValue Settings::load_setting_value_from_hdf5(H5::Group& group,
   // attribute)
   if (dataset.attrExists("type")) {
     try {
-      H5::Attribute attr = open_scalar_attribute(dataset, "type");
+      H5::Attribute attr = hdf5::open_scalar_attribute(dataset, "type");
       H5::StrType attr_type = attr.getStrType();
       size_t attr_size = attr_type.getSize();
 
@@ -1561,8 +1561,8 @@ SettingValue Settings::load_setting_value_from_hdf5(H5::Group& group,
 
       if (type_str == "bool") {
         int bool_val;
-        dataset.read(&bool_val, H5::PredType::NATIVE_INT,
-                     H5::DataSpace(H5S_SCALAR));
+        hdf5::open_scalar_dataset(group, name)
+            .read(&bool_val, H5::PredType::NATIVE_INT);
         return static_cast<bool>(bool_val);
       }
     } catch (const H5::Exception& hdf5_exception) {
@@ -1616,7 +1616,7 @@ SettingValue Settings::load_setting_value_from_hdf5(H5::Group& group,
     }
 
   } else if (type_class == H5T_STRING) {
-    auto strings = load_strings(dataset);
+    auto strings = hdf5::load_strings(dataset);
     if (ndims == 0) {
       return strings.front();
     }
@@ -1732,7 +1732,7 @@ std::shared_ptr<Settings> Settings::from_hdf5(H5::Group& group) {
   auto settings = std::make_shared<Settings>();
 
   try {
-    H5::Attribute version_attr = open_scalar_attribute(group, "version");
+    H5::Attribute version_attr = hdf5::open_scalar_attribute(group, "version");
     H5::StrType string_type(H5::PredType::C_S1, H5T_VARIABLE);
     std::string version;
     version_attr.read(string_type, version);
@@ -1763,25 +1763,18 @@ std::shared_ptr<Settings> Settings::from_hdf5(H5::Group& group) {
       H5::Group sub_group = group.openGroup(obj_name);
       bool is_algorithm_ref = false;
       if (sub_group.attrExists("__type__")) {
-        try {
-          H5::Attribute type_attr =
-              open_scalar_attribute(sub_group, "__type__");
-          H5::StrType attr_str_type = type_attr.getStrType();
-          size_t attr_size = attr_str_type.getSize();
-          std::vector<char> buffer(attr_size + 1, '\0');
-          type_attr.read(attr_str_type, buffer.data());
-          std::string type_str(buffer.data());
-          is_algorithm_ref = (type_str == "algorithm_ref");
-        } catch (...) {
-          // Not an algorithm_ref, fall through
-        }
+        H5::Attribute type_attr =
+            hdf5::open_scalar_attribute(sub_group, "__type__");
+        std::string type_str;
+        type_attr.read(type_attr.getStrType(), type_str);
+        is_algorithm_ref = (type_str == "algorithm_ref");
       }
 
       if (is_algorithm_ref) {
         std::string ref_type =
-            load_string_from_group(sub_group, "algorithm_type");
+            hdf5::load_string_from_group(sub_group, "algorithm_type");
         std::string ref_name =
-            load_string_from_group(sub_group, "algorithm_name");
+            hdf5::load_string_from_group(sub_group, "algorithm_name");
         std::shared_ptr<Settings> ref_settings;
         // type_fixed is ignored for backward compatibility with old files
         // Read nested settings if present
@@ -1804,7 +1797,7 @@ std::shared_ptr<Settings> Settings::from_hdf5(H5::Group& group) {
         for (hsize_t j = 0; j < num_desc; ++j) {
           std::string key = desc_group.getObjnameByIdx(j);
           settings->descriptions_[key] =
-              load_string_from_group(desc_group, key);
+              hdf5::load_string_from_group(desc_group, key);
         }
       } else if (obj_name == "_limits") {
         H5::Group limits_group = group.openGroup(obj_name);
@@ -1813,7 +1806,7 @@ std::shared_ptr<Settings> Settings::from_hdf5(H5::Group& group) {
           std::string key = limits_group.getObjnameByIdx(j);
           H5::DataSet dataset = limits_group.openDataSet(key);
           H5::DataType datatype = dataset.getDataType();
-          const auto dims = get_dataset_extents(dataset, 1);
+          const auto dims = hdf5::get_dataset_extents(dataset, 1);
 
           H5T_class_t type_class = datatype.getClass();
 
@@ -1839,7 +1832,7 @@ std::shared_ptr<Settings> Settings::from_hdf5(H5::Group& group) {
           } else if (type_class == H5T_STRING) {
             // Vector of strings
             settings->limits_[key] =
-                data::ListConstraint<std::string>{load_strings(dataset)};
+                data::ListConstraint<std::string>{hdf5::load_strings(dataset)};
           }
         }
       } else if (obj_name == "_documented") {
@@ -1847,7 +1840,7 @@ std::shared_ptr<Settings> Settings::from_hdf5(H5::Group& group) {
         hsize_t num_docs = doc_group.getNumObjs();
         for (hsize_t j = 0; j < num_docs; ++j) {
           std::string key = doc_group.getObjnameByIdx(j);
-          H5::DataSet dataset = open_scalar_dataset(doc_group, key);
+          H5::DataSet dataset = hdf5::open_scalar_dataset(doc_group, key);
           int bool_val;
           dataset.read(&bool_val, H5::PredType::NATIVE_INT);
           settings->documented_[key] = static_cast<bool>(bool_val);

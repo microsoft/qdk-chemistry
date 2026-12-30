@@ -70,7 +70,7 @@ SymmetryBlockedScalar<Scalar>::from_hdf5(H5::Group& group) {
         "SymmetryBlockedScalar HDF5 metadata dataset not found.");
   }
   return from_json(nlohmann::json::parse(
-      load_string_from_group(group, "symmetry_blocked_scalar_metadata")));
+      hdf5::load_string_from_group(group, "symmetry_blocked_scalar_metadata")));
 }
 
 template <class Scalar>

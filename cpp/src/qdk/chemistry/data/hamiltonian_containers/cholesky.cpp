@@ -620,7 +620,7 @@ CholeskyHamiltonianContainer::from_hdf5(H5::Group& group) {
     }
 
     H5::StrType string_type(H5::PredType::C_S1, H5T_VARIABLE);
-    H5::Attribute version_attr = open_scalar_attribute(group, "version");
+    H5::Attribute version_attr = hdf5::open_scalar_attribute(group, "version");
     std::string version_str;
     version_attr.read(string_type, version_str);
     validate_serialization_version(SERIALIZATION_VERSION, version_str);
@@ -630,13 +630,14 @@ CholeskyHamiltonianContainer::from_hdf5(H5::Group& group) {
 
     // Load core energy
     double core_energy;
-    open_scalar_attribute(metadata_group, "core_energy")
+    hdf5::open_scalar_attribute(metadata_group, "core_energy")
         .read(H5::PredType::NATIVE_DOUBLE, &core_energy);
 
     // Load Hamiltonian type
     HamiltonianType type = HamiltonianType::Hermitian;
     if (metadata_group.attrExists("type")) {
-      H5::Attribute type_attr = open_scalar_attribute(metadata_group, "type");
+      H5::Attribute type_attr =
+          hdf5::open_scalar_attribute(metadata_group, "type");
       std::string type_str;
       type_attr.read(type_attr.getStrType(), type_str);
       if (type_str == "NonHermitian") {

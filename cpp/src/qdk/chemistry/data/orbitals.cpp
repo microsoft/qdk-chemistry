@@ -1306,7 +1306,7 @@ std::shared_ptr<Orbitals> Orbitals::from_hdf5(H5::Group& group) {
     }
 
     H5::StrType string_type(H5::PredType::C_S1, H5T_VARIABLE);
-    H5::Attribute version_attr = open_scalar_attribute(group, "version");
+    H5::Attribute version_attr = hdf5::open_scalar_attribute(group, "version");
     std::string version_str;
     version_attr.read(string_type, version_str);
     validate_serialization_version(SERIALIZATION_VERSION, version_str);
@@ -1316,7 +1316,8 @@ std::shared_ptr<Orbitals> Orbitals::from_hdf5(H5::Group& group) {
     if (group.nameExists("metadata")) {
       H5::Group metadata_group = group.openGroup("metadata");
       if (metadata_group.attrExists("type")) {
-        H5::Attribute type_attr = open_scalar_attribute(metadata_group, "type");
+        H5::Attribute type_attr =
+            hdf5::open_scalar_attribute(metadata_group, "type");
         type_attr.read(string_type, type_name);
       }
     }
@@ -1330,7 +1331,8 @@ std::shared_ptr<Orbitals> Orbitals::from_hdf5(H5::Group& group) {
     bool restricted = false;
     try {
       H5::Group metadata_group = group.openGroup("metadata");
-      H5::DataSet ds = open_scalar_dataset(metadata_group, "is_restricted");
+      H5::DataSet ds =
+          hdf5::open_scalar_dataset(metadata_group, "is_restricted");
       // hbool_t is typically unsigned int (4 bytes) while C++ bool is 1 byte.
       // Reading into a bool* with NATIVE_HBOOL is UB; stage through hbool_t.
       hbool_t hb_restricted = 0;
@@ -1384,7 +1386,7 @@ std::shared_ptr<Orbitals> Orbitals::from_hdf5(H5::Group& group) {
     // present-but-empty active space (distinct from an absent one).
     if (!has_active_indices && group.nameExists("active_space_is_empty")) {
       H5::DataSet active_empty_dataset =
-          open_scalar_dataset(group, "active_space_is_empty");
+          hdf5::open_scalar_dataset(group, "active_space_is_empty");
       hbool_t active_space_is_empty = 0;
       active_empty_dataset.read(&active_space_is_empty,
                                 H5::PredType::NATIVE_HBOOL);
@@ -2265,7 +2267,7 @@ std::shared_ptr<ModelOrbitals> ModelOrbitals::from_hdf5(H5::Group& group) {
   try {
     // Check version first
     H5::StrType string_type(H5::PredType::C_S1, H5T_VARIABLE);
-    H5::Attribute version_attr = open_scalar_attribute(group, "version");
+    H5::Attribute version_attr = hdf5::open_scalar_attribute(group, "version");
     std::string version;
     version_attr.read(string_type, version);
     validate_serialization_version(SERIALIZATION_VERSION, version);
@@ -2277,7 +2279,7 @@ std::shared_ptr<ModelOrbitals> ModelOrbitals::from_hdf5(H5::Group& group) {
 
     // Load required data
     H5::DataSet orbitals_dataset =
-        open_scalar_dataset(metadata_group, "num_orbitals");
+        hdf5::open_scalar_dataset(metadata_group, "num_orbitals");
     unsigned num_orbitals;
     orbitals_dataset.read(&num_orbitals, H5::PredType::NATIVE_UINT);
 
@@ -2318,7 +2320,7 @@ std::shared_ptr<ModelOrbitals> ModelOrbitals::from_hdf5(H5::Group& group) {
     // files that encode an empty active space without zero-length datasets.
     if (!has_active && group.nameExists("active_space_is_empty")) {
       H5::DataSet active_empty_dataset =
-          open_scalar_dataset(group, "active_space_is_empty");
+          hdf5::open_scalar_dataset(group, "active_space_is_empty");
       hbool_t active_space_is_empty = 0;
       active_empty_dataset.read(&active_space_is_empty,
                                 H5::PredType::NATIVE_HBOOL);

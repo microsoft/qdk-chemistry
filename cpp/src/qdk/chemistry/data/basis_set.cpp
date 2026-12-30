@@ -1451,7 +1451,7 @@ std::shared_ptr<BasisSet> BasisSet::from_hdf5(H5::Group& group) {
     }
 
     H5::StrType string_type(H5::PredType::C_S1, H5T_VARIABLE);
-    H5::Attribute version_attr = open_scalar_attribute(group, "version");
+    H5::Attribute version_attr = hdf5::open_scalar_attribute(group, "version");
     std::string version_str;
     version_attr.read(string_type, version_str);
     const bool legacy_ecp = version_str == LEGACY_ECP_SERIALIZATION_VERSION;
@@ -1462,7 +1462,8 @@ std::shared_ptr<BasisSet> BasisSet::from_hdf5(H5::Group& group) {
     // Load metadata
     H5::Group metadata_group = group.openGroup("metadata");
 
-    H5::Attribute name_attr = open_scalar_attribute(metadata_group, "name");
+    H5::Attribute name_attr =
+        hdf5::open_scalar_attribute(metadata_group, "name");
     std::string name;
     name_attr.read(string_type, name);
 
@@ -1470,7 +1471,7 @@ std::shared_ptr<BasisSet> BasisSet::from_hdf5(H5::Group& group) {
     AOType atomic_orbital_type = AOType::Spherical;  // Default
     if (metadata_group.attrExists("atomic_orbital_type")) {
       H5::Attribute atomic_orbital_type_attr =
-          open_scalar_attribute(metadata_group, "atomic_orbital_type");
+          hdf5::open_scalar_attribute(metadata_group, "atomic_orbital_type");
       std::string atomic_orbital_type_str;
       atomic_orbital_type_attr.read(string_type, atomic_orbital_type_str);
       atomic_orbital_type =
@@ -1486,7 +1487,7 @@ std::shared_ptr<BasisSet> BasisSet::from_hdf5(H5::Group& group) {
 
       H5::DataSet atom_indices = shell_group.openDataSet("atom_indices");
       H5::DataSpace dataspace = atom_indices.getSpace();
-      const size_t num_shells = get_dataset_extents(atom_indices, 1)[0];
+      const size_t num_shells = hdf5::get_dataset_extents(atom_indices, 1)[0];
 
       if (num_shells > 0) {
         // Read data arrays
@@ -1515,7 +1516,7 @@ std::shared_ptr<BasisSet> BasisSet::from_hdf5(H5::Group& group) {
           H5::DataSet coefficients = shell_group.openDataSet("coefficients");
 
           H5::DataSpace exp_space = exponents.getSpace();
-          const auto exp_dims = get_dataset_extents(exponents, 1);
+          const auto exp_dims = hdf5::get_dataset_extents(exponents, 1);
 
           all_exponents.resize(exp_dims[0]);
           all_coefficients.resize(exp_dims[0]);
@@ -1564,7 +1565,8 @@ std::shared_ptr<BasisSet> BasisSet::from_hdf5(H5::Group& group) {
       H5::DataSet ecp_atom_indices =
           ecp_shell_group.openDataSet("atom_indices");
       H5::DataSpace ecp_dataspace = ecp_atom_indices.getSpace();
-      const size_t num_ecp_shells = get_dataset_extents(ecp_atom_indices, 1)[0];
+      const size_t num_ecp_shells =
+          hdf5::get_dataset_extents(ecp_atom_indices, 1)[0];
 
       if (num_ecp_shells > 0) {
         // Read data arrays
@@ -1597,7 +1599,7 @@ std::shared_ptr<BasisSet> BasisSet::from_hdf5(H5::Group& group) {
               ecp_shell_group.openDataSet("coefficients");
 
           H5::DataSpace ecp_exp_space = ecp_exponents.getSpace();
-          const auto ecp_exp_dims = get_dataset_extents(ecp_exponents, 1);
+          const auto ecp_exp_dims = hdf5::get_dataset_extents(ecp_exponents, 1);
 
           ecp_all_exponents.resize(ecp_exp_dims[0]);
           ecp_all_coefficients.resize(ecp_exp_dims[0]);
@@ -1658,7 +1660,8 @@ std::shared_ptr<BasisSet> BasisSet::from_hdf5(H5::Group& group) {
     std::vector<size_t> ecp_electrons;
 
     if (group.attrExists("ecp_name")) {
-      H5::Attribute ecp_name_attr = open_scalar_attribute(group, "ecp_name");
+      H5::Attribute ecp_name_attr =
+          hdf5::open_scalar_attribute(group, "ecp_name");
       ecp_name_attr.read(string_type, ecp_name);
     }
 
