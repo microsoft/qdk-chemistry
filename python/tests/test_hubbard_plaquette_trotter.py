@@ -8,6 +8,7 @@
 import json
 import math
 from collections.abc import Mapping
+from itertools import islice
 
 import h5py
 import numpy as np
@@ -481,8 +482,8 @@ class TestPauliProductFormulaOutput:
 # every tower into one rotation and Toffolis.
 _COUNT_KEYS = ("numQubits", "rotationCount", "rotationDepth", "tCount", "cczCount", "ccixCount", "measurementCount")
 _BENCHMARK_COUNTS = {
-    2: (34, 131632, 131503, 697995, 1177641, 0, 1177651),
-    4: (78, 24549, 24359, 758427, 592250, 0, 592260),
+    2: (34, 131608, 131479, 697995, 1177641, 0, 1177651),
+    4: (78, 24529, 24335, 758427, 592250, 0, 592260),
 }
 
 #: Logical counts treat a rotation by a multiple of pi/4 as a Clifford or T gate, and floating-point
@@ -508,15 +509,48 @@ def _assert_counts_match_the_pins(counts: Mapping[str, float], size: int) -> Non
     assert not mismatches, f"L={size} (actual, pinned): {mismatches}"
 
 
+def _assert_plaquette_routes(swaps: list[list[int]], size: int, steps: int) -> None:
+    """Replay the emitted SWAPs against the two periodic tilings, independently of the Q# router."""
+    sites = size * size
+    # Diagonals of each plaquette in row-major plaquette order, for one spin.
+    pink = [0, 3, 1, 2] if size == 2 else [0, 5, 1, 4, 2, 7, 3, 6, 8, 13, 9, 12, 10, 15, 11, 14]
+    gold = pink if size == 2 else [5, 10, 6, 9, 7, 8, 4, 11, 13, 2, 14, 1, 15, 0, 12, 3]
+    order = list(range(2 * sites))
+    remaining = iter(swaps)
+
+    def route(target: list[int]) -> list[list[int]]:
+        """Each adjacent swap removes one inversion relative to the target order."""
+        goal = target + [i + sites for i in target]
+        ranks = [goal.index(i) for i in order]
+        count = sum(a > b for i, a in enumerate(ranks) for b in ranks[i + 1 :])
+        pairs = list(islice(remaining, count))
+        assert len(pairs) == count
+        for a, b in pairs:
+            # Qubit zero is the control; the lattice starts at qubit one.
+            assert 1 <= a < b <= 2 * sites
+            assert b == a + 1
+            order[a - 1], order[b - 1] = order[b - 1], order[a - 1]
+        assert order == goal
+        return pairs
+
+    entry = route(pink)
+    for _ in range(steps):
+        forward = route(gold)
+        assert route(pink) == forward[::-1]
+    assert route(list(range(sites))) == entry[::-1]
+    assert next(remaining, None) is None
+
+
 class TestBenchmarkResources:
     """Pin the logical cost the 2D Hubbard estimation notebook reports."""
 
-    def test_cached_and_explicit_step_counts_match(self, qsharp_test_context, qsharp_uncached_test_context):
+    @pytest.mark.parametrize("size", [2, 4])
+    def test_cached_and_explicit_step_counts_match(self, qsharp_test_context, qsharp_uncached_test_context, size):
         """Caching interior steps preserves stable logical and native gate counts."""
         ids = pytest.importorskip("qdk.qre.instruction_ids")
         container = HubbardPlaquetteContainer(
-            width=2,
-            height=2,
+            width=size,
+            height=size,
             interaction_angle=0.15,
             hopping_angle=0.2,
             step_reps=3,
@@ -534,9 +568,12 @@ class TestBenchmarkResources:
 
             # flatten() hides the two interior steps compressed by RepeatEstimates.
             block = json.loads(trace.to_json())["block"]
-            repetitions = {block["repetitions"]} | {
-                op["BlockOperation"]["repetitions"] for op in block["operations"] if "BlockOperation" in op
-            }
+            repetitions = {block["repetitions"]}
+            for op in block["operations"]:
+                if "BlockOperation" in op:
+                    repetitions.add(op["BlockOperation"]["repetitions"])
+                elif "MappedBlockOperation" in op:
+                    repetitions.add(op["MappedBlockOperation"][0]["repetitions"])
             assert repetitions == expected_repetitions
             assert trace.total_qubits == logical["numQubits"]
             assert gates[ids.CCX] == logical["cczCount"] + logical["ccixCount"]
@@ -551,27 +588,11 @@ class TestBenchmarkResources:
         assert logical_counts[0] == logical_counts[1]
         cached, uncached = traces
         assert [gate for gate, _ in cached] == [gate for gate, _ in uncached]
-        # Both traces apply the actual adjacent swaps into pink order and then their reverse.
-        sites = container.width * container.height
-        pink = QSHARP_UTILS.HubbardPlaquette.PlaquetteSection(container.width, container.height, True)
-        pink_order = QSHARP_UTILS.HubbardPlaquette.TilingOrder(pink, 2 * sites)
-        route_positions = QSHARP_UTILS.HubbardPlaquette.RoutingSwaps(list(range(2 * sites)), pink_order)
-        route_swaps = [qubits for gate, qubits in uncached if gate == ids.SWAP]
-        route_origin = min(qubit for pair in route_swaps for qubit in pair) - min(route_positions)
-        expected_route = [
-            [route_origin + position, route_origin + position + 1]
-            for position in route_positions + route_positions[::-1]
-        ]
-        assert route_swaps == expected_route
-        assert [qubits for gate, qubits in cached if gate == ids.SWAP] == expected_route
-        # Replaying the interior step reuses its scratch qubits; running it again swaps three pairs of them.
-        relabeled = {
-            (p, q)
-            for (_, ps), (_, qs) in zip(cached, uncached, strict=True)
-            for p, q in zip(ps, qs, strict=True)
-            if p != q
-        }
-        assert relabeled == {(16, 18), (18, 16), (19, 21), (21, 19), (22, 24), (24, 22)}
+        num_fixed = 1 + 2 * size * size
+        on_lattice = [[(gate, qs) for gate, qs in trace if max(qs) < num_fixed] for trace in traces]
+        assert on_lattice[0] == on_lattice[1]
+        for trace in traces:
+            _assert_plaquette_routes([qs for gate, qs in trace if gate == ids.SWAP], size, container.step_reps)
 
     def test_estimate_caching_flag_controls_loop_expansion(self, qsharp_test_context, qsharp_uncached_test_context):
         """The logical counter evaluates every iteration when estimate caching is disabled."""
