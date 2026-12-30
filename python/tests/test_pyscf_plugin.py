@@ -1779,8 +1779,6 @@ class TestPyscfPlugin:
         active_orbitals = active_wfn.get_orbitals()
         act_a = spin_channel_indices(active_orbitals.active_indices(), axes.alpha())
         act_b = spin_channel_indices(active_orbitals.active_indices(), axes.beta())
-        inact_a = spin_channel_indices(active_orbitals.inactive_indices(), axes.alpha())
-        inact_b = spin_channel_indices(active_orbitals.inactive_indices(), axes.beta())
 
         assert act_a == act_b
         assert act_a == [1, 2, 3, 4, 5, 6]
@@ -1800,7 +1798,7 @@ class TestPyscfPlugin:
         )
         
 
-    def test_pyscf_dmet_selector_O2px_water_def2svp(self):
+    def test_pyscf_dmet_selector_o2px_water_def2svp(self):
             """Test PySCF DMET selector on water molecule with def2-svp basis."""
             water = create_water_structure()
             scf_solver = algorithms.create("scf_solver", "pyscf")
