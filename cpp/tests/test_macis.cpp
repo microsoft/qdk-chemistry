@@ -2,8 +2,12 @@
 // Licensed under the MIT License. See LICENSE.txt in the project root for
 // license information.
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <macis/csr_hamiltonian.hpp>
+#include <macis/hamiltonian_generator/double_loop.hpp>
+#include <macis/solvers/davidson.hpp>
 #include <qdk/chemistry/algorithms/hamiltonian.hpp>
 #include <qdk/chemistry/algorithms/mc.hpp>
 #include <qdk/chemistry/algorithms/pmc.hpp>
@@ -13,6 +17,9 @@
 #include <qdk/chemistry/data/orbitals.hpp>
 #include <qdk/chemistry/data/structure.hpp>
 #include <qdk/chemistry/utils/logger.hpp>
+#include <random>
+#include <sparsexx/matrix_types/dense_conversions.hpp>
+#include <sparsexx/util/submatrix.hpp>
 #include <string>
 
 #include "ut_common.hpp"
@@ -189,6 +196,238 @@ TEST_F(MacisAsciTest, BasicASCICalculation) {
   // ASCI with refinement converges to within ~1e-4 Eh of FCI;
   // tighter agreement requires the full C(6,3)^2 = 400 determinant space.
   EXPECT_NEAR(energy, -75.945290197648532, macis_params::energy_tol);
+}
+
+TEST_F(MacisAsciTest, BlockDavidsonWaterCASMultipleRoots) {
+  auto hamiltonian = hamiltonian_constructor_->run(orbitals_);
+  Eigen::MatrixXd one_body = std::get<0>(hamiltonian->get_one_body_integrals());
+  Eigen::VectorXd two_body = std::get<0>(hamiltonian->get_two_body_integrals());
+  const auto num_orbitals = one_body.rows();
+
+  using wfn_type = macis::wfn_t<64>;
+  macis::DoubleLoopHamiltonianGenerator<wfn_type> ham_gen(
+      macis::matrix_span<double>(one_body.data(), num_orbitals, num_orbitals),
+      macis::rank4_span<double>(two_body.data(), num_orbitals, num_orbitals,
+                                num_orbitals, num_orbitals));
+  // Water CAS(6,6), restricted to three alpha and three beta electrons.
+  auto dets = macis::generate_hilbert_space<wfn_type>(num_orbitals, 3, 3);
+  auto H = macis::make_csr_hamiltonian<int32_t>(dets.begin(), dets.end(),
+                                                ham_gen, 1e-14);
+  auto diagonal = sparsexx::extract_diagonal_elements(H);
+  const int64_t dimension = H.m();
+
+  Eigen::MatrixXd dense = Eigen::MatrixXd::Zero(dimension, dimension);
+  sparsexx::convert_to_dense(H, dense.data(), dimension);
+  Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> reference(
+      dense, Eigen::EigenvaluesOnly);
+  ASSERT_EQ(reference.info(), Eigen::Success);
+
+  constexpr int64_t block_size = 4;
+  constexpr int64_t n_roots = 4;
+  constexpr int64_t max_subspace = 40;
+  constexpr double residual_tolerance = 1e-8;
+  Eigen::MatrixXd eigenvectors(dimension, block_size);
+  std::mt19937 generator(42);
+  std::normal_distribution<double> distribution(0.0, 1.0);
+  for (Eigen::Index i = 0; i < eigenvectors.size(); ++i) {
+    eigenvectors.data()[i] = distribution(generator);
+  }
+
+  struct CountingOperator {
+    macis::SparseMatrixOperator<decltype(H)> op;
+    mutable size_t vectors_applied = 0;
+
+    void operator_action(size_t m, double alpha, const double* V, size_t LDV,
+                         double beta, double* AV, size_t LDAV) const {
+      vectors_applied += m;
+      op.operator_action(m, alpha, V, LDV, beta, AV, LDAV);
+    }
+  } op{macis::SparseMatrixOperator(H)};
+
+  auto [iterations, eigenvalues] = macis::block_davidson(
+      dimension, max_subspace, block_size, n_roots, op, diagonal.data(),
+      residual_tolerance, eigenvectors.data());
+
+  ASSERT_EQ(eigenvalues.size(), n_roots);
+  EXPECT_GT(iterations, 1);
+  // Applying more vectors than the subspace holds requires a restart.
+  EXPECT_GT(op.vectors_applied, max_subspace);
+  for (int64_t root = 0; root < n_roots; ++root) {
+    SCOPED_TRACE(root);
+    EXPECT_NEAR(eigenvalues[root], reference.eigenvalues()(root),
+                testing::ci_energy_tolerance);
+    EXPECT_LT((dense * eigenvectors.col(root) -
+               eigenvalues[root] * eigenvectors.col(root))
+                  .norm(),
+              residual_tolerance);
+  }
+  EXPECT_LT((eigenvectors.transpose() * eigenvectors -
+             Eigen::MatrixXd::Identity(n_roots, n_roots))
+                .norm(),
+            testing::wf_tolerance);
+}
+
+class BlockDavidsonTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    dense_ = Eigen::MatrixXd::Zero(H_.m(), H_.n());
+    sparsexx::convert_to_dense(H_, dense_.data(), H_.m());
+    reference_.compute(dense_, Eigen::EigenvaluesOnly);
+    ASSERT_EQ(reference_.info(), Eigen::Success);
+  }
+
+  sparsexx::csr_matrix<double, int32_t> H_{
+      5,
+      5,
+      {0, 1, 3, 5, 6, 7},
+      {0, 1, 2, 1, 2, 3, 4},
+      {-2.0, 1.0, 0.25, 0.25, 2.0, 3.0, 4.0}};
+  std::vector<double> diagonal_ = sparsexx::extract_diagonal_elements(H_);
+  Eigen::MatrixXd dense_;
+  Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> reference_;
+};
+
+TEST(BlockDavidsonOrthogonalizationTest, FiltersTinyCandidatesBeforeQR) {
+  Eigen::MatrixXd candidates = Eigen::MatrixXd::Zero(3, 3);
+  candidates.diagonal() << 1.0, 1e-14, 2.0;
+
+  const auto keep =
+      macis::block_two_pass_gs_qr(3, 0, nullptr, 3, 3, candidates.data(), 3);
+
+  ASSERT_EQ(keep, 2);
+  const auto accepted = candidates.leftCols(keep);
+  const Eigen::MatrixXd expected = Eigen::Vector3d(1.0, 0.0, 1.0).asDiagonal();
+  EXPECT_LT((accepted * accepted.transpose() - expected).norm(),
+            testing::wf_tolerance);
+  EXPECT_LT(
+      (accepted.transpose() * accepted - Eigen::Matrix2d::Identity()).norm(),
+      testing::wf_tolerance);
+}
+
+TEST(BlockDavidsonOrthogonalizationTest,
+     RejectsAllCandidatesAtOrBelowThreshold) {
+  constexpr double min_norm = 1e-6;
+  Eigen::Matrix2d candidates = Eigen::Matrix2d::Zero();
+  candidates.diagonal() << min_norm, 0.5 * min_norm;
+
+  EXPECT_EQ(macis::block_two_pass_gs_qr(2, 0, nullptr, 2, 2, candidates.data(),
+                                        2, min_norm),
+            0);
+}
+
+TEST(BlockDavidsonOrthogonalizationTest, FiltersTinyProjectedCandidates) {
+  const Eigen::Vector3d basis = Eigen::Vector3d::UnitX();
+  Eigen::MatrixXd candidates = Eigen::MatrixXd::Zero(3, 2);
+  candidates(0, 0) = 1.0;
+  candidates(1, 0) = 1e-14;
+  candidates(2, 1) = 1.0;
+
+  const auto keep = macis::block_two_pass_gs_qr(3, 1, basis.data(), 3, 2,
+                                                candidates.data(), 3);
+
+  ASSERT_EQ(keep, 1);
+  EXPECT_NEAR(candidates.col(0).norm(), 1.0, testing::wf_tolerance);
+  EXPECT_LT((candidates.col(0) - Eigen::Vector3d::UnitZ()).norm(),
+            testing::wf_tolerance);
+}
+
+TEST_F(BlockDavidsonTest, RejectsInsufficientExpansionCapacity) {
+  const std::pair<int64_t, int64_t> cases[] = {{3, 2}, {20, 3}};
+  for (auto [max_subspace, block_size] : cases) {
+    SCOPED_TRACE(::testing::Message()
+                 << "max_m=" << max_subspace << ", block_size=" << block_size);
+    Eigen::MatrixXd eigenvectors = Eigen::MatrixXd::Zero(H_.m(), block_size);
+    eigenvectors(0, 0) = 1.0;
+    eigenvectors(1, 1) = 1.0;
+    // Exclude e2 so the coupled e1 state requires subspace expansion.
+    if (block_size == 3) eigenvectors(3, 2) = 1.0;
+
+    EXPECT_THAT(
+        [&] {
+          macis::block_davidson(H_.m(), max_subspace, block_size, 2,
+                                macis::SparseMatrixOperator(H_),
+                                diagonal_.data(), 1e-8, eigenvectors.data());
+        },
+        ::testing::ThrowsMessage<std::runtime_error>(
+            ::testing::HasSubstr("max_m cannot accommodate")));
+  }
+}
+
+TEST_F(BlockDavidsonTest, MinimumSubspaceHandlesRankDeficientCorrections) {
+  constexpr int64_t block_size = 2;
+  constexpr int64_t n_roots = 2;
+  constexpr int64_t max_subspace = 2 * block_size;
+  Eigen::MatrixXd eigenvectors = Eigen::MatrixXd::Identity(H_.m(), block_size);
+
+  // The first guess is exact, so its zero residual makes corrections rank
+  // deficient.
+  auto [iterations, eigenvalues] =
+      macis::block_davidson(H_.m(), max_subspace, block_size, n_roots,
+                            macis::SparseMatrixOperator(H_), diagonal_.data(),
+                            1e-8, eigenvectors.data());
+
+  ASSERT_EQ(eigenvalues.size(), n_roots);
+  EXPECT_GT(iterations, 1);
+  for (int64_t root = 0; root < n_roots; ++root) {
+    SCOPED_TRACE(root);
+    EXPECT_NEAR(eigenvalues[root], reference_.eigenvalues()(root),
+                testing::ci_energy_tolerance);
+    EXPECT_LT((dense_ * eigenvectors.col(root) -
+               eigenvalues[root] * eigenvectors.col(root))
+                  .norm(),
+              testing::ci_energy_tolerance);
+  }
+  EXPECT_LT((eigenvectors.transpose() * eigenvectors -
+             Eigen::MatrixXd::Identity(n_roots, n_roots))
+                .norm(),
+            testing::wf_tolerance);
+}
+
+TEST_F(BlockDavidsonTest, RankDeficientInitialBlockUsesEffectiveCapacity) {
+  constexpr int64_t block_size = 4;
+  constexpr int64_t n_roots = 1;
+  constexpr int64_t max_subspace = 5;
+  Eigen::MatrixXd eigenvectors = Eigen::MatrixXd::Zero(H_.m(), block_size);
+  eigenvectors(0, 0) = 1.0;
+  eigenvectors(1, 0) = 1.0;
+  eigenvectors(2, 1) = 1.0;
+  eigenvectors(3, 1) = 1.0;
+  // Duplicate two independent guesses to give the four-column input rank two.
+  eigenvectors.col(2) = eigenvectors.col(0);
+  eigenvectors.col(3) = eigenvectors.col(1);
+
+  auto [iterations, eigenvalues] =
+      macis::block_davidson(H_.m(), max_subspace, block_size, n_roots,
+                            macis::SparseMatrixOperator(H_), diagonal_.data(),
+                            1e-8, eigenvectors.data());
+
+  ASSERT_EQ(eigenvalues.size(), n_roots);
+  EXPECT_GT(iterations, 1);
+  EXPECT_NEAR(eigenvalues[0], reference_.eigenvalues()(0),
+              testing::ci_energy_tolerance);
+  EXPECT_LT(
+      (dense_ * eigenvectors.col(0) - eigenvalues[0] * eigenvectors.col(0))
+          .norm(),
+      testing::ci_energy_tolerance);
+  EXPECT_NEAR(eigenvectors.col(0).norm(), 1.0, testing::wf_tolerance);
+}
+
+TEST_F(BlockDavidsonTest, FullSpaceInitialBlockNeedsNoExpansion) {
+  const int64_t dimension = H_.m();
+  Eigen::MatrixXd eigenvectors =
+      Eigen::MatrixXd::Identity(dimension, dimension);
+  auto [iterations, eigenvalues] =
+      macis::block_davidson(dimension, dimension, dimension, dimension,
+                            macis::SparseMatrixOperator(H_), diagonal_.data(),
+                            1e-8, eigenvectors.data());
+
+  ASSERT_EQ(eigenvalues.size(), dimension);
+  EXPECT_EQ(iterations, 1);
+  for (int64_t root = 0; root < dimension; ++root) {
+    SCOPED_TRACE(root);
+    EXPECT_NEAR(eigenvalues[root], reference_.eigenvalues()(root),
+                testing::ci_energy_tolerance);
+  }
 }
 
 TEST_F(MacisAsciTest, StandaloneMacisLoggersFlushAtTraceWhenTraceEnabled) {
