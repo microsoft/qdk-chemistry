@@ -566,8 +566,7 @@ LatticeGraph LatticeGraph::triangular(std::uint64_t nx, std::uint64_t ny,
   Eigen::SparseMatrix<double> adj(N, N);
   adj.setFromTriplets(triplets.begin(), triplets.end());
   adj.makeCompressed();
-  // No known deterministic coloring for triangular lattices with arbitrary
-  // periodic boundaries; use greedy with multiple trials instead.
+  // Use the seeded greedy search to handle arbitrary periodic boundaries.
   auto coloring = greedy_edge_coloring(adj, coloring_seed, 32);
   LatticeGraph g(std::move(adj), std::move(coloring));
   if (dfs_ordering) {
@@ -729,6 +728,45 @@ std::vector<std::pair<std::uint64_t, std::uint64_t>> undirected_edges(
   return edges;
 }
 
+// Draw uniformly from [0, bound) without a library-specific distribution.
+// Eigen's 32-bit storage indices limit single draws, and shuffle_edges
+// checks that paired draws also fit in one engine word.
+static std::uint64_t draw_index(std::mt19937& rng, std::uint64_t bound) {
+  constexpr std::uint64_t range = std::uint64_t{1} << 32;
+  // Multiply-high sampling: reject the excess outcomes in the low word.
+  std::uint64_t product;
+  std::uint32_t low;
+  do {
+    product = rng() * bound;
+    low = static_cast<std::uint32_t>(product);
+  } while (low < bound && low < range % bound);
+  return product >> 32;
+}
+
+// Forward Fisher-Yates with a fixed draw order across standard libraries.
+static void shuffle_edges(std::vector<std::size_t>& order, std::mt19937& rng) {
+  const auto n = order.size();
+  if (n < 2) return;
+  std::size_t i = 1;
+  // Preserve the paired draws used by recent libstdc++ when n^2 fits in
+  // one engine word. Each pair encodes two independent swap indices.
+  if (n <= std::mt19937::max() / n) {
+    if (n % 2 == 0) {
+      std::swap(order[1], order[draw_index(rng, 2)]);
+      ++i;
+    }
+    for (; i < n; i += 2) {
+      const auto pair = draw_index(rng, (i + 1) * (i + 2));
+      std::swap(order[i], order[pair / (i + 2)]);
+      std::swap(order[i + 1], order[pair % (i + 2)]);
+    }
+  } else {
+    for (; i < n; ++i) {
+      std::swap(order[i], order[draw_index(rng, i + 1)]);
+    }
+  }
+}
+
 // Greedy edge coloring: place each edge in the lowest-index color whose
 // vertices do not already touch that color.  Optionally retry with shuffled
 // edge orders and keep the result with fewest colors.
@@ -763,7 +801,7 @@ static EdgeColoring color_edges(
 
   for (int trial = 0; trial < trials; ++trial) {
     if (trial > 0) {
-      std::shuffle(order.begin(), order.end(), rng);
+      shuffle_edges(order, rng);
     }
     std::fill(vertex_used.begin(), vertex_used.end(), 0);
     int max_color = -1;
