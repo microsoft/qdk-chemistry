@@ -119,7 +119,7 @@ class PyscfDMET(ActiveSpaceSelector):
             # Convert QDK/Chemistry -> PySCF SCF object
             orbitals = wavefunction.get_orbitals()
             alpha_occs, beta_occs = wavefunction.get_total_orbital_occupations()
-            open_shell = np.any(alpha_occs != beta_occs)
+
             if orbitals.is_restricted():
                 mf = orbitals_to_scf(orbitals, alpha_occs, beta_occs)
                 mol = mf.mol
@@ -180,8 +180,8 @@ class PyscfDMET(ActiveSpaceSelector):
             inactive_indices = list(range(n_inactive_occ))
 
             nmo = mo_coeff.shape[1]
-            active_sbid = spin_index_set(nmo, active_indices, active_indices, equivalent=not open_shell)
-            inactive_sbid = spin_index_set(nmo, inactive_indices, inactive_indices, equivalent=not open_shell)
+            active_sbid = spin_index_set(nmo, active_indices, active_indices, equivalent=True)
+            inactive_sbid = spin_index_set(nmo, inactive_indices, inactive_indices, equivalent=True)
 
             active_orbitals = Orbitals(
                    mo_coeff,
