@@ -12,7 +12,7 @@ The module contains:
 
 References
 ----------
->>> from qdk_chemistry.plugins.pyscf.active_space import PyscfAVAS
+>>> from qdk_chemistry.plugins.pyscf.active_space_avas import PyscfAVAS
 >>> avas_selector = PyscfAVAS()
 >>> avas_selector.settings().set("ao_labels", ["Fe 3d", "Fe 4d"])
 >>> active_orbitals = avas_selector.run(molecular_orbitals)

@@ -619,7 +619,7 @@ def available(algorithm_type: str | None = None) -> dict[str, list[str]] | list[
         >>> # Check what active space selectors are available
         >>> selectors = registry.available("active_space_selector")
         >>> print(selectors)
-        ['pyscf_avas', 'qdk_occupation', 'qdk_autocas_eos', 'qdk_autocas', 'qdk_valence']
+        ['pyscf_avas', 'pyscf_dmet', 'qdk_occupation', 'qdk_autocas_eos', 'qdk_autocas', 'qdk_valence']
 
     """
     if algorithm_type is None:

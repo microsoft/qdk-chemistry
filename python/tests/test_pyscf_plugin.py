@@ -174,6 +174,9 @@ class TestPyscfPlugin:
         available_selectors = algorithms.available("active_space_selector")
         assert "pyscf_avas" in available_selectors
 
+        available_selectors = algorithms.available("active_space_selector")
+        assert "pyscf_dmet" in available_selectors
+
         available_stability_checkers = algorithms.available("stability_checker")
         assert "pyscf" in available_stability_checkers
 
@@ -200,6 +203,11 @@ class TestPyscfPlugin:
         """Test creating PySCF AVAS Active Space Selector."""
         avas_selector = algorithms.create("active_space_selector", "pyscf_avas")
         assert avas_selector is not None
+
+    def test_pyscf_dmet_selector_creation(self):
+        """Test creating PySCF DMET Active Space Selector."""
+        dmet_selector = algorithms.create("active_space_selector", "pyscf_dmet")
+        assert dmet_selector is not None
 
     def test_pyscf_cc_calculator(self):
         """Test creating PySCF Coupled Cluster module."""
@@ -423,6 +431,25 @@ class TestPyscfPlugin:
         """Test PySCF AVAS selector settings interface."""
         avas_selector = algorithms.create("active_space_selector", "pyscf_avas")
         settings = avas_selector.settings()
+
+        # Test that settings object exists
+        assert settings is not None
+
+        ao_labels = settings.get("ao_labels")
+        assert len(ao_labels) == 0
+
+        canonicalize = settings.get("canonicalize")
+        assert canonicalize is False
+
+        ref_labels = ["1s", "2s", "2p"]
+        settings.set("ao_labels", ref_labels)
+        ao_labels = settings.get("ao_labels")
+        assert ao_labels == ref_labels
+
+    def test_pyscf_dmet_selector_settings(self):
+        """Test PySCF DMET selector settings interface."""
+        dmet_selector = algorithms.create("active_space_selector", "pyscf_dmet")
+        settings = dmet_selector.settings()
 
         # Test that settings object exists
         assert settings is not None
@@ -1736,6 +1763,144 @@ class TestPyscfPlugin:
         act_b = spin_channel_indices(active_orbitals.active_indices(), axes.beta())
         assert act_a == act_b
         assert act_a == [2, 3, 4, 5, 6, 7, 8, 9]
+
+    def test_pyscf_dmet_selector_water_def2svp(self):
+        """Test PySCF DMET selector on water molecule with def2-svp basis."""
+        water = create_water_structure()
+        scf_solver = algorithms.create("scf_solver", "pyscf")
+
+        _, wavefunction = scf_solver.run(water, 0, 1, "def2-svp")
+
+        # Select active space using DMET
+        dmet_selector = algorithms.create("active_space_selector", "pyscf_dmet")
+        dmet_selector.settings().set("ao_labels", ["O 2s", "O 2p", "H 1s"])
+        active_wfn = dmet_selector.run(wavefunction)
+
+        active_orbitals = active_wfn.get_orbitals()
+        act_a = spin_channel_indices(active_orbitals.active_indices(), axes.alpha())
+        act_b = spin_channel_indices(active_orbitals.active_indices(), axes.beta())
+
+        assert act_a == act_b
+        assert act_a == [1, 2, 3, 4, 5, 6]
+
+        active_occ_a, active_occ_b = active_wfn.get_total_orbital_occupations()
+        assert np.isclose(np.sum(active_occ_a[act_a]), 4.0)
+        assert np.isclose(np.sum(active_occ_b[act_b]), 4.0)
+        assert np.isclose(np.sum(active_occ_a), 5.0)
+        assert np.isclose(np.sum(active_occ_b), 5.0)
+
+        occ_a, occ_b = wavefunction.get_total_orbital_occupations()
+        assert np.isclose(
+            np.sum(occ_a), 5.0, rtol=float_comparison_relative_tolerance, atol=float_comparison_absolute_tolerance
+        )
+        assert np.allclose(
+            occ_a, occ_b, rtol=float_comparison_relative_tolerance, atol=float_comparison_absolute_tolerance
+        )
+        
+
+    def test_pyscf_dmet_selector_o2px_water_def2svp(self):
+            """Test PySCF DMET selector on water molecule with def2-svp basis."""
+            water = create_water_structure()
+            scf_solver = algorithms.create("scf_solver", "pyscf")
+    
+            _, wavefunction = scf_solver.run(water, 0, 1, "def2-svp")
+    
+            # Select active space using DMET
+            dmet_selector = algorithms.create("active_space_selector", "pyscf_dmet")
+            dmet_selector.settings().set("ao_labels", ["O 2px"])
+            active_wfn = dmet_selector.run(wavefunction)
+    
+            active_orbitals = active_wfn.get_orbitals()
+            act_a = spin_channel_indices(active_orbitals.active_indices(), axes.alpha())
+            act_b = spin_channel_indices(active_orbitals.active_indices(), axes.beta())
+            assert act_a == act_b
+            assert act_a == [4, 5]
+    
+            active_occ_a, active_occ_b = active_wfn.get_total_orbital_occupations()
+            assert np.isclose(np.sum(active_occ_a[act_a]), 1.0)
+            assert np.isclose(np.sum(active_occ_b[act_b]), 1.0)
+            assert np.isclose(np.sum(active_occ_a), 5.0)
+            assert np.isclose(np.sum(active_occ_b), 5.0)
+    
+            occ_a, occ_b = wavefunction.get_total_orbital_occupations()
+            assert np.isclose(
+                np.sum(occ_a), 5.0, rtol=float_comparison_relative_tolerance, atol=float_comparison_absolute_tolerance
+            )
+            assert np.allclose(
+                occ_a, occ_b, rtol=float_comparison_relative_tolerance, atol=float_comparison_absolute_tolerance
+            )
+    
+            active_det = active_wfn.get_active_determinants()[0]
+            config = active_det.to_string()
+    
+            nalpha = config.count("u") + config.count("2")
+            nbeta = config.count("d") + config.count("2")
+    
+            print("Configuration:", config)
+            print("Configuration length:", len(config))
+            print("Active indices:", active_orbitals.active_indices())
+            print("Inactive indices:", active_orbitals.inactive_indices())
+            print("Orbital occupations:", active_occ_a, active_occ_b)
+    
+            assert len(config) == 4
+            assert nalpha == 1
+            assert nbeta == 1
+    
+            total_det = active_wfn.get_total_determinant(active_det)
+            total_config = total_det.to_string()
+    
+            total_nalpha = total_config.count("u") + total_config.count("2")
+            total_nbeta = total_config.count("d") + total_config.count("2")
+    
+            assert total_nalpha == 5
+            assert total_nbeta == 5
+
+    def test_pyscf_dmet_selector_water_def2svp_aolabelsdigits(self):
+        """Test PySCF DMET selector on water molecule with def2-svp basis."""
+        water = create_water_structure()
+        scf_solver = algorithms.create("scf_solver", "pyscf")
+    
+        _, wavefunction = scf_solver.run(water, 0, 1, "def2-svp")
+    
+        # Select active space using DMET
+        dmet_selector = algorithms.create("active_space_selector", "pyscf_dmet")
+        dmet_selector.settings().set("ao_labels", ["O 2s", "O 2p", "H1 1s", "H2 1s"])
+        active_wfn = dmet_selector.run(wavefunction)
+    
+        active_orbitals = active_wfn.get_orbitals()
+        act_a = spin_channel_indices(active_orbitals.active_indices(), axes.alpha())
+        act_b = spin_channel_indices(active_orbitals.active_indices(), axes.beta())
+        assert act_a == act_b
+        assert act_a == [1, 2, 3, 4, 5, 6]
+
+    def test_pyscf_dmet_selector_o2_triplet_def2svp(self):
+        """Test PySCF DMET selector on O2 molecule (triplet ROHF) with def2-svp basis."""
+        o2 = create_o2_structure()
+        scf_solver = algorithms.create("scf_solver", "pyscf")
+        scf_solver.settings().set("scf_type", "restricted")
+
+        _, wavefunction = scf_solver.run(o2, 0, 3, "def2-svp")
+
+        # Select active space using DMET
+        dmet_selector = algorithms.create("active_space_selector", "pyscf_dmet")
+        dmet_selector.settings().set("ao_labels", ["O 2s", "O 2p"])
+        active_wfn = dmet_selector.run(wavefunction)
+
+        active_orbitals = active_wfn.get_orbitals()
+        act_a = spin_channel_indices(active_orbitals.active_indices(), axes.alpha())
+        act_b = spin_channel_indices(active_orbitals.active_indices(), axes.beta())
+        assert act_a == act_b
+        assert act_a == [2, 3, 4, 5, 6, 7, 8, 9, 10]
+
+        active_occ_a, active_occ_b = active_wfn.get_total_orbital_occupations()
+
+        # Active-space electron populations
+        assert np.isclose(np.sum(active_occ_a[act_a]), 7.0)
+        assert np.isclose(np.sum(active_occ_b[act_b]), 5.0)
+
+        # Total electron populations, including inactive orbitals
+        assert np.isclose(np.sum(active_occ_a), 9.0)
+        assert np.isclose(np.sum(active_occ_b), 7.0)
 
     def test_pyscf_ccsd_water_def2svp(self):
         """Test PySCF CCSD on water with def2-svp basis."""
