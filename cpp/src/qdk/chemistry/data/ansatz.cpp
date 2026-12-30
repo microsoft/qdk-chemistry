@@ -13,6 +13,7 @@
 
 #include "filename_utils.hpp"
 #include "hdf5_error_handling.hpp"
+#include "hdf5_serialization.hpp"
 #include "json_serialization.hpp"
 
 namespace qdk::chemistry::data {
@@ -814,7 +815,7 @@ std::shared_ptr<Ansatz> Ansatz::from_hdf5(H5::Group& group) {
     }
 
     H5::StrType string_type(H5::PredType::C_S1, H5T_VARIABLE);
-    H5::Attribute version_attr = group.openAttribute("version");
+    H5::Attribute version_attr = hdf5::open_scalar_attribute(group, "version");
     std::string version_str;
     version_attr.read(string_type, version_str);
     validate_serialization_version(SERIALIZATION_VERSION, version_str);
@@ -824,7 +825,7 @@ std::shared_ptr<Ansatz> Ansatz::from_hdf5(H5::Group& group) {
       throw std::runtime_error("HDF5 group missing required 'type' attribute");
     }
 
-    H5::Attribute type_attr = group.openAttribute("type");
+    H5::Attribute type_attr = hdf5::open_scalar_attribute(group, "type");
     std::string type_str;
     type_attr.read(string_type, type_str);
 

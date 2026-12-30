@@ -8,6 +8,8 @@
 #include <qdk/chemistry/utils/logger.hpp>
 #include <sstream>
 
+#include "hdf5_serialization.hpp"
+
 namespace qdk::chemistry::data {
 
 // ---- Internal helpers ------------------------------------------------------
@@ -325,22 +327,20 @@ Configuration Configuration::from_hdf5(H5::Group& group) {
   try {
     H5::DataSet dataset = group.openDataSet("configuration");
 
-    H5::Attribute orb_attr = dataset.openAttribute("orbital_capacity");
+    H5::Attribute orb_attr =
+        hdf5::open_scalar_attribute(dataset, "orbital_capacity");
     hsize_t orbital_capacity;
     orb_attr.read(H5::PredType::NATIVE_HSIZE, &orbital_capacity);
 
     // Legacy files lack bits_per_mode — default to 2 (spin-½).
     uint8_t bpm = 2;
     if (dataset.attrExists("bits_per_mode")) {
-      H5::Attribute bpm_attr = dataset.openAttribute("bits_per_mode");
+      H5::Attribute bpm_attr =
+          hdf5::open_scalar_attribute(dataset, "bits_per_mode");
       bpm_attr.read(H5::PredType::NATIVE_UINT8, &bpm);
     }
 
-    H5::DataSpace dataspace = dataset.getSpace();
-    hsize_t packed_size;
-    dataspace.getSimpleExtentDims(&packed_size);
-
-    std::vector<uint8_t> packed_data(packed_size);
+    std::vector<uint8_t> packed_data(hdf5::get_dataset_extents(dataset, 1)[0]);
     dataset.read(packed_data.data(), H5::PredType::NATIVE_UINT8);
     dataset.close();
 

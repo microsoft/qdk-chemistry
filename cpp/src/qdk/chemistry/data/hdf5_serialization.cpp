@@ -4,11 +4,134 @@
 
 #include "hdf5_serialization.hpp"
 
+#include <algorithm>
 #include <complex>
+#include <cstddef>
+#include <cstdlib>
+#include <limits>
 #include <qdk/chemistry/utils/logger.hpp>
+#include <set>
+#include <stdexcept>
 #include <variant>
 
 namespace qdk::chemistry::data {
+
+namespace detail {
+
+// Complex numbers are stored as a compound with the members "r" and "i".
+static bool holds_complex_numbers(const H5::DataSet& dataset) {
+  if (dataset.getTypeClass() != H5T_COMPOUND) return false;
+  const H5::CompType type = dataset.getCompType();
+  std::set<std::string> members;
+  for (int i = 0; i < type.getNmembers(); ++i) {
+    members.insert(type.getMemberName(i));
+  }
+  return members.contains("r") && members.contains("i");
+}
+
+}  // namespace detail
+
+namespace hdf5 {
+
+std::vector<hsize_t> get_dataset_extents(const H5::DataSet& dataset, int rank) {
+  QDK_LOG_TRACE_ENTERING();
+  const H5::DataSpace dataspace = dataset.getSpace();
+  if (dataspace.getSimpleExtentNdims() != rank) {
+    throw std::runtime_error("HDF5 dataset '" + dataset.getObjName() +
+                             "' must have rank " + std::to_string(rank));
+  }
+  std::vector<hsize_t> extents(rank);
+  dataspace.getSimpleExtentDims(extents.data());
+
+  constexpr hsize_t max_size = std::numeric_limits<std::ptrdiff_t>::max();
+  hsize_t size = 1;
+  for (const hsize_t extent : extents) {
+    if (extent > max_size / std::max<hsize_t>(size, 1)) {
+      throw std::runtime_error("HDF5 dataset '" + dataset.getObjName() +
+                               "' is too large");
+    }
+    size *= extent;
+  }
+  return extents;
+}
+
+H5::Attribute open_scalar_attribute(const H5::H5Object& object,
+                                    const std::string& attribute_name) {
+  QDK_LOG_TRACE_ENTERING();
+  H5::Attribute attribute = object.openAttribute(attribute_name);
+  bool has_value = attribute.getSpace().getSimpleExtentNpoints() == 1;
+  if (has_value && attribute.getDataType().isVariableStr()) {
+    // A string that was never set reads as a null pointer
+    char* text = nullptr;
+    attribute.read(attribute.getDataType(), &text);
+    has_value = text != nullptr;
+    std::free(text);
+  }
+  if (!has_value) {
+    throw std::runtime_error("HDF5 attribute '" + attribute_name +
+                             "' must hold exactly one value");
+  }
+  return attribute;
+}
+
+H5::DataSet open_scalar_dataset(const H5::Group& group,
+                                const std::string& dataset_name) {
+  QDK_LOG_TRACE_ENTERING();
+  H5::DataSet dataset = group.openDataSet(dataset_name);
+  if (dataset.getSpace().getSimpleExtentNpoints() != 1) {
+    throw std::runtime_error("HDF5 dataset '" + dataset_name +
+                             "' must hold exactly one element");
+  }
+  return dataset;
+}
+
+std::vector<std::string> load_strings(const H5::DataSet& dataset) {
+  QDK_LOG_TRACE_ENTERING();
+  if (dataset.getTypeClass() != H5T_STRING) {
+    throw std::runtime_error("HDF5 dataset '" + dataset.getObjName() +
+                             "' must hold strings");
+  }
+  const H5::DataType type = dataset.getDataType();
+  const size_t count = dataset.getSpace().getSimpleExtentNpoints();
+  std::vector<std::string> strings;
+  if (type.isVariableStr()) {
+    std::vector<char*> texts(count);
+    dataset.read(texts.data(), type);
+    bool all_set = true;
+    for (char* text : texts) {
+      // A string that was never set reads as a null pointer
+      all_set = all_set && text != nullptr;
+      strings.emplace_back(text != nullptr ? text : "");
+      std::free(text);
+    }
+    if (!all_set) {
+      throw std::runtime_error("HDF5 dataset '" + dataset.getObjName() +
+                               "' has a string that was never set");
+    }
+  } else {
+    const size_t length = type.getSize();
+    if (count > std::numeric_limits<std::ptrdiff_t>::max() /
+                    std::max<size_t>(length, 1)) {
+      throw std::runtime_error("HDF5 dataset '" + dataset.getObjName() +
+                               "' is too large");
+    }
+    std::vector<char> text(count * length);
+    dataset.read(text.data(), type);
+    for (size_t i = 0; i < count; ++i) {
+      const auto begin = text.begin() + i * length;
+      strings.emplace_back(begin, std::find(begin, begin + length, '\0'));
+    }
+  }
+  return strings;
+}
+
+std::string load_string_from_group(const H5::Group& group,
+                                   const std::string& dataset_name) {
+  QDK_LOG_TRACE_ENTERING();
+  return load_strings(open_scalar_dataset(group, dataset_name)).front();
+}
+
+}  // namespace hdf5
 
 void save_matrix_to_hdf5(H5::H5File& file, const std::string& dataset_name,
                          const Eigen::MatrixXd& matrix) {
@@ -35,9 +158,7 @@ Eigen::MatrixXd load_matrix_from_hdf5(H5::H5File& file,
                                       const std::string& dataset_name) {
   QDK_LOG_TRACE_ENTERING();
   H5::DataSet dataset = file.openDataSet(dataset_name);
-  H5::DataSpace dataspace = dataset.getSpace();
-  hsize_t dims[2];
-  dataspace.getSimpleExtentDims(dims);
+  const auto dims = hdf5::get_dataset_extents(dataset, 2);
   Eigen::MatrixXd matrix(dims[0], dims[1]);
   dataset.read(matrix.data(), H5::PredType::NATIVE_DOUBLE);
   return matrix;
@@ -47,9 +168,7 @@ Eigen::VectorXd load_vector_from_hdf5(H5::H5File& file,
                                       const std::string& dataset_name) {
   QDK_LOG_TRACE_ENTERING();
   H5::DataSet dataset = file.openDataSet(dataset_name);
-  H5::DataSpace dataspace = dataset.getSpace();
-  hsize_t dims[1];
-  dataspace.getSimpleExtentDims(dims);
+  const auto dims = hdf5::get_dataset_extents(dataset, 1);
   Eigen::VectorXd vector(dims[0]);
   dataset.read(vector.data(), H5::PredType::NATIVE_DOUBLE);
   return vector;
@@ -66,8 +185,7 @@ VectorVariant load_vector_variant_from_group(H5::Group& grp,
       H5::DataSpace dataspace = dataset.getSpace();
       hsize_t dim = dataspace.getSimpleExtentNpoints();
 
-      H5::DataType datatype = dataset.getDataType();
-      if (datatype.getClass() != H5T_COMPOUND) {
+      if (!detail::holds_complex_numbers(dataset)) {
         throw std::runtime_error(
             "Expected complex compound type in HDF5 "
             "dataset. Error reading dataset: " +
@@ -104,12 +222,9 @@ MatrixVariant load_matrix_variant_from_group(H5::Group& grp,
   if (grp.nameExists(name)) {
     if (is_complex) {
       H5::DataSet dataset = grp.openDataSet(name);
-      H5::DataSpace dataspace = dataset.getSpace();
-      hsize_t dims[2];
-      dataspace.getSimpleExtentDims(dims);
+      const auto dims = hdf5::get_dataset_extents(dataset, 2);
 
-      H5::DataType datatype = dataset.getDataType();
-      if (datatype.getClass() != H5T_COMPOUND) {
+      if (!detail::holds_complex_numbers(dataset)) {
         throw std::runtime_error(
             "Expected complex compound type in HDF5 coefficients "
             "dataset. Error reading dataset: " +
@@ -126,9 +241,7 @@ MatrixVariant load_matrix_variant_from_group(H5::Group& grp,
       matrix_var = matrix_c;
     } else {
       H5::DataSet dataset = grp.openDataSet(name);
-      H5::DataSpace dataspace = dataset.getSpace();
-      hsize_t dims[2];
-      dataspace.getSimpleExtentDims(dims);
+      const auto dims = hdf5::get_dataset_extents(dataset, 2);
 
       Eigen::MatrixXd matrix_r(dims[0], dims[1]);
       dataset.read(matrix_r.data(), H5::PredType::NATIVE_DOUBLE);
@@ -199,9 +312,7 @@ Eigen::MatrixXd load_matrix_from_group(H5::Group& group,
                                        const std::string& dataset_name) {
   QDK_LOG_TRACE_ENTERING();
   H5::DataSet dataset = group.openDataSet(dataset_name);
-  H5::DataSpace dataspace = dataset.getSpace();
-  hsize_t dims[2];
-  dataspace.getSimpleExtentDims(dims);
+  const auto dims = hdf5::get_dataset_extents(dataset, 2);
   Eigen::MatrixXd matrix(dims[0], dims[1]);
   dataset.read(matrix.data(), H5::PredType::NATIVE_DOUBLE);
   return matrix;
@@ -211,9 +322,7 @@ Eigen::VectorXd load_vector_from_group(H5::Group& group,
                                        const std::string& dataset_name) {
   QDK_LOG_TRACE_ENTERING();
   H5::DataSet dataset = group.openDataSet(dataset_name);
-  H5::DataSpace dataspace = dataset.getSpace();
-  hsize_t dims[1];
-  dataspace.getSimpleExtentDims(dims);
+  const auto dims = hdf5::get_dataset_extents(dataset, 1);
   Eigen::VectorXd vector(dims[0]);
   dataset.read(vector.data(), H5::PredType::NATIVE_DOUBLE);
   return vector;
@@ -223,9 +332,7 @@ std::vector<size_t> load_size_vector_from_group(
     H5::Group& group, const std::string& dataset_name) {
   QDK_LOG_TRACE_ENTERING();
   H5::DataSet dataset = group.openDataSet(dataset_name);
-  H5::DataSpace dataspace = dataset.getSpace();
-  hsize_t dims[1];
-  dataspace.getSimpleExtentDims(dims);
+  const auto dims = hdf5::get_dataset_extents(dataset, 1);
   std::vector<size_t> vector(dims[0]);
   static_assert(sizeof(size_t) == 8);
   if (!vector.empty()) {

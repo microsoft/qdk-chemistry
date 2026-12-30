@@ -902,6 +902,38 @@ TEST_F(SettingsTest, VectorElementOutOfRangeErrors) {
   });
 }
 
+TEST_F(SettingsTest, LimitsSurviveSerialization) {
+  struct LimitedSettings : Settings {
+    LimitedSettings() {
+      set_default("int_bounds", std::int64_t{1}, std::nullopt,
+                  Constraint{BoundConstraint<std::int64_t>{0, 5}});
+      set_default("real_bounds", 0.5, std::nullopt,
+                  Constraint{BoundConstraint<double>{0.0, 1.0}});
+      set_default("int_list", std::int64_t{1}, std::nullopt,
+                  Constraint{ListConstraint<std::int64_t>{{1, 2, 4}}});
+      set_default("two_strings", std::string("a"), std::nullopt,
+                  Constraint{ListConstraint<std::string>{{"a", "b"}}});
+      set_default("three_strings", std::string("a"), std::nullopt,
+                  Constraint{ListConstraint<std::string>{{"a", "b", ""}}});
+    }
+  };
+  const LimitedSettings settings;
+  const auto json = settings.to_json();
+  const std::string filename = "test_limits.settings.h5";
+  settings.to_hdf5_file(filename);
+  const auto from_hdf5 = Settings::from_hdf5_file(filename);
+  std::filesystem::remove(filename);
+  for (const auto& loaded : {Settings::from_json(json), from_hdf5}) {
+    for (const auto& key : settings.keys()) {
+      ASSERT_TRUE(loaded->has_limits(key)) << key;
+      EXPECT_EQ(loaded->get_limits(key).index(),
+                settings.get_limits(key).index())
+          << key;
+    }
+    EXPECT_EQ(loaded->to_json().at("_limits"), json.at("_limits"));
+  }
+}
+
 // Test metadata functions (descriptions, limits, documented flag)
 TEST_F(SettingsTest, MetadataFunctions) {
   // Create a test settings class with metadata

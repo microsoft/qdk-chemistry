@@ -6,6 +6,7 @@
 
 #include <qdk/chemistry/data/symmetry/symmetry_blocked_sparse_map.hpp>
 
+#include "../hdf5_serialization.hpp"
 #include "../json_serialization.hpp"
 
 namespace qdk::chemistry::data {
@@ -19,15 +20,6 @@ static void write_sparse_map_string_dataset(H5::Group& group,
   H5::DataSpace scalar_space(H5S_SCALAR);
   auto dataset = group.createDataSet(name, str_type, scalar_space);
   dataset.write(payload, str_type);
-}
-
-static std::string read_sparse_map_string_dataset(H5::Group& group,
-                                                  const std::string& name) {
-  H5::StrType str_type(H5::PredType::C_S1, H5T_VARIABLE);
-  auto dataset = group.openDataSet(name);
-  std::string payload;
-  dataset.read(payload, str_type);
-  return payload;
 }
 
 }  // namespace detail
@@ -101,7 +93,7 @@ SymmetryBlockedSparseMap<Rank, Scalar>::from_hdf5(H5::Group& group) {
     throw std::runtime_error(
         "SymmetryBlockedSparseMap HDF5 metadata dataset not found.");
   }
-  auto metadata = nlohmann::json::parse(detail::read_sparse_map_string_dataset(
+  auto metadata = nlohmann::json::parse(hdf5::load_string_from_group(
       group, "symmetry_blocked_sparse_map_metadata"));
   return from_json(metadata);
 }

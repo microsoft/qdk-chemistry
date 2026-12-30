@@ -926,7 +926,7 @@ void WavefunctionContainer::_deserialize_rdms_from_hdf5(H5::Group& group) {
   if (rdms.nameExists("one_rdm_spin_traced")) {
     hbool_t complex = 0;
     if (rdms.attrExists("is_one_rdm_spin_traced_complex")) {
-      rdms.openAttribute("is_one_rdm_spin_traced_complex")
+      hdf5::open_scalar_attribute(rdms, "is_one_rdm_spin_traced_complex")
           .read(H5::PredType::NATIVE_HBOOL, &complex);
     }
     _one_rdm_spin_traced =
@@ -936,7 +936,7 @@ void WavefunctionContainer::_deserialize_rdms_from_hdf5(H5::Group& group) {
   if (rdms.nameExists("two_rdm_spin_traced")) {
     hbool_t complex = 0;
     if (rdms.attrExists("is_two_rdm_spin_traced_complex")) {
-      rdms.openAttribute("is_two_rdm_spin_traced_complex")
+      hdf5::open_scalar_attribute(rdms, "is_two_rdm_spin_traced_complex")
           .read(H5::PredType::NATIVE_HBOOL, &complex);
     }
     _two_rdm_spin_traced =
@@ -946,7 +946,7 @@ void WavefunctionContainer::_deserialize_rdms_from_hdf5(H5::Group& group) {
   if (rdms.nameExists("active_one_rdm")) {
     auto tensor = rdms.openGroup("active_one_rdm");
     hbool_t complex = 0;
-    tensor.openAttribute("is_complex")
+    hdf5::open_scalar_attribute(tensor, "is_complex")
         .read(H5::PredType::NATIVE_HBOOL, &complex);
     if (complex) {
       _active_one_rdm = std::make_shared<SymmetryBlockedTensorVariant<2>>(
@@ -960,7 +960,7 @@ void WavefunctionContainer::_deserialize_rdms_from_hdf5(H5::Group& group) {
   if (rdms.nameExists("active_two_rdm")) {
     auto tensor = rdms.openGroup("active_two_rdm");
     hbool_t complex = 0;
-    tensor.openAttribute("is_complex")
+    hdf5::open_scalar_attribute(tensor, "is_complex")
         .read(H5::PredType::NATIVE_HBOOL, &complex);
     if (complex) {
       _active_two_rdm = std::make_shared<SymmetryBlockedTensorVariant<4>>(
@@ -1738,7 +1738,7 @@ std::shared_ptr<Wavefunction> Wavefunction::from_hdf5(H5::Group& group) {
   try {
     // Check version first
     H5::StrType string_type(H5::PredType::C_S1, H5T_VARIABLE);
-    H5::Attribute version_attr = group.openAttribute("version");
+    H5::Attribute version_attr = hdf5::open_scalar_attribute(group, "version");
     std::string version;
     version_attr.read(string_type, version);
     validate_serialization_version(SERIALIZATION_VERSION, version);
@@ -1757,7 +1757,8 @@ std::shared_ptr<Wavefunction> Wavefunction::from_hdf5(H5::Group& group) {
           "Container group missing 'container_type' attribute");
     }
 
-    H5::Attribute type_attr = container_group.openAttribute("container_type");
+    H5::Attribute type_attr =
+        hdf5::open_scalar_attribute(container_group, "container_type");
     std::string container_type;
     type_attr.read(string_type, container_type);
 
@@ -1959,7 +1960,7 @@ std::unique_ptr<WavefunctionContainer> WavefunctionContainer::from_hdf5(
   try {
     // Check version first
     H5::StrType string_type(H5::PredType::C_S1, H5T_VARIABLE);
-    H5::Attribute version_attr = group.openAttribute("version");
+    H5::Attribute version_attr = hdf5::open_scalar_attribute(group, "version");
     std::string version;
     version_attr.read(string_type, version);
     validate_serialization_version(SERIALIZATION_VERSION, version);
@@ -1967,7 +1968,8 @@ std::unique_ptr<WavefunctionContainer> WavefunctionContainer::from_hdf5(
     // Load wavefunction type
     WavefunctionType type = WavefunctionType::SelfDual;
     if (group.attrExists("wavefunction_type")) {
-      H5::Attribute wf_type_attr = group.openAttribute("wavefunction_type");
+      H5::Attribute wf_type_attr =
+          hdf5::open_scalar_attribute(group, "wavefunction_type");
       std::string type_str;
       wf_type_attr.read(string_type, type_str);
       type = (type_str == "self_dual") ? WavefunctionType::SelfDual
@@ -1978,7 +1980,8 @@ std::unique_ptr<WavefunctionContainer> WavefunctionContainer::from_hdf5(
     if (!group.attrExists("container_type")) {
       throw std::runtime_error("HDF5 group missing 'container_type' attribute");
     }
-    H5::Attribute type_attr = group.openAttribute("container_type");
+    H5::Attribute type_attr =
+        hdf5::open_scalar_attribute(group, "container_type");
     std::string container_type;
     type_attr.read(string_type, container_type);
 
@@ -1988,40 +1991,15 @@ std::unique_ptr<WavefunctionContainer> WavefunctionContainer::from_hdf5(
       // Load complexity flag
       bool is_complex = false;
       if (group.attrExists("is_complex")) {
-        H5::Attribute complex_attr = group.openAttribute("is_complex");
+        H5::Attribute complex_attr =
+            hdf5::open_scalar_attribute(group, "is_complex");
         hbool_t is_complex_flag;
         complex_attr.read(H5::PredType::NATIVE_HBOOL, &is_complex_flag);
         is_complex = (is_complex_flag != 0);
       }
 
-      H5::DataSet coeff_dataset = group.openDataSet("coefficients");
-      H5::DataSpace coeff_space = coeff_dataset.getSpace();
-      hsize_t coeff_size = coeff_space.getSimpleExtentNpoints();
-
-      if (is_complex) {
-        // Check if it's complex compound type
-        H5::DataType dtype = coeff_dataset.getDataType();
-        if (dtype.getClass() != H5T_COMPOUND) {
-          throw std::runtime_error(
-              "Expected complex compound type in HDF5 coefficients dataset");
-        }
-
-        // Native complex compound type
-        H5::CompType complex_type(sizeof(std::complex<double>));
-        complex_type.insertMember("r", 0, H5::PredType::NATIVE_DOUBLE);
-        complex_type.insertMember("i", sizeof(double),
-                                  H5::PredType::NATIVE_DOUBLE);
-
-        Eigen::VectorXcd coeffs_complex(coeff_size);
-        // Read directly into Eigen's memory without intermediate copying
-        coeff_dataset.read(coeffs_complex.data(), complex_type);
-        coefficients = coeffs_complex;
-      } else {
-        Eigen::VectorXd coeffs_real(coeff_size);
-        // Read directly into Eigen's memory without copying
-        coeff_dataset.read(coeffs_real.data(), H5::PredType::NATIVE_DOUBLE);
-        coefficients = coeffs_real;
-      }
+      coefficients =
+          load_vector_variant_from_group(group, "coefficients", is_complex);
     }
 
     // Load configuration set (delegates to ConfigurationSet deserialization)

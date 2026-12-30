@@ -17,6 +17,7 @@
 #include <utility>
 #include <variant>
 
+#include "../hdf5_serialization.hpp"
 #include "../json_serialization.hpp"
 
 namespace qdk::chemistry::data {
@@ -602,15 +603,16 @@ void MPSContainer::to_hdf5(H5::Group& group) const {
 std::unique_ptr<MPSContainer> MPSContainer::from_hdf5(H5::Group& group) {
   try {
     const H5::StrType string_type(H5::PredType::C_S1, H5T_VARIABLE);
-    std::string version, type, payload;
-    group.openAttribute("version").read(string_type, version);
+    std::string version, type;
+    hdf5::open_scalar_attribute(group, "version").read(string_type, version);
     validate_serialization_version(SERIALIZATION_VERSION, version);
-    group.openAttribute("container_type").read(string_type, type);
+    hdf5::open_scalar_attribute(group, "container_type")
+        .read(string_type, type);
     if (type != "mps") {
       throw std::invalid_argument("HDF5 group does not contain an MPS.");
     }
-    group.openDataSet("mps_metadata").read(payload, string_type);
-    const auto json = nlohmann::json::parse(payload);
+    const auto json = nlohmann::json::parse(
+        hdf5::load_string_from_group(group, "mps_metadata"));
     validate_metadata(json, SERIALIZATION_VERSION);
     auto orbitals = group.openGroup("orbitals");
     auto site_group = group.openGroup("sites");

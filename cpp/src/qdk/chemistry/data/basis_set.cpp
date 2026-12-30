@@ -18,6 +18,7 @@
 #include "basis_library.hpp"
 #include "filename_utils.hpp"
 #include "hdf5_error_handling.hpp"
+#include "hdf5_serialization.hpp"
 #include "json_serialization.hpp"
 
 namespace qdk::chemistry::data {
@@ -1450,7 +1451,7 @@ std::shared_ptr<BasisSet> BasisSet::from_hdf5(H5::Group& group) {
     }
 
     H5::StrType string_type(H5::PredType::C_S1, H5T_VARIABLE);
-    H5::Attribute version_attr = group.openAttribute("version");
+    H5::Attribute version_attr = hdf5::open_scalar_attribute(group, "version");
     std::string version_str;
     version_attr.read(string_type, version_str);
     const bool legacy_ecp = version_str == LEGACY_ECP_SERIALIZATION_VERSION;
@@ -1461,7 +1462,8 @@ std::shared_ptr<BasisSet> BasisSet::from_hdf5(H5::Group& group) {
     // Load metadata
     H5::Group metadata_group = group.openGroup("metadata");
 
-    H5::Attribute name_attr = metadata_group.openAttribute("name");
+    H5::Attribute name_attr =
+        hdf5::open_scalar_attribute(metadata_group, "name");
     std::string name;
     name_attr.read(string_type, name);
 
@@ -1469,7 +1471,7 @@ std::shared_ptr<BasisSet> BasisSet::from_hdf5(H5::Group& group) {
     AOType atomic_orbital_type = AOType::Spherical;  // Default
     if (metadata_group.attrExists("atomic_orbital_type")) {
       H5::Attribute atomic_orbital_type_attr =
-          metadata_group.openAttribute("atomic_orbital_type");
+          hdf5::open_scalar_attribute(metadata_group, "atomic_orbital_type");
       std::string atomic_orbital_type_str;
       atomic_orbital_type_attr.read(string_type, atomic_orbital_type_str);
       atomic_orbital_type =
@@ -1485,10 +1487,7 @@ std::shared_ptr<BasisSet> BasisSet::from_hdf5(H5::Group& group) {
 
       H5::DataSet atom_indices = shell_group.openDataSet("atom_indices");
       H5::DataSpace dataspace = atom_indices.getSpace();
-
-      hsize_t dims[1];
-      dataspace.getSimpleExtentDims(dims);
-      unsigned num_shells = dims[0];
+      const size_t num_shells = hdf5::get_dataset_extents(atom_indices, 1)[0];
 
       if (num_shells > 0) {
         // Read data arrays
@@ -1498,11 +1497,14 @@ std::shared_ptr<BasisSet> BasisSet::from_hdf5(H5::Group& group) {
 
         atom_indices.read(atom_idx_data.data(), H5::PredType::NATIVE_UINT);
 
+        // HDF5 rejects a read whose dataset and memory space differ in size
         H5::DataSet orbital_types = shell_group.openDataSet("orbital_types");
-        orbital_types.read(orbital_type_data.data(), H5::PredType::NATIVE_INT);
+        orbital_types.read(orbital_type_data.data(), H5::PredType::NATIVE_INT,
+                           dataspace);
 
         H5::DataSet num_primitives = shell_group.openDataSet("num_primitives");
-        num_primitives.read(num_prim_data.data(), H5::PredType::NATIVE_UINT);
+        num_primitives.read(num_prim_data.data(), H5::PredType::NATIVE_UINT,
+                            dataspace);
 
         // Read primitive data
         std::vector<double> all_exponents;
@@ -1514,32 +1516,33 @@ std::shared_ptr<BasisSet> BasisSet::from_hdf5(H5::Group& group) {
           H5::DataSet coefficients = shell_group.openDataSet("coefficients");
 
           H5::DataSpace exp_space = exponents.getSpace();
-          hsize_t exp_dims[1];
-          exp_space.getSimpleExtentDims(exp_dims);
+          const auto exp_dims = hdf5::get_dataset_extents(exponents, 1);
 
           all_exponents.resize(exp_dims[0]);
           all_coefficients.resize(exp_dims[0]);
 
           exponents.read(all_exponents.data(), H5::PredType::NATIVE_DOUBLE);
           coefficients.read(all_coefficients.data(),
-                            H5::PredType::NATIVE_DOUBLE);
+                            H5::PredType::NATIVE_DOUBLE, exp_space);
         }
 
         // Reconstruct shells
-        unsigned prim_offset = 0;
+        size_t prim_offset = 0;
 
-        for (unsigned i = 0; i < num_shells; ++i) {
+        for (size_t i = 0; i < num_shells; ++i) {
           unsigned num_prims = num_prim_data[i];
+          if (num_prims > all_exponents.size() - prim_offset) {
+            throw std::runtime_error(
+                "HDF5 shells declare more primitives than are stored");
+          }
 
           // Prepare primitive data vectors
           Eigen::VectorXd shell_exponents(num_prims);
           Eigen::VectorXd shell_coefficients(num_prims);
 
           for (unsigned j = 0; j < num_prims; ++j) {
-            if (prim_offset + j < all_exponents.size()) {
-              shell_exponents(j) = all_exponents[prim_offset + j];
-              shell_coefficients(j) = all_coefficients[prim_offset + j];
-            }
+            shell_exponents(j) = all_exponents[prim_offset + j];
+            shell_coefficients(j) = all_coefficients[prim_offset + j];
           }
           prim_offset += num_prims;
 
@@ -1562,10 +1565,8 @@ std::shared_ptr<BasisSet> BasisSet::from_hdf5(H5::Group& group) {
       H5::DataSet ecp_atom_indices =
           ecp_shell_group.openDataSet("atom_indices");
       H5::DataSpace ecp_dataspace = ecp_atom_indices.getSpace();
-
-      hsize_t ecp_dims[1];
-      ecp_dataspace.getSimpleExtentDims(ecp_dims);
-      unsigned num_ecp_shells = ecp_dims[0];
+      const size_t num_ecp_shells =
+          hdf5::get_dataset_extents(ecp_atom_indices, 1)[0];
 
       if (num_ecp_shells > 0) {
         // Read data arrays
@@ -1579,12 +1580,12 @@ std::shared_ptr<BasisSet> BasisSet::from_hdf5(H5::Group& group) {
         H5::DataSet ecp_orbital_types =
             ecp_shell_group.openDataSet("orbital_types");
         ecp_orbital_types.read(ecp_orbital_type_data.data(),
-                               H5::PredType::NATIVE_INT);
+                               H5::PredType::NATIVE_INT, ecp_dataspace);
 
         H5::DataSet ecp_num_primitives =
             ecp_shell_group.openDataSet("num_primitives");
         ecp_num_primitives.read(ecp_num_prim_data.data(),
-                                H5::PredType::NATIVE_UINT);
+                                H5::PredType::NATIVE_UINT, ecp_dataspace);
 
         // Read primitive data
         std::vector<double> ecp_all_exponents;
@@ -1598,8 +1599,7 @@ std::shared_ptr<BasisSet> BasisSet::from_hdf5(H5::Group& group) {
               ecp_shell_group.openDataSet("coefficients");
 
           H5::DataSpace ecp_exp_space = ecp_exponents.getSpace();
-          hsize_t ecp_exp_dims[1];
-          ecp_exp_space.getSimpleExtentDims(ecp_exp_dims);
+          const auto ecp_exp_dims = hdf5::get_dataset_extents(ecp_exponents, 1);
 
           ecp_all_exponents.resize(ecp_exp_dims[0]);
           ecp_all_coefficients.resize(ecp_exp_dims[0]);
@@ -1607,23 +1607,28 @@ std::shared_ptr<BasisSet> BasisSet::from_hdf5(H5::Group& group) {
           ecp_exponents.read(ecp_all_exponents.data(),
                              H5::PredType::NATIVE_DOUBLE);
           ecp_coefficients.read(ecp_all_coefficients.data(),
-                                H5::PredType::NATIVE_DOUBLE);
+                                H5::PredType::NATIVE_DOUBLE, ecp_exp_space);
 
           // Read radial powers if present
           if (ecp_shell_group.nameExists("rpowers")) {
             H5::DataSet ecp_rpowers = ecp_shell_group.openDataSet("rpowers");
             ecp_all_rpowers.resize(ecp_exp_dims[0]);
-            ecp_rpowers.read(ecp_all_rpowers.data(), H5::PredType::NATIVE_INT);
+            ecp_rpowers.read(ecp_all_rpowers.data(), H5::PredType::NATIVE_INT,
+                             ecp_exp_space);
           } else {
             ecp_all_rpowers.resize(ecp_exp_dims[0], 0);
           }
         }
 
         // Reconstruct ECP shells
-        unsigned ecp_prim_offset = 0;
+        size_t ecp_prim_offset = 0;
 
-        for (unsigned i = 0; i < num_ecp_shells; ++i) {
+        for (size_t i = 0; i < num_ecp_shells; ++i) {
           unsigned num_prims = ecp_num_prim_data[i];
+          if (num_prims > ecp_all_exponents.size() - ecp_prim_offset) {
+            throw std::runtime_error(
+                "HDF5 ECP shells declare more primitives than are stored");
+          }
 
           // Prepare primitive data vectors
           Eigen::VectorXd shell_exponents(num_prims);
@@ -1631,11 +1636,9 @@ std::shared_ptr<BasisSet> BasisSet::from_hdf5(H5::Group& group) {
           Eigen::VectorXi shell_rpowers(num_prims);
 
           for (unsigned j = 0; j < num_prims; ++j) {
-            if (ecp_prim_offset + j < ecp_all_exponents.size()) {
-              shell_exponents(j) = ecp_all_exponents[ecp_prim_offset + j];
-              shell_coefficients(j) = ecp_all_coefficients[ecp_prim_offset + j];
-              shell_rpowers(j) = ecp_all_rpowers[ecp_prim_offset + j];
-            }
+            shell_exponents(j) = ecp_all_exponents[ecp_prim_offset + j];
+            shell_coefficients(j) = ecp_all_coefficients[ecp_prim_offset + j];
+            shell_rpowers(j) = ecp_all_rpowers[ecp_prim_offset + j];
           }
           ecp_prim_offset += num_prims;
 
@@ -1657,19 +1660,13 @@ std::shared_ptr<BasisSet> BasisSet::from_hdf5(H5::Group& group) {
     std::vector<size_t> ecp_electrons;
 
     if (group.attrExists("ecp_name")) {
-      H5::Attribute ecp_name_attr = group.openAttribute("ecp_name");
+      H5::Attribute ecp_name_attr =
+          hdf5::open_scalar_attribute(group, "ecp_name");
       ecp_name_attr.read(string_type, ecp_name);
     }
 
     if (group.nameExists("ecp_electrons")) {
-      H5::DataSet ecp_electrons_ds = group.openDataSet("ecp_electrons");
-      H5::DataSpace ecp_dataspace = ecp_electrons_ds.getSpace();
-
-      hsize_t ecp_dims[1];
-      ecp_dataspace.getSimpleExtentDims(ecp_dims);
-      ecp_electrons.resize(ecp_dims[0]);
-
-      ecp_electrons_ds.read(ecp_electrons.data(), H5::PredType::NATIVE_UINT64);
+      ecp_electrons = load_size_vector_from_group(group, "ecp_electrons");
     }
 
     // Load nested structure if present

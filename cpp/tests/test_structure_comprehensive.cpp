@@ -856,7 +856,7 @@ TEST_F(StructureTest, HDF5GroupWithMetadata) {
     H5::DataSpace attr_space(H5S_SCALAR);
 
     // Add string attribute for molecule name
-    H5::StrType str_type(H5::PredType::C_S1, 256);
+    H5::StrType str_type(H5::PredType::C_S1, H5T_VARIABLE);
     H5::Attribute name_attr = calculation_group.createAttribute(
         "molecule_name", str_type, attr_space);
     std::string mol_name = "carbon_dioxide";
@@ -951,9 +951,11 @@ TEST_F(StructureTest, HDF5GroupFunctionality) {
     // Add some metadata to the group
     H5::DataSpace attr_space(H5S_SCALAR);
     H5::Attribute symmetry_attr = structure_group.createAttribute(
-        "point_group", H5::StrType(H5::PredType::C_S1, 64), attr_space);
+        "point_group", H5::StrType(H5::PredType::C_S1, H5T_VARIABLE),
+        attr_space);
     std::string symmetry = "C3v";
-    symmetry_attr.write(H5::StrType(H5::PredType::C_S1, 64), symmetry);
+    symmetry_attr.write(H5::StrType(H5::PredType::C_S1, H5T_VARIABLE),
+                        symmetry);
 
     structure_group.close();
     file.close();
@@ -965,7 +967,8 @@ TEST_F(StructureTest, HDF5GroupFunctionality) {
     // Check the metadata we added
     H5::Attribute read_symmetry = read_group.openAttribute("point_group");
     std::string read_symmetry_val;
-    read_symmetry.read(H5::StrType(H5::PredType::C_S1, 64), read_symmetry_val);
+    read_symmetry.read(H5::StrType(H5::PredType::C_S1, H5T_VARIABLE),
+                       read_symmetry_val);
     EXPECT_EQ(read_symmetry_val, "C3v");
 
     // Load the structure

@@ -14,6 +14,7 @@
 
 #include "filename_utils.hpp"
 #include "hdf5_error_handling.hpp"
+#include "hdf5_serialization.hpp"
 #include "json_serialization.hpp"
 
 namespace qdk::chemistry::data {
@@ -416,7 +417,8 @@ std::shared_ptr<Settings> Settings::from_json(const nlohmann::json& json_obj) {
   if (json_obj.contains("_limits")) {
     const auto& limits_json = json_obj["_limits"];
     for (const auto& [key, limit_json] : limits_json.items()) {
-      if (limit_json.is_array() && limit_json.size() == 2) {
+      if (limit_json.is_array() && limit_json.size() == 2 &&
+          limit_json[0].is_number()) {
         // Could be a pair of integers or doubles
         if (limit_json[0].is_number_integer()) {
           settings->limits_[key] = data::BoundConstraint<int64_t>{
@@ -1486,7 +1488,7 @@ std::shared_ptr<Settings> Settings::_from_hdf5_file(
   try {
     // Check version first
     H5::StrType string_type(H5::PredType::C_S1, H5T_VARIABLE);
-    H5::Attribute version_attr = file.openAttribute("version");
+    H5::Attribute version_attr = hdf5::open_scalar_attribute(file, "version");
     std::string version;
     version_attr.read(string_type, version);
     validate_serialization_version(SERIALIZATION_VERSION, version);
@@ -1535,6 +1537,10 @@ SettingValue Settings::load_setting_value_from_hdf5(H5::Group& group,
   H5::DataType datatype = dataset.getDataType();
 
   int ndims = dataspace.getSimpleExtentNdims();
+  if (ndims > 1 || dataspace.getSimpleExtentType() == H5S_NULL) {
+    throw std::runtime_error(
+        "HDF5 setting must be a scalar or one-dimensional: " + name);
+  }
   std::vector<hsize_t> dims(ndims);
   dataspace.getSimpleExtentDims(dims.data(), nullptr);
 
@@ -1542,7 +1548,7 @@ SettingValue Settings::load_setting_value_from_hdf5(H5::Group& group,
   // attribute)
   if (dataset.attrExists("type")) {
     try {
-      H5::Attribute attr = dataset.openAttribute("type");
+      H5::Attribute attr = hdf5::open_scalar_attribute(dataset, "type");
       H5::StrType attr_type = attr.getStrType();
       size_t attr_size = attr_type.getSize();
 
@@ -1555,7 +1561,8 @@ SettingValue Settings::load_setting_value_from_hdf5(H5::Group& group,
 
       if (type_str == "bool") {
         int bool_val;
-        dataset.read(&bool_val, H5::PredType::NATIVE_INT);
+        hdf5::open_scalar_dataset(group, name)
+            .read(&bool_val, H5::PredType::NATIVE_INT);
         return static_cast<bool>(bool_val);
       }
     } catch (const H5::Exception& hdf5_exception) {
@@ -1609,60 +1616,11 @@ SettingValue Settings::load_setting_value_from_hdf5(H5::Group& group,
     }
 
   } else if (type_class == H5T_STRING) {
+    auto strings = hdf5::load_strings(dataset);
     if (ndims == 0) {
-      // Scalar string
-      if (datatype.isVariableStr()) {
-        char* str_data;
-        dataset.read(&str_data, datatype);
-        std::string result(str_data);
-        free(str_data);
-        return result;
-      } else {
-        size_t str_len = datatype.getSize();
-        std::string str_data(str_len, '\0');
-        dataset.read(&str_data[0], datatype);
-
-        // Remove null terminator if present
-        size_t null_pos = str_data.find('\0');
-        if (null_pos != std::string::npos) {
-          str_data.resize(null_pos);
-        }
-        return str_data;
-      }
-    } else {
-      // Vector of strings
-      std::vector<std::string> string_vector;
-      if (dims[0] > 0) {
-        if (datatype.isVariableStr()) {
-          std::vector<char*> str_data(dims[0]);
-          dataset.read(str_data.data(), datatype);
-
-          for (size_t string_index = 0; string_index < dims[0];
-               ++string_index) {
-            string_vector.emplace_back(str_data[string_index]);
-            free(str_data[string_index]);
-          }
-        } else {
-          size_t str_len = datatype.getSize();
-          std::vector<char> buffer(dims[0] * str_len);
-          dataset.read(buffer.data(), datatype);
-
-          for (size_t string_index = 0; string_index < dims[0];
-               ++string_index) {
-            const char* str_start = buffer.data() + string_index * str_len;
-            std::string str(str_start, str_len);
-
-            // Remove null terminator if present
-            size_t null_pos = str.find('\0');
-            if (null_pos != std::string::npos) {
-              str.resize(null_pos);
-            }
-            string_vector.push_back(str);
-          }
-        }
-      }
-      return string_vector;
+      return strings.front();
     }
+    return strings;
   }
 
   throw std::runtime_error("Unsupported HDF5 datatype for setting: " + name);
@@ -1701,31 +1659,30 @@ void Settings::to_hdf5(H5::Group& group) const {
       std::visit(
           [&limits_group, &key](const auto& variant_value) {
             using LimitType = std::decay_t<decltype(variant_value)>;
-            if constexpr (std::is_same_v<LimitType,
-                                         std::pair<int64_t, int64_t>>) {
-              int64_t pair_data[2] = {variant_value.first,
-                                      variant_value.second};
+            if constexpr (std::is_same_v<LimitType, BoundConstraint<int64_t>>) {
+              int64_t pair_data[2] = {variant_value.min, variant_value.max};
               hsize_t dims[1] = {2};
               H5::DataSpace dataspace(1, dims);
               H5::DataSet dataset = limits_group.createDataSet(
                   key, H5::PredType::NATIVE_INT64, dataspace);
               dataset.write(pair_data, H5::PredType::NATIVE_INT64);
             } else if constexpr (std::is_same_v<LimitType,
-                                                std::pair<double, double>>) {
-              double pair_data[2] = {variant_value.first, variant_value.second};
+                                                BoundConstraint<double>>) {
+              double pair_data[2] = {variant_value.min, variant_value.max};
               hsize_t dims[1] = {2};
               H5::DataSpace dataspace(1, dims);
               H5::DataSet dataset = limits_group.createDataSet(
                   key, H5::PredType::NATIVE_DOUBLE, dataspace);
               dataset.write(pair_data, H5::PredType::NATIVE_DOUBLE);
             } else if constexpr (std::is_same_v<LimitType,
-                                                std::vector<int64_t>>) {
-              if (!variant_value.empty()) {
-                hsize_t dims[1] = {variant_value.size()};
+                                                ListConstraint<int64_t>>) {
+              if (!variant_value.allowed_values.empty()) {
+                hsize_t dims[1] = {variant_value.allowed_values.size()};
                 H5::DataSpace dataspace(1, dims);
                 H5::DataSet dataset = limits_group.createDataSet(
                     key, H5::PredType::NATIVE_INT64, dataspace);
-                dataset.write(variant_value.data(), H5::PredType::NATIVE_INT64);
+                dataset.write(variant_value.allowed_values.data(),
+                              H5::PredType::NATIVE_INT64);
               } else {
                 hsize_t dims[1] = {0};
                 H5::DataSpace dataspace(1, dims);
@@ -1733,15 +1690,15 @@ void Settings::to_hdf5(H5::Group& group) const {
                                            dataspace);
               }
             } else if constexpr (std::is_same_v<LimitType,
-                                                std::vector<std::string>>) {
-              if (!variant_value.empty()) {
+                                                ListConstraint<std::string>>) {
+              if (!variant_value.allowed_values.empty()) {
                 H5::StrType str_type(H5::PredType::C_S1, H5T_VARIABLE);
-                hsize_t dims[1] = {variant_value.size()};
+                hsize_t dims[1] = {variant_value.allowed_values.size()};
                 H5::DataSpace dataspace(1, dims);
                 H5::DataSet dataset =
                     limits_group.createDataSet(key, str_type, dataspace);
                 std::vector<const char*> c_strings;
-                for (const auto& str : variant_value) {
+                for (const auto& str : variant_value.allowed_values) {
                   c_strings.push_back(str.c_str());
                 }
                 dataset.write(c_strings.data(), str_type);
@@ -1775,7 +1732,7 @@ std::shared_ptr<Settings> Settings::from_hdf5(H5::Group& group) {
   auto settings = std::make_shared<Settings>();
 
   try {
-    H5::Attribute version_attr = group.openAttribute("version");
+    H5::Attribute version_attr = hdf5::open_scalar_attribute(group, "version");
     H5::StrType string_type(H5::PredType::C_S1, H5T_VARIABLE);
     std::string version;
     version_attr.read(string_type, version);
@@ -1806,45 +1763,19 @@ std::shared_ptr<Settings> Settings::from_hdf5(H5::Group& group) {
       H5::Group sub_group = group.openGroup(obj_name);
       bool is_algorithm_ref = false;
       if (sub_group.attrExists("__type__")) {
-        try {
-          H5::Attribute type_attr = sub_group.openAttribute("__type__");
-          H5::StrType attr_str_type = type_attr.getStrType();
-          size_t attr_size = attr_str_type.getSize();
-          std::vector<char> buffer(attr_size + 1, '\0');
-          type_attr.read(attr_str_type, buffer.data());
-          std::string type_str(buffer.data());
-          is_algorithm_ref = (type_str == "algorithm_ref");
-        } catch (...) {
-          // Not an algorithm_ref, fall through
-        }
+        H5::Attribute type_attr =
+            hdf5::open_scalar_attribute(sub_group, "__type__");
+        std::string type_str;
+        type_attr.read(type_attr.getStrType(), type_str);
+        is_algorithm_ref = (type_str == "algorithm_ref");
       }
 
       if (is_algorithm_ref) {
-        std::string ref_type;
-        std::string ref_name;
+        std::string ref_type =
+            hdf5::load_string_from_group(sub_group, "algorithm_type");
+        std::string ref_name =
+            hdf5::load_string_from_group(sub_group, "algorithm_name");
         std::shared_ptr<Settings> ref_settings;
-        // Read algorithm_type
-        {
-          H5::DataSet ds = sub_group.openDataSet("algorithm_type");
-          H5::DataType dt = ds.getDataType();
-          size_t str_len = dt.getSize();
-          std::string str_data(str_len, '\0');
-          ds.read(&str_data[0], dt);
-          size_t null_pos = str_data.find('\0');
-          if (null_pos != std::string::npos) str_data.resize(null_pos);
-          ref_type = str_data;
-        }
-        // Read algorithm_name
-        {
-          H5::DataSet ds = sub_group.openDataSet("algorithm_name");
-          H5::DataType dt = ds.getDataType();
-          size_t str_len = dt.getSize();
-          std::string str_data(str_len, '\0');
-          ds.read(&str_data[0], dt);
-          size_t null_pos = str_data.find('\0');
-          if (null_pos != std::string::npos) str_data.resize(null_pos);
-          ref_name = str_data;
-        }
         // type_fixed is ignored for backward compatibility with old files
         // Read nested settings if present
         hsize_t n_sub = sub_group.getNumObjs();
@@ -1865,23 +1796,8 @@ std::shared_ptr<Settings> Settings::from_hdf5(H5::Group& group) {
         hsize_t num_desc = desc_group.getNumObjs();
         for (hsize_t j = 0; j < num_desc; ++j) {
           std::string key = desc_group.getObjnameByIdx(j);
-          H5::DataSet dataset = desc_group.openDataSet(key);
-          H5::DataType datatype = dataset.getDataType();
-          if (datatype.isVariableStr()) {
-            char* str_data;
-            dataset.read(&str_data, datatype);
-            settings->descriptions_[key] = std::string(str_data);
-            free(str_data);
-          } else {
-            size_t str_len = datatype.getSize();
-            std::string str_data(str_len, '\0');
-            dataset.read(&str_data[0], datatype);
-            size_t null_pos = str_data.find('\0');
-            if (null_pos != std::string::npos) {
-              str_data.resize(null_pos);
-            }
-            settings->descriptions_[key] = str_data;
-          }
+          settings->descriptions_[key] =
+              hdf5::load_string_from_group(desc_group, key);
         }
       } else if (obj_name == "_limits") {
         H5::Group limits_group = group.openGroup(obj_name);
@@ -1889,12 +1805,8 @@ std::shared_ptr<Settings> Settings::from_hdf5(H5::Group& group) {
         for (hsize_t j = 0; j < num_limits; ++j) {
           std::string key = limits_group.getObjnameByIdx(j);
           H5::DataSet dataset = limits_group.openDataSet(key);
-          H5::DataSpace dataspace = dataset.getSpace();
           H5::DataType datatype = dataset.getDataType();
-
-          int ndims = dataspace.getSimpleExtentNdims();
-          std::vector<hsize_t> dims(ndims);
-          dataspace.getSimpleExtentDims(dims.data(), nullptr);
+          const auto dims = hdf5::get_dataset_extents(dataset, 1);
 
           H5T_class_t type_class = datatype.getClass();
 
@@ -1919,31 +1831,8 @@ std::shared_ptr<Settings> Settings::from_hdf5(H5::Group& group) {
             settings->limits_[key] = data::ListConstraint<int64_t>{{vec}};
           } else if (type_class == H5T_STRING) {
             // Vector of strings
-            std::vector<std::string> vec;
-            if (dims[0] > 0) {
-              if (datatype.isVariableStr()) {
-                std::vector<char*> str_data(dims[0]);
-                dataset.read(str_data.data(), datatype);
-                for (size_t k = 0; k < dims[0]; ++k) {
-                  vec.emplace_back(str_data[k]);
-                  free(str_data[k]);
-                }
-              } else {
-                size_t str_len = datatype.getSize();
-                std::vector<char> buffer(dims[0] * str_len);
-                dataset.read(buffer.data(), datatype);
-                for (size_t k = 0; k < dims[0]; ++k) {
-                  const char* str_start = buffer.data() + k * str_len;
-                  std::string str(str_start, str_len);
-                  size_t null_pos = str.find('\0');
-                  if (null_pos != std::string::npos) {
-                    str.resize(null_pos);
-                  }
-                  vec.push_back(str);
-                }
-              }
-            }
-            settings->limits_[key] = data::ListConstraint<std::string>{{vec}};
+            settings->limits_[key] =
+                data::ListConstraint<std::string>{hdf5::load_strings(dataset)};
           }
         }
       } else if (obj_name == "_documented") {
@@ -1951,7 +1840,7 @@ std::shared_ptr<Settings> Settings::from_hdf5(H5::Group& group) {
         hsize_t num_docs = doc_group.getNumObjs();
         for (hsize_t j = 0; j < num_docs; ++j) {
           std::string key = doc_group.getObjnameByIdx(j);
-          H5::DataSet dataset = doc_group.openDataSet(key);
+          H5::DataSet dataset = hdf5::open_scalar_dataset(doc_group, key);
           int bool_val;
           dataset.read(&bool_val, H5::PredType::NATIVE_INT);
           settings->documented_[key] = static_cast<bool>(bool_val);

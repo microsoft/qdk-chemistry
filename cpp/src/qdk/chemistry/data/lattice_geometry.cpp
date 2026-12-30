@@ -592,7 +592,7 @@ LatticeGeometry LatticeGeometry::from_hdf5(H5::Group& group) {
       return load_matrix_from_group(source, name);
     };
     const auto read_ints = [](H5::Group& source, const std::string& name) {
-      // The shared loader reads one extent and converts any numeric type.
+      // The shared loader converts any numeric type.
       const auto dataset = source.openDataSet(name);
       if (dataset.getSpace().getSimpleExtentNdims() != 1 ||
           dataset.getTypeClass() != H5T_INTEGER) {
@@ -608,7 +608,7 @@ LatticeGeometry LatticeGeometry::from_hdf5(H5::Group& group) {
     }
     H5::StrType string_type(H5::PredType::C_S1, H5T_VARIABLE);
     std::string version;
-    group.openAttribute("version").read(string_type, version);
+    hdf5::open_scalar_attribute(group, "version").read(string_type, version);
     validate_serialization_version(SERIALIZATION_VERSION, version);
     if (!group.nameExists("integer_embedding")) {
       throw std::invalid_argument("Invalid lattice integer embedding.");

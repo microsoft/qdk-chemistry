@@ -21,14 +21,6 @@ void write_string_dataset(H5::Group& group, const std::string& name,
   dataset.write(payload, str_type);
 }
 
-std::string read_string_dataset(H5::Group& group, const std::string& name) {
-  H5::StrType str_type(H5::PredType::C_S1, H5T_VARIABLE);
-  auto dataset = group.openDataSet(name);
-  std::string payload;
-  dataset.read(payload, str_type);
-  return payload;
-}
-
 }  // namespace detail
 
 template <std::size_t Rank, class Scalar>
@@ -125,7 +117,7 @@ SymmetryBlockedTensor<Rank, Scalar>::from_hdf5(H5::Group& group) {
   }
 
   auto metadata = nlohmann::json::parse(
-      detail::read_string_dataset(group, "symmetry_blocked_tensor_metadata"));
+      hdf5::load_string_from_group(group, "symmetry_blocked_tensor_metadata"));
   if (!metadata.contains("version")) {
     throw std::runtime_error(
         "SymmetryBlockedTensor HDF5 metadata missing required 'version' "

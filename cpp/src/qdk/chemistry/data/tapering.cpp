@@ -16,6 +16,8 @@
 #include <utility>
 #include <vector>
 
+#include "hdf5_serialization.hpp"
+
 namespace qdk::chemistry::data {
 
 TaperingSpecification::TaperingSpecification(
@@ -140,24 +142,9 @@ void TaperingSpecification::to_hdf5(H5::Group& group) const {
 }
 
 TaperingSpecification TaperingSpecification::from_hdf5(H5::Group& group) {
-  auto qubit_dataset = group.openDataSet("qubit_indices");
-  auto qubit_space = qubit_dataset.getSpace();
-  hsize_t qubit_dims[1] = {0};
-  qubit_space.getSimpleExtentDims(qubit_dims);
-  std::vector<unsigned long long> qubit_buffer(qubit_dims[0]);
-  qubit_dataset.read(qubit_buffer.data(), H5::PredType::NATIVE_ULLONG);
-  std::vector<std::size_t> qubit_indices(qubit_buffer.begin(),
-                                         qubit_buffer.end());
-
-  auto eigen_dataset = group.openDataSet("eigenvalues");
-  auto eigen_space = eigen_dataset.getSpace();
-  hsize_t eigen_dims[1] = {0};
-  eigen_space.getSimpleExtentDims(eigen_dims);
-  std::vector<int> eigenvalues(eigen_dims[0]);
-  eigen_dataset.read(eigenvalues.data(), H5::PredType::NATIVE_INT);
-
-  return TaperingSpecification(std::move(qubit_indices),
-                               std::move(eigenvalues));
+  return TaperingSpecification(
+      load_size_vector_from_group(group, "qubit_indices"),
+      load_std_vector_from_group<int>(group, "eigenvalues"));
 }
 
 void TaperingSpecification::to_hdf5_file(const std::string& filename) const {

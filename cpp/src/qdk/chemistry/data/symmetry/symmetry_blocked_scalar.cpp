@@ -6,6 +6,8 @@
 
 #include <qdk/chemistry/data/symmetry/symmetry_blocked_scalar.hpp>
 
+#include "../hdf5_serialization.hpp"
+
 namespace qdk::chemistry::data {
 
 template <class Scalar>
@@ -67,11 +69,8 @@ SymmetryBlockedScalar<Scalar>::from_hdf5(H5::Group& group) {
     throw std::runtime_error(
         "SymmetryBlockedScalar HDF5 metadata dataset not found.");
   }
-  H5::StrType str_type(H5::PredType::C_S1, H5T_VARIABLE);
-  auto dataset = group.openDataSet("symmetry_blocked_scalar_metadata");
-  std::string payload;
-  dataset.read(payload, str_type);
-  return from_json(nlohmann::json::parse(payload));
+  return from_json(nlohmann::json::parse(
+      hdf5::load_string_from_group(group, "symmetry_blocked_scalar_metadata")));
 }
 
 template <class Scalar>
